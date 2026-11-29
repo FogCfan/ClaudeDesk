@@ -12,9 +12,30 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "claude/ChildEnv.h"
+
+extern char** environ;
+
 namespace claude {
 
 namespace {
+
+// Environnement de l'enfant : celui de ClaudeDesk + childEnvironment() (facturation…), préparé AVANT fork.
+// `store` vide = aucune modification (l'enfant hérite tel quel).
+struct ChildEnvp {
+    std::vector<std::string> store;
+    std::vector<char*> ptrs;
+    bool active() const { return !ptrs.empty(); }
+};
+void prepareChildEnv(ChildEnvp& out) {
+    std::vector<EnvOverride> ov = childEnvironment();
+    if (ov.empty()) return;
+    std::vector<std::string> env;
+    for (char** e = environ; e && *e; ++e) env.emplace_back(*e);
+    out.store = applyEnvOverrides(env, ov, false);
+    for (auto& s : out.store) out.ptrs.push_back(s.data());
+    out.ptrs.push_back(nullptr);
+}
 
 void closeFd(int& fd) {
     if (fd >= 0) {
@@ -68,6 +89,8 @@ bool Process::start(const std::string& exe, const std::vector<std::string>& args
     for (auto& a : argvStore) argv.push_back(a.data());
     argv.push_back(nullptr);
     const char* dir = cwd.empty() ? nullptr : cwd.c_str();
+    ChildEnvp envp;
+    prepareChildEnv(envp);
 
     pid_t pid = ::fork();
     if (pid < 0) {
@@ -82,7 +105,11 @@ bool Process::start(const std::string& exe, const std::vector<std::string>& args
         int stage = 0;
         if (::dup2(in[0], 0) < 0 || ::dup2(out[1], 1) < 0 || ::dup2(err[1], 2) < 0) stage = 1;
         else if (dir && ::chdir(dir) != 0) stage = 2;
-        else ::execvp(argv[0], argv.data()), stage = 3;
+        else {
+            if (envp.active()) environ = envp.ptrs.data();  // simple affectation : sûr après fork ; lu par execvp
+            ::execvp(argv[0], argv.data());
+            stage = 3;
+        }
         int payload[2] = {stage, errno};
         ssize_t w = ::write(status[1], payload, sizeof payload);
         (void)w;
@@ -248,6 +275,12 @@ bool TerminalProcess::start(const std::string& exe, const std::vector<std::strin
 #else
     argv = {"x-terminal-emulator", "-e", "sh", "-c", cmd + " || { echo; echo 'Échec : lisez le message ci-dessus.'; read r; }"};
 #endif
+    // macOS : Terminal.app ne transmet pas cet environnement à la commande ; Linux : le terminal en hérite.
+    ChildEnvp envp;
+    prepareChildEnv(envp);
+    std::vector<char*> cargv;
+    for (auto& a : argv) cargv.push_back(a.data());
+    cargv.push_back(nullptr);
     pid_t pid = ::fork();
     if (pid < 0) {
         error_ = std::string("fork a échoué : ") + std::strerror(errno);
@@ -255,9 +288,7 @@ bool TerminalProcess::start(const std::string& exe, const std::vector<std::strin
     }
     if (pid == 0) {
         ::setsid();
-        std::vector<char*> cargv;
-        for (auto& a : argv) cargv.push_back(a.data());
-        cargv.push_back(nullptr);
+        if (envp.active()) environ = envp.ptrs.data();
         ::execvp(cargv[0], cargv.data());
         ::_exit(127);
     }

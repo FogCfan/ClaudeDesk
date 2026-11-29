@@ -217,7 +217,7 @@ public:
             s.applyConfig(cfg);
         }
         if (oc->meta.status.empty() || oc->meta.status == "idea") oc->meta.status = "active";
-        app.sendText(*oc, text, {}, false);
+        if (!app.sendText(*oc, text, {}, false)) return false;  // plafond de dépenses API : l'orchestrateur se met en pause
         return s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
     }
 
@@ -253,7 +253,10 @@ public:
         const claude::RateWindow* w = app.usage_.find(window);
         return w ? w->resetsAt : 0;
     }
-    bool isSubscription() override { return !app.usage_.subscription.empty() || app.usage_.find("five_hour") != nullptr; }
+    bool isSubscription() override {
+        if (app.auth_.known && app.auth_.loggedIn) return !app.auth_.apiKey();  // facturation réelle (auth status)
+        return !app.usage_.subscription.empty() || app.usage_.find("five_hour") != nullptr;
+    }
     std::string planName() override { return app.usage_.subscription; }
     int64_t now() override { return util::nowUnix(); }
 
@@ -406,6 +409,15 @@ void App::tickOrchestrator() {
             if (!orchestratorAnswer(a)) toast("Réponse impossible pour l'instant : l'orchestrateur est occupé.", true);
         } else if (int idx = indexOfConversation(id); idx >= 0) {
             sendText(*open_[idx], a);
+        }
+    }
+    // Clé API au plafond (sans « Envoyer quand même ») : pause avant toute nouvelle tâche.
+    if (orch_->running() && apiBilling() && settings_.apiLimits.block && !apiOverrideActive()) {
+        claude::ApiLimitState api = apiLimitState();
+        if (api.level == claude::ApiLimitLevel::Reached) {
+            orch_->pause("plafond de dépenses API atteint (" + api.reason + ") : voir le panneau Usage");
+            orchPausedForApi_ = true;
+            saveOrchestrator();
         }
     }
     orch_->tick(h);
@@ -827,6 +839,76 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
 }
 
 // Avancement + budget, côte à côte quand la place le permet.
+// Démarrer / Pause / Reprendre / Arrêter (carte « Avancement » et en-tête réduit).
+void App::drawOrchestratorControls() {
+    AppOrchHost host(*this);
+    auto& o = *orch_;
+    ws::Folder* proj = orchProjectFolder();
+    bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
+    if (!o.running() && !paused) {
+        ImGui::BeginDisabled(util::trim(o.settings.objective).empty() || !proj || proj->children.empty() || claudeExe_.empty());
+        if (ImGui::Button(o.state == claude::OrchState::Idle && o.cycle == 0 ? "▶ Démarrer" : "▶ Relancer")) orchestratorStart();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Lance l'orchestrateur sur l'objectif (onglet Réglages).\n"
+                              "Une orchestration relancée repart de zéro (cycles, budget, journal),\n"
+                              "mais la conversation « Orchestrateur » garde sa mémoire.");
+        ImGui::SameLine();
+    }
+    if (o.running()) {
+        if (ImGui::Button("⏸ Pause")) {
+            o.pause("mise en pause par vous (les tours en cours se terminent)");
+            saveOrchestrator();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Aucune nouvelle tâche n'est envoyée ; les agents finissent leur tour en cours.");
+        ImGui::SameLine();
+    }
+    if (paused) {
+        if (ImGui::Button("▶ Reprendre")) {
+            o.resume(host);
+            saveOrchestrator();
+        }
+        ImGui::SameLine();
+    }
+    if (o.state != claude::OrchState::Idle) {
+        if (ImGui::Button("■ Arrêter")) {
+            o.stop();
+            saveOrchestrator();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Arrête l'orchestration. Les tours en cours ne sont pas interrompus.");
+    }
+}
+
+// En-tête réduit : état, question en attente, commandes — sur une seule ligne, pour laisser la place à la discussion.
+void App::drawOrchestratorHeaderLine() {
+    const auto& pal = ui::palette();
+    auto& o = *orch_;
+    ImVec4 sc = o.state == claude::OrchState::Finished                                            ? pal.ok
+                : o.state == claude::OrchState::WaitingHuman || o.state == claude::OrchState::Paused ||
+                          o.state == claude::OrchState::UsagePause                                ? pal.warn
+                : o.running()                                                                     ? pal.accent
+                                                                                                  : pal.dim;
+    if (o.state == claude::OrchState::Thinking || o.state == claude::OrchState::Working) {
+        ui::spinner((float)now_, pal.accent);
+        ImGui::SameLine();
+    }
+    ui::badge(o.brainPaused() ? "En pause jusqu'à la prochaine session" : claude::orchStateLabel(o.state), sc);
+    ImGui::SameLine();
+    ImGui::TextDisabled("cycle %d", o.cycle);
+    if (o.state == claude::OrchState::WaitingHuman) {
+        ImGui::SameLine();
+        ImGui::TextColored(pal.warn, "Une question vous attend");
+        ImGui::SameLine();
+        if (ui::chip("Répondre…", &pal.link)) settings_.orchHeaderCollapsed = false;
+    } else if (o.state == claude::OrchState::Finished && !o.finalSummary.empty()) {
+        ImGui::SameLine();
+        if (ui::chip("Lire le bilan", &pal.link)) orchShowBilan_ = true;
+    }
+    ImGui::SameLine(0, ImGui::GetFontSize());
+    drawOrchestratorControls();
+    ImGui::NewLine();
+}
+
 void App::drawOrchestratorStatus() {
     const auto& pal = ui::palette();
     AppOrchHost host(*this);
@@ -907,41 +989,8 @@ void App::drawOrchestratorStatus() {
             ImGui::TextColored(pal.warn, "%s", o.pauseReason.c_str());
             ImGui::PopTextWrapPos();
         }
-        // Commandes
         ImGui::Spacing();
-        bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
-        if (!o.running() && !paused) {
-            ImGui::BeginDisabled(util::trim(o.settings.objective).empty() || !proj || proj->children.empty() || claudeExe_.empty());
-            if (ImGui::Button(o.state == claude::OrchState::Idle && o.cycle == 0 ? "▶ Démarrer" : "▶ Relancer")) orchestratorStart();
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Lance l'orchestrateur sur l'objectif (onglet Réglages).\n"
-                                  "Une orchestration relancée repart de zéro (cycles, budget, journal),\n"
-                                  "mais la conversation « Orchestrateur » garde sa mémoire.");
-            ImGui::SameLine();
-        }
-        if (o.running()) {
-            if (ImGui::Button("⏸ Pause")) {
-                o.pause("mise en pause par vous (les tours en cours se terminent)");
-                saveOrchestrator();
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Aucune nouvelle tâche n'est envoyée ; les agents finissent leur tour en cours.");
-            ImGui::SameLine();
-        }
-        if (paused) {
-            if (ImGui::Button("▶ Reprendre")) {
-                o.resume(host);
-                saveOrchestrator();
-            }
-            ImGui::SameLine();
-        }
-        if (o.state != claude::OrchState::Idle) {
-            if (ImGui::Button("■ Arrêter")) {
-                o.stop();
-                saveOrchestrator();
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Arrête l'orchestration. Les tours en cours ne sont pas interrompus.");
-        }
+        drawOrchestratorControls();
     }
     ImGui::EndChild();
     if (wide) ImGui::SameLine(0, gap);
@@ -983,8 +1032,6 @@ void App::drawOrchestratorPauseNote() {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(pal.link.x, pal.link.y, pal.link.z, 0.06f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 12,
-                                                                              ImGui::GetMainViewport()->WorkSize.y * 0.40f)));
     ImGui::BeginChild("##brainpause", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PushFont(fontBold, 0.0f);
     ImGui::TextColored(pal.link, "⏸ L'orchestrateur s'est mis en pause");
@@ -1974,6 +2021,15 @@ void App::drawOrchestratorPage() {
                    "de son équipe ; il examine le dépôt, confie des tâches aux agents (plusieurs en parallèle, avec le\n"
                    "modèle adapté), lit leurs comptes rendus, vérifie, et recommence jusqu'à atteindre l'objectif.\n"
                    "Il s'arrête sur une question pour vous, le budget, le nombre de cycles ou les limites d'usage.");
+    if (orch_ && proj) {
+        const char* tog = settings_.orchHeaderCollapsed ? "▼ Déplier l'en-tête" : "▲ Réduire l'en-tête";
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + fs,
+                                 ImGui::GetWindowContentRegionMax().x - ui::buttonWidth(tog)));
+        if (ui::chip(tog)) settings_.orchHeaderCollapsed = !settings_.orchHeaderCollapsed;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Réduit l'avancement, le budget et les notes à une ligne pour agrandir la discussion.\n"
+                              "La séparation sous l'en-tête se glisse aussi (double-clic : taille par défaut).");
+    }
 
     if (!orch_ || !proj) {
         ImGui::Spacing();
@@ -1984,10 +2040,23 @@ void App::drawOrchestratorPage() {
     if (proj->children.empty())
         ImGui::TextColored(pal.warn, "Ce projet n'a aucun thème : créez un dossier par agent (avec son rôle dans les notes).");
 
-    drawOrchestratorStatus();
-    if (orch_->state == claude::OrchState::WaitingHuman) drawOrchestratorQuestion();
-    else if (orch_->brainPaused()) drawOrchestratorPauseNote();
-    ImGui::Separator();
+    // --- En-tête (avancement, budget, question, note de pause) : hauteur réglable, défile s'il déborde ---
+    // Il ne peut plus envahir la page : la discussion garde toujours au moins une dizaine de lignes.
+    if (settings_.orchHeaderCollapsed) {
+        drawOrchestratorHeaderLine();
+        ImGui::Separator();
+    } else {
+        const float total = ImGui::GetContentRegionAvail().y;
+        const float minH = fs * 4, maxH = std::max(minH, total - fs * 10);
+        float headH = std::clamp(settings_.orchHeaderFrac * total, minH, maxH);
+        ImGui::BeginChild("##orchhead", ImVec2(0, headH));
+        drawOrchestratorStatus();
+        if (orch_->state == claude::OrchState::WaitingHuman) drawOrchestratorQuestion();
+        else if (orch_->brainPaused()) drawOrchestratorPauseNote();
+        ImGui::EndChild();
+        if (ui::splitter("##orchsplitH", true, &headH, minH, maxH, std::clamp(total * 0.36f, minH, maxH)) && total > 0)
+            settings_.orchHeaderFrac = headH / total;
+    }
 
     // --- Corps : panneau de gauche (équipe / réglages / journal) + discussion à droite ---
     ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -2033,11 +2102,16 @@ void App::drawOrchestratorPage() {
         ImGui::EndTabBar();
     };
     if (wide) {
-        float leftW = std::clamp(avail.x * 0.42f, fs * 26, fs * 48);
+        // Séparation gauche / discussion glissable (double-clic : 42 %)
+        const float minW = fs * 18, maxW = std::max(minW, avail.x - fs * 26);
+        float leftW = std::clamp(settings_.orchLeftFrac * avail.x, minW, maxW);
         ImGui::BeginChild("##orchleft", ImVec2(leftW, 0));
         leftTabs(false);
         ImGui::EndChild();
-        ImGui::SameLine();
+        ImGui::SameLine(0, 0);
+        if (ui::splitter("##orchsplitV", false, &leftW, minW, maxW, std::clamp(avail.x * 0.42f, minW, maxW)))
+            settings_.orchLeftFrac = leftW / avail.x;
+        ImGui::SameLine(0, 0);
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.45f));
         ImGui::BeginChild("##orchright", ImVec2(0, 0), ImGuiChildFlags_Borders);
         ImGui::PopStyleColor();

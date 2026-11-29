@@ -237,6 +237,7 @@ void App::designerRun(bool refine) {
     };
     job->onDone = [this, refine](claude::OneShot& j) {
         designer_.lastCostUsd = j.costUsd();
+        designer_.totalCostUsd += j.costUsd();  // une conception = plusieurs générations, chacune coûteuse
         if (j.error() == "Annulé") {
             designerSay("Annulé.", false);
             return;
@@ -923,7 +924,14 @@ void App::drawDesignerPage() {
             if (d.lastCostUsd > 0) {
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
-                ImGui::TextDisabled("Dernière génération : %s (équivalent API)", util::formatUsd(d.lastCostUsd).c_str());
+                if (d.totalCostUsd > d.lastCostUsd + 0.005)
+                    ImGui::TextDisabled("Dernière génération : %s · conception : %s (équivalent API)",
+                                        util::formatUsd(d.lastCostUsd).c_str(), util::formatUsd(d.totalCostUsd).c_str());
+                else
+                    ImGui::TextDisabled("Dernière génération : %s (équivalent API)", util::formatUsd(d.lastCostUsd).c_str());
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Coût en équivalent API, réflexion comprise. L'effort « max » coûte nettement plus que "
+                                      "« élevé » pour une conception ; « élevé » suffit en général.");
             }
         }
         for (auto& e : check.errors) ImGui::TextColored(pal.err, "✕ %s", e.c_str());

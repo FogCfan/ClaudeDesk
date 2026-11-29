@@ -348,6 +348,41 @@ bool chip(const char* label, const ImVec4* color) {
     return r;
 }
 
+bool splitter(const char* id, bool horizontal, float* size, float minSize, float maxSize, float defaultSize,
+              float thickness) {
+    if (thickness <= 0) thickness = std::max(6.0f, ImGui::GetFontSize() * 0.4f);
+    maxSize = std::max(minSize, maxSize);
+    const float before = *size;
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImVec2 sz = horizontal ? ImVec2(std::max(1.0f, avail.x), thickness) : ImVec2(thickness, std::max(1.0f, avail.y));
+    ImGui::InvisibleButton(id, sz);
+    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+    if (hovered || active) ImGui::SetMouseCursor(horizontal ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
+    if (active) *size += horizontal ? ImGui::GetIO().MouseDelta.y : ImGui::GetIO().MouseDelta.x;
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) *size = defaultSize;
+    *size = std::clamp(*size, minSize, maxSize);
+    // Trait fin au repos, plus marqué au survol et pendant le glissement
+    const auto& pal = palette();
+    ImU32 c = active ? col(pal.accent) : hovered ? col(pal.accent, 0.6f) : ImGui::GetColorU32(ImGuiCol_Separator, 0.55f);
+    float w = active || hovered ? 2.0f : 1.0f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (horizontal) {
+        float y = p.y + thickness * 0.5f;
+        dl->AddLine(ImVec2(p.x, y), ImVec2(p.x + sz.x, y), c, w);
+        if (hovered || active)  // petite poignée au centre
+            dl->AddRectFilled(ImVec2(p.x + sz.x * 0.5f - 14, y - 2), ImVec2(p.x + sz.x * 0.5f + 14, y + 2), c, 2.0f);
+    } else {
+        float x = p.x + thickness * 0.5f;
+        dl->AddLine(ImVec2(x, p.y), ImVec2(x, p.y + sz.y), c, w);
+        if (hovered || active)
+            dl->AddRectFilled(ImVec2(x - 2, p.y + sz.y * 0.5f - 14), ImVec2(x + 2, p.y + sz.y * 0.5f + 14), c, 2.0f);
+    }
+    if (hovered && !active) ImGui::SetTooltip("Glisser pour redimensionner · double-clic : taille par défaut");
+    if (active || hovered) anim::markBusy();
+    return *size != before;
+}
+
 bool checkboxWrapped(const char* label, bool* v, const char* help) {
     ImGui::PushID(label);
     bool changed = ImGui::Checkbox("##cb", v);

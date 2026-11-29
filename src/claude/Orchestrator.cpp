@@ -1116,19 +1116,29 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
     const std::string folder = projectFolderWord(kind);
     const bool code = kind == ProjectKind::Software || kind == ProjectKind::Hybrid || kind == ProjectKind::Data;
     std::string visual;
+    // Une image lue reste dans le contexte et se relit à chaque appel suivant : 1600×1000 ≈ 2,6 k jetons,
+    // 1280×800 ≈ 1,4 k (mesuré sur IA Playground, 29/11).
     if (visualChecks)
         visual = "Si la tâche change quelque chose de visible (interface, page, graphique), fais-en une capture PNG dans "
                  "`_captures/` à la racine du " + folder + " (crée le dossier au besoin, avec un `.gitignore` contenant `*`), "
-                 "nommée d'après la tâche ; examine-la toi-même avec Read et donne son chemin dans **Vérifié**. " +
+                 "nommée d'après la tâche, de 1280 px de large au plus (une image se relit à chaque appel suivant) ; "
+                 "examine-la toi-même avec Read et donne son chemin dans **Vérifié**. " +
                  std::string(browser ? "Tu disposes du navigateur (outils Claude in Chrome) : pour une page web, ouvre-la, "
                                        "vérifie le rendu et la console, puis capture-la.\n"
                                      : "Utilise l'option de capture du projet s'il en a une.\n");
+    // Les outils du navigateur sont différés : les charger (ToolSearch) change la liste d'outils, donc tout le cache
+    // de la conversation est réécrit. Mesuré : 7 réécritures de 40 à 105 k jetons en plein travail.
+    if (browser)
+        visual += "Si la tâche demande le navigateur, charge ses outils dès ton premier appel : les charger plus tard "
+                  "fait relire toute la conversation sans cache.\n";
     return "[Tâche de l'orchestrateur — cycle " + std::to_string(t.cycle) + "]\n\n" + t.task +
            "\n\n---\nTravaille en autonomie jusqu'au bout de cette tâche (pas de question à l'humain sauf décision "
            "irréversible ; ni commit, ni push, ni envoi).\n" +
            std::string(code ? "Économise ton contexte (chaque appel d'outil relit toute la conversation) : limite les sorties de "
                               "commandes (`| tail -n 30`, `grep`, options silencieuses), lis les fichiers par parties utiles, "
-                              "évite les boucles d'essais à l'aveugle."
+                              "évite les boucles d'essais à l'aveugle. Pour attendre une commande longue (build, entraînement, "
+                              "serveur), écris UNE commande qui attend elle-même la fin (boucle avec délai maximal) au lieu "
+                              "d'appels `sleep` répétés."
                             : "Économise ton contexte (chaque appel d'outil relit toute la conversation) : lis les documents "
                               "par parties utiles, n'ouvre que ce qui sert la tâche.") +
            " Si la tâche s'avère bien plus grosse que prévu, livre une étape propre et arrête-toi : "

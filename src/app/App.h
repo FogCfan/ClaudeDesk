@@ -15,6 +15,7 @@
 
 #include "app/Settings.h"
 #include "claude/Auth.h"
+#include "claude/ChildEnv.h"
 #include "claude/ClaudeSession.h"
 #include "claude/Designer.h"
 #include "claude/History.h"
@@ -232,6 +233,8 @@ private:
     // Page « Orchestrateur » (OrchestratorPanel.cpp)
     void drawOrchestratorPage();
     void drawOrchestratorStatus();
+    void drawOrchestratorControls();          // Démarrer / Pause / Reprendre / Arrêter
+    void drawOrchestratorHeaderLine();        // en-tête réduit : une ligne (état, question, commandes)
     void drawOrchestratorBudgetCard(bool subscription);
     void drawBudgetGauge(double fraction, double tolerance, float width, float height);
     // Session de 5 h du compte (0 → 100 %) : usage hors orchestration, part de l'orchestration, budget alloué, plafond.
@@ -293,7 +296,7 @@ private:
     void saveAll();
     void sendDraft(OpenConversation& oc);
     // `remember` = false : ne pas ajouter le texte à l'historique des prompts (envois automatiques).
-    void sendText(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images = {},
+    bool sendText(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images = {},
                   bool remember = true);
     void pushActivity(const OpenConversation& oc, ActivityKind kind, const std::string& text);
     void focusConversation(int index);  // affiche la conversation dans le cockpit
@@ -427,6 +430,41 @@ private:
     bool loginTermExited_ = false;            // la fenêtre de terminal s'est fermée (connexion finie ou abandonnée)
     std::string loginError_;
     bool orchPausedForAuth_ = false;
+    // Facturation : abonnement Claude ou clé API (claude/ChildEnv.h ; LoginPanel.cpp)
+    claude::AuthMode authMode() const { return claude::authModeFromId(settings_.authMode); }
+    void applyAuthMode();                     // environnement des processus claude d'après settings_.authMode
+    void setAuthMode(claude::AuthMode m);     // + revérifie la connexion, relance les sessions inactives
+    void setStoredApiKey(const std::string& key);
+    std::string effectiveApiKey() const;      // clé qu'utiliserait le mode « Clé API » (enregistrée, sinon héritée)
+    void drawApiKeyEditor();                  // enregistrer / changer / supprimer la clé (Configuration › Général)
+    // Dépenses avec une clé API (claude/ApiBudget.h ; BillingPanel.cpp)
+    bool apiBilling() const;                  // la facturation en service est une clé API (claude auth status)
+    bool billingSwitchVisible() const;        // une clé API existe : le choix Abonnement / Clé API a un sens
+    void recordApiSpend(double usd);          // + alertes, pause de l'orchestrateur au plafond
+    claude::ApiLimitState apiLimitState() const;
+    bool apiOverrideActive() const;           // « Envoyer quand même » : plafonds ignorés jusqu'à minuit
+    // Plafond atteint : retient le message et ouvre la fenêtre de choix ; false = ne pas envoyer maintenant.
+    bool apiSendAllowed(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images,
+                        bool remember);
+    void drawBillingSwitch();                 // barre du cockpit : Abonnement | Clé API
+    void drawApiCreditSection();              // panneau Usage : crédit, jour, mois, plafonds
+    void drawApiLimitWindow();
+    void drawApiMenuRing();                   // barre de menu : anneau du crédit / plafond le plus proche
+    std::string apiMenuText() const;          // « 20 % de 50 $ » ou « 1,20 $ auj. »
+    float billingSwitchWidth() const;
+    claude::ApiLimitLevel apiLevelNotified_ = claude::ApiLimitLevel::Ok;
+    std::string apiReasonNotified_;
+    int64_t apiOverrideDay_ = 0;              // début du jour (local) où « Envoyer quand même » a été choisi
+    bool showApiLimit_ = false, focusApiLimit_ = false;
+    std::string apiPendingConv_, apiPendingText_;
+    std::vector<claude::ImageAttachment> apiPendingImages_;
+    bool apiPendingRemember_ = true;
+    bool orchPausedForApi_ = false;
+    double creditDraft_ = 0;
+    std::string apiKey_, apiKeyPath_;         // clé enregistrée (api_key.bin, chiffrée)
+    std::string apiKeyDraft_, apiKeyError_;
+    bool apiKeyEditing_ = false;
+    bool authRestartPending_ = false;         // des processus tournent encore avec l'ancienne facturation
 
     // --- Designer (DesignerPanel.cpp) : projet + équipe d'agents + orchestrateur conçus à partir d'une description ---
     void drawDesignerPage();

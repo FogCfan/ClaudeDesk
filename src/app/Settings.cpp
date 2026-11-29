@@ -26,6 +26,11 @@ void Settings::load(const std::string& path) {
     json j = json::parse(txt, nullptr, false);
     if (!j.is_object()) return;
     claudeExe = j.value("claudeExe", claudeExe);
+    authMode = j.value("authMode", authMode);
+    orchHeaderFrac = std::clamp(j.value("orchHeaderFrac", orchHeaderFrac), 0.05f, 0.9f);
+    orchLeftFrac = std::clamp(j.value("orchLeftFrac", orchLeftFrac), 0.1f, 0.9f);
+    orchHeaderCollapsed = j.value("orchHeaderCollapsed", orchHeaderCollapsed);
+    if (j.contains("apiLimits")) apiLimits.fromJson(j["apiLimits"]);
     workspaceRoot = j.value("workspaceRoot", workspaceRoot);
     defaultCwd = j.value("defaultCwd", defaultCwd);
     if (j.contains("defaultConfig")) defaultConfig = j["defaultConfig"].get<claude::SessionConfig>();
@@ -98,7 +103,7 @@ void Settings::save(const std::string& path) const {
 std::string Settings::dump() const {
     json presets = json::array();
     for (auto& p : promptPresets) presets.push_back({{"name", p.name}, {"text", p.text}});
-    json j = {{"claudeExe", claudeExe},       {"workspaceRoot", workspaceRoot}, {"defaultCwd", defaultCwd},
+    json j = {{"claudeExe", claudeExe},       {"authMode", authMode}, {"orchHeaderFrac", orchHeaderFrac}, {"orchLeftFrac", orchLeftFrac}, {"orchHeaderCollapsed", orchHeaderCollapsed}, {"apiLimits", apiLimits.toJson()}, {"workspaceRoot", workspaceRoot}, {"defaultCwd", defaultCwd},
               {"defaultConfig", defaultConfig}, {"promptPresets", presets},     {"fontSize", fontSize},
               {"uiScale", uiScale},           {"theme", theme}, {"compactUi", compactUi},                 {"enterSends", enterSends},
               {"showThinking", showThinking}, {"expandTools", expandTools},     {"wrapCode", wrapCode},

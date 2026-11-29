@@ -53,6 +53,7 @@ AuthStatus parseAuthStatus(const std::string& output) {
     st.method = str("authMethod");
     st.email = str("email");
     st.orgName = str("orgName");
+    st.apiKeySource = str("apiKeySource");
     st.plan = str("subscriptionType");
     if (st.plan.empty()) st.plan = str("planTier");
     st.expiresAt = util::unixFromIso(str("loginExpiresAt"));

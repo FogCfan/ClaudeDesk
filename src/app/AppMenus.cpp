@@ -185,15 +185,34 @@ void App::drawMenuBar() {
     }
     drawPageSwitch();
 
-    // À droite : rappel de l'usage 5 h
-    if (auto* w = usage_.find("five_hour")) {
+    // À droite : choix de la facturation (cockpit, quand une clé API existe) + rappel de l'usage
+    // (session de 5 h avec l'abonnement, crédit / dépenses avec la clé API).
+    const float lhR = ImGui::GetTextLineHeight();
+    const bool showSwitch = page_ == 0 && billingSwitchVisible();
+    const float gapR = ImGui::GetFontSize();
+    float ringW = 0;
+    const claude::RateWindow* fiveW = apiBilling() ? nullptr : usage_.find("five_hour");
+    char fiveBuf[32] = "";
+    if (apiBilling()) {
+        ringW = lhR + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(apiMenuText().c_str()).x;
+    } else if (fiveW) {
+        std::snprintf(fiveBuf, sizeof fiveBuf, "%d %%", (int)(fiveW->current(util::nowUnix()) * 100 + 0.5));
+        ringW = lhR + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(fiveBuf).x;
+    }
+    const float rightW = ringW + (showSwitch ? billingSwitchWidth() + (ringW > 0 ? gapR : 0) : 0);
+    if (rightW > 0)
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + gapR,
+                                 ImGui::GetWindowWidth() - rightW - ImGui::GetStyle().WindowPadding.x - 6));
+    if (showSwitch) {
+        drawBillingSwitch();
+        if (ringW > 0) ImGui::SameLine(0, gapR);
+    }
+    if (apiBilling()) drawApiMenuRing();
+    if (auto* w = fiveW) {
         const double used = w->current(util::nowUnix());
         // Mini anneau + pourcentage, à la manière d'un indicateur de barre d'état (clic : panneau Usage)
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "%d %%", (int)(used * 100 + 0.5));
-        float lh = ImGui::GetTextLineHeight();
-        float width = lh + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(buf).x;
-        ImGui::SameLine(ImGui::GetWindowWidth() - width - ImGui::GetStyle().WindowPadding.x - 6);
+        const char* buf = fiveBuf;
+        float lh = lhR;
         ImGui::BeginGroup();
         ui::miniRing((float)used, lh * 0.9f, "##mb5h");
         ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);

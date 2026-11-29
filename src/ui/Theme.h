@@ -56,6 +56,12 @@ void ringGauge(float fraction, float diameter, const char* bigText, const char* 
 void miniRing(float fraction, float size = 0, const char* animId = nullptr);
 // Puce plate, à la manière de la barre d'état de VS Code : texte seul, cadre au survol. Renvoie true au clic.
 bool chip(const char* label, const ImVec4* color = nullptr);
+// Poignée de séparation entre deux zones (à la manière des panneaux de VS Code). `horizontal` : barre horizontale
+// qui sépare le haut du bas (*size = hauteur de la zone du haut) ; sinon barre verticale (*size = largeur de gauche).
+// Glisser pour redimensionner (borné à [minSize, maxSize]), double-clic pour revenir à `defaultSize`.
+// Occupe toute la largeur (ou hauteur) disponible et `thickness` px dans l'autre sens. Renvoie true si *size a changé.
+bool splitter(const char* id, bool horizontal, float* size, float minSize, float maxSize, float defaultSize,
+              float thickness = 0);
 // Case à cocher dont le libellé passe à la ligne au lieu d'être coupé (panneaux étroits). `help` : infobulle.
 bool checkboxWrapped(const char* label, bool* v, const char* help = nullptr);
 // Rangée de boutons exclusifs (« Sombre | Clair | Crépuscule ») ; passe à la ligne si la place manque.

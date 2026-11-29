@@ -188,6 +188,7 @@ int App::run(int argc, char** argv) {
         designer_.step = 0;
         designerRun(false);
     }
+    if (optPanel_ == "apilimit") showApiLimit_ = true;  // fenêtre « Limite de dépenses API » (capture)
     if (optPanel_ == "orchestrator:discussion") orchShowDiscussion_ = true;
     // --panel orchestrator[:budget|:modeles|:execution|:discussion] : ouvre la page (et un onglet).
     if (optPanel_.rfind("orchestrator", 0) == 0 || !optOrchestrate_.empty()) {
@@ -326,6 +327,10 @@ bool App::init() {
         }
     }
     settings_.load(settingsPath_);
+    // Facturation (abonnement / clé API) : avant tout lancement de processus claude.
+    apiKeyPath_ = util::pathToUtf8(dataDir / "api_key.bin");
+    apiKey_ = claude::loadApiKey(apiKeyPath_);
+    applyAuthMode();
     usage_.load(usagePath_);
     designerPath_ = util::pathToUtf8(dataDir / "designer.json");
     loadDesigner();
@@ -740,6 +745,7 @@ void App::frame() {
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     drawNewProjectPopup();
     drawLoginWindow();
+    drawApiLimitWindow();
     drawDesignerExchange();
 
     // Notifications éphémères en bas à droite.
@@ -1053,7 +1059,13 @@ void App::processAsyncResults() {
     for (auto& j : jobs_) j->update();
     pumpFolderSyntheses();
     pumpRestarts();
-    jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [](auto& j) { return j->finished(); }), jobs_.end());
+    jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
+                               [this](auto& j) {
+                                   if (!j->finished()) return false;
+                                   recordApiSpend(j->costUsd());  // récaps, synthèses, Designer…
+                                   return true;
+                               }),
+                jobs_.end());
 
     static double lastUsageCheck = 0;
     if (now_ - lastUsageCheck > 30) {
@@ -1098,6 +1110,8 @@ void App::wireSession(claude::ClaudeSession& s) {
     };
     s.onTurnFinished = [this](claude::ClaudeSession& sess) {
         if (!sess.accountPlan.empty()) usage_.subscription = sess.accountPlan;
+        recordApiSpend(sess.lastTurnCostUsd);
+        sess.lastTurnCostUsd = 0;
         for (auto& oc : open_)
             if (oc->session.get() == &sess) {
                 saveConversation(*oc);
@@ -1375,14 +1389,16 @@ void App::saveAll() {
         if (oc->session->dirty) saveConversation(*oc);
 }
 
-void App::sendText(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images,
+bool App::sendText(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images,
                    bool remember) {
-    if (util::trim(text).empty() && images.empty()) return;
+    if (util::trim(text).empty() && images.empty()) return false;
     auto& s = *oc.session;
     if (claudeExe_.empty()) {
         toast("Claude Code introuvable : configurez son chemin (Configuration › Application).", true);
-        return;
+        return false;
     }
+    // Clé API : plafond de dépenses atteint → le message attend votre choix (fenêtre « Limite de dépenses API »).
+    if (!apiSendAllowed(oc, text, images, remember)) return false;
     s.claudeExe = claudeExe_;
     // Vous écrivez à l'orchestrateur : son prompt doit être à jour (règles de la discussion directe).
     if (remember && orch_ && s.localId == orch_->brainConvId && s.state != claude::SessionState::Busy)
@@ -1392,6 +1408,7 @@ void App::sendText(OpenConversation& oc, const std::string& text, const std::vec
     s.send(text, images);
     oc.scrollToBottom = true;
     saveConversation(oc);
+    return true;
 }
 
 void App::sendDraft(OpenConversation& oc) {
@@ -1401,7 +1418,7 @@ void App::sendDraft(OpenConversation& oc) {
         toast("Claude Code introuvable : configurez son chemin (Configuration › Application).", true);
         return;
     }
-    sendText(oc, text, oc.attachments);
+    if (!sendText(oc, text, oc.attachments)) return;  // refusé (plafond API…) : le brouillon reste
     oc.draft.clear();
     oc.replaceDraft.clear();
     oc.hasReplace = true;

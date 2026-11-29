@@ -529,7 +529,8 @@ json DesignerDraft::toJson() const {
             {"openOrchestrator", openOrchestrator},
             {"startNow", startNow},
             {"createdProject", createdProject},
-            {"lastCostUsd", lastCostUsd}};
+            {"lastCostUsd", lastCostUsd},
+            {"totalCostUsd", totalCostUsd}};
 }
 
 void DesignerDraft::fromJson(const json& j) {
@@ -567,6 +568,7 @@ void DesignerDraft::fromJson(const json& j) {
     startNow = j.value("startNow", false);
     createdProject = j.value("createdProject", "");
     lastCostUsd = j.value("lastCostUsd", 0.0);
+    totalCostUsd = j.value("totalCostUsd", lastCostUsd);
     if (step == 1 && questions.empty()) step = 0;
     if (step >= 2 && design.empty()) step = 0;
 }

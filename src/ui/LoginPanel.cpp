@@ -1,13 +1,16 @@
 // Connexion au compte Claude : état (`claude auth status`), fenêtre qui accompagne la (re)connexion
 // (`claude auth login` dans une fenêtre de terminal), reprise des messages refusés faute de connexion.
+// Facturation : abonnement Claude ou clé API (applyAuthMode, drawApiKeyEditor ; le choix est dans BillingPanel.cpp).
 #include <algorithm>
 #include <cmath>
 
 #include <imgui.h>
+#include <imgui_stdlib.h>
 
 #include "app/App.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
+#include "util/Paths.h"
 #include "util/Strings.h"
 
 namespace app {
@@ -22,6 +25,138 @@ bool mentionsTimeLimit(const std::string& s) {
            util::containsInsensitive(s, "expir");
 }
 }  // namespace
+
+// --- Facturation : abonnement ou clé API -------------------------------------------------------------------------
+
+std::string App::effectiveApiKey() const { return !apiKey_.empty() ? apiKey_ : claude::inheritedApiKey(); }
+
+void App::applyAuthMode() {
+    std::vector<claude::EnvOverride> env = claude::authEnvironment(authMode(), apiKey_);
+    if (env == claude::childEnvironment()) return;
+    claude::setChildEnvironment(std::move(env));
+    if (claudeExe_.empty()) return;  // démarrage : rien n'a encore été lancé
+    // Les processus déjà lancés gardent l'ancienne facturation : on les relance (--resume) dès qu'ils sont inactifs.
+    authRestartPending_ = true;
+    // Vérification de connexion en cours = ancien environnement : on la refait avec le nouveau.
+    authCheck_.reset();
+    auth_ = {};
+    authProblem_ = false;
+    authReason_.clear();
+    checkAuth();
+}
+
+void App::setAuthMode(claude::AuthMode m) {
+    if (authMode() == m) return;
+    settings_.authMode = claude::authModeId(m);
+    settings_.save(settingsPath_);
+    applyAuthMode();
+    toast(std::string("Facturation : ") + claude::authModeLabel(m) +
+          (m == claude::AuthMode::ApiKey && effectiveApiKey().empty() ? " (aucune clé : ajoutez-en une)" : ""));
+}
+
+void App::setStoredApiKey(const std::string& key) {
+    std::string k = util::trim(key);
+    apiKeyError_.clear();
+    if (!k.empty() && !claude::plausibleApiKey(k)) {
+        apiKeyError_ = "Cela ne ressemble pas à une clé API (elle commence en général par sk-ant-).";
+        return;
+    }
+    if (!claude::saveApiKey(apiKeyPath_, k, &apiKeyError_)) return;
+    apiKey_ = k;
+    apiKeyDraft_.clear();
+    apiKeyEditing_ = false;
+    applyAuthMode();
+    if (k.empty()) toast("Clé API supprimée de ClaudeDesk.");
+    else if (authMode() == claude::AuthMode::ApiKey) toast("Clé API enregistrée : elle sert dès maintenant.");
+    else toast("Clé API enregistrée. Choisissez « Clé API » dans la barre du cockpit pour l'utiliser.");
+}
+
+// Relance des sessions inactives après un changement de facturation (appelé par tickAuth).
+static bool restartIdleSessions(std::vector<std::unique_ptr<OpenConversation>>& open) {
+    bool busyLeft = false;
+    for (auto& oc : open) {
+        auto& s = *oc->session;
+        if (!s.processRunning()) continue;
+        if (s.state == claude::SessionState::Idle) s.stop(false);
+        else busyLeft = true;  // tour en cours : on attend qu'il se termine
+    }
+    return busyLeft;
+}
+
+// Enregistrer / changer / supprimer la clé API (Configuration › Général). Le choix Abonnement / Clé API, lui, se fait
+// dans la barre du cockpit (drawBillingSwitch, BillingPanel.cpp).
+void App::drawApiKeyEditor() {
+    const auto& pal = ui::palette();
+    const int64_t now = util::nowUnix();
+    const std::string inherited = claude::inheritedApiKey();
+    claude::AuthMode mode = authMode();
+
+    // Ce qui est réellement utilisé (claude auth status)
+    if (authCheck_ && !auth_.known) {
+        ui::spinner((float)now_, pal.accent);
+        ImGui::SameLine();
+        ImGui::TextDisabled("Vérification…");
+        ui::anim::markBusy();
+    } else if (auth_.known && auth_.usable(now)) {
+        ImGui::TextColored(pal.ok, "●");
+        ImGui::SameLine();
+        std::string line = "En service : ";
+        if (auth_.apiKey()) {
+            std::string used = mode == claude::AuthMode::ApiKey ? effectiveApiKey() : inherited;
+            line += "clé API";
+            if (!used.empty()) line += " " + claude::maskApiKey(used);
+            if (!auth_.apiKeySource.empty()) line += " (" + auth_.apiKeySource + ")";
+        } else {
+            line += "abonnement";
+            if (!auth_.planLabel().empty()) line += " " + auth_.planLabel();
+            if (!auth_.email.empty()) line += " · " + auth_.email;
+        }
+        ImGui::TextWrapped("%s", line.c_str());
+    } else if (auth_.known) {
+        ImGui::TextColored(pal.warn, "● Non connecté.");
+        ImGui::SameLine();
+        if (ui::chip("Se connecter…")) openLogin();
+    }
+    if (mode == claude::AuthMode::Subscription && auth_.known && auth_.apiKey() && auth_.apiKeySource == "apiKeyHelper")
+        ImGui::TextColored(pal.warn, "⚠ Un réglage apiKeyHelper de Claude Code (settings.json) impose encore une clé : "
+                                     "retirez-le pour utiliser l'abonnement.");
+
+    const float fs = ImGui::GetFontSize();
+    if (!apiKey_.empty() && !apiKeyEditing_) {
+        ImGui::TextWrapped("Clé enregistrée dans ClaudeDesk : %s", claude::maskApiKey(apiKey_).c_str());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Chiffrée pour votre compte Windows (api_key.bin dans le dossier de données de ClaudeDesk).");
+        if (ui::chip("Changer")) apiKeyEditing_ = true;
+        ImGui::SameLine();
+        if (ui::chip("Supprimer")) setStoredApiKey("");
+        if (!inherited.empty()) ui::sideNote("Elle remplace, pour ClaudeDesk seulement, celle de ANTHROPIC_API_KEY.");
+        return;
+    }
+    if (apiKey_.empty() && !apiKeyEditing_ && !inherited.empty()) {
+        ImGui::TextWrapped("Clé de l'environnement (ANTHROPIC_API_KEY) : %s", claude::maskApiKey(inherited).c_str());
+        if (ui::chip("Utiliser une autre clé")) apiKeyEditing_ = true;
+        return;
+    }
+    if (apiKey_.empty() && inherited.empty()) ImGui::TextColored(pal.warn, "Aucune clé API : collez la vôtre ci-dessous.");
+    ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 22, "Enregistrer"));
+    bool enter = ImGui::InputTextWithHint("##apikey", "sk-ant-api03-…", &apiKeyDraft_,
+                                          ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(util::trim(apiKeyDraft_).empty());
+    if (ImGui::Button("Enregistrer") || (enter && !util::trim(apiKeyDraft_).empty())) setStoredApiKey(apiKeyDraft_);
+    ImGui::EndDisabled();
+    if (apiKeyEditing_) {
+        ImGui::SameLine();
+        if (ImGui::Button("Annuler##apikey")) {
+            apiKeyEditing_ = false;
+            apiKeyDraft_.clear();
+            apiKeyError_.clear();
+        }
+    }
+    if (!apiKeyError_.empty()) ImGui::TextColored(pal.err, "%s", apiKeyError_.c_str());
+    if (ui::chip("Créer une clé sur console.anthropic.com"))
+        util::openInShell("https://console.anthropic.com/settings/keys");
+}
 
 void App::checkAuth() {
     if (authCheck_ || claudeExe_.empty()) return;
@@ -115,6 +250,7 @@ void App::onLoggedIn() {
 }
 
 void App::tickAuth() {
+    if (authRestartPending_) authRestartPending_ = restartIdleSessions(open_);
     if (authCheck_ && authCheck_->update()) {
         const claude::AuthStatus st = authCheck_->status();
         authCheck_.reset();
@@ -302,8 +438,9 @@ void App::drawLoginWindow() {
         title("Compte Claude", pal.accent);
         accountLine();
         ImGui::Spacing();
-        para("Claude Code demande de se reconnecter de temps en temps (environ une fois par mois). ClaudeDesk vous "
-             "préviendra quelques jours avant, dans la barre d'état.", true);
+        if (!auth_.apiKey())
+            para("Claude Code demande de se reconnecter de temps en temps (environ une fois par mois). ClaudeDesk vous "
+                 "préviendra quelques jours avant, dans la barre d'état.", true);
         ImGui::Spacing();
         if (ImGui::Button("Se reconnecter / changer de compte", ImVec2(0, em * 2.0f))) startLogin(false);
         ImGui::SameLine();
@@ -315,12 +452,17 @@ void App::drawLoginWindow() {
         title(apiKey ? "Votre clé API est refusée" : expired ? "Votre connexion à Claude a expiré" : "Connexion à Claude nécessaire",
               pal.warn);
         if (apiKey) {
-            para("Claude Code utilise une clé API (variable d'environnement ANTHROPIC_API_KEY ou réglage apiKeyHelper) "
-                 "et l'API la refuse : elle est invalide, révoquée ou sans crédit.");
+            para("Claude Code utilise une clé API (" +
+                 (auth_.apiKeySource.empty() ? std::string("ANTHROPIC_API_KEY ou apiKeyHelper") : auth_.apiKeySource) +
+                 ") et l'API la refuse : elle est invalide, révoquée ou sans crédit.");
             ImGui::Spacing();
-            para("• Pour continuer avec cette méthode : corrigez la clé, puis relancez ClaudeDesk.\n"
-                 "• Pour utiliser plutôt votre abonnement Claude (Pro, Max) : retirez la variable ANTHROPIC_API_KEY, "
-                 "relancez ClaudeDesk, puis connectez-vous ici.", true);
+            if (primary("Utiliser mon abonnement Claude à la place")) setAuthMode(claude::AuthMode::Subscription);
+            ImGui::Spacing();
+            para("Ou corrigez la clé ci-dessous :", true);
+            ImGui::SeparatorText("Clé API");
+            drawApiKeyEditor();
+            ImGui::End();
+            return;
         } else if (expired) {
             para("Par sécurité, Claude Code demande de se reconnecter régulièrement. Il suffit de vous reconnecter "
                  "une fois : cela prend moins d'une minute.");
@@ -347,6 +489,9 @@ void App::drawLoginWindow() {
         if (ImGui::TreeNode("Autres méthodes de connexion")) {
             para("Compte API (facturation à l'usage sur console.anthropic.com) :", true);
             if (ImGui::SmallButton("Se connecter avec un compte Console Anthropic")) startLogin(true);
+            ImGui::Spacing();
+            para("Ou une clé API : enregistrez-la dans Configuration › Général, puis choisissez « Clé API » dans la "
+                 "barre du cockpit.", true);
             ImGui::Spacing();
             para("Tâches sans surveillance (orchestrations de nuit…) : dans un terminal, « claude setup-token » crée un "
                  "jeton valable un an ; placez-le dans la variable d'environnement CLAUDE_CODE_OAUTH_TOKEN puis "

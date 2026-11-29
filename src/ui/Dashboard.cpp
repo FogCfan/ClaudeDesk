@@ -226,8 +226,17 @@ void App::drawDashboard(bool detached) {
         std::vector<std::string> texts;
         float totalW = 0;
         const float lh = ImGui::GetTextLineHeight();
+        // Clé API en service : crédit / dépenses à la place des quotas de l'abonnement
+        if (apiBilling()) {
+            float w = lh + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(("Clé API " + apiMenuText()).c_str()).x;
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + fs, ImGui::GetWindowContentRegionMax().x - w));
+            ImGui::SetCursorPosY(midY);
+            ImGui::TextDisabled("Clé API");
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            drawApiMenuRing();
+        }
         for (auto& w : usage_.windows)
-            if (w.name == "five_hour" || w.name == "seven_day") {
+            if (!apiBilling() && (w.name == "five_hour" || w.name == "seven_day")) {
                 char buf[48];
                 std::snprintf(buf, sizeof buf, "%s %d %%", w.name == "five_hour" ? "5 h" : "semaine",
                               (int)(w.current(util::nowUnix()) * 100 + 0.5));
@@ -677,8 +686,7 @@ void App::drawDashboardCard(OpenConversation& oc, int index, float width, float 
         ImGui::SameLine();
         bool click = ImGui::Button("Envoyer");
         if ((enter || click) && !util::trim(oc.dashDraft).empty()) {
-            sendText(oc, oc.dashDraft);
-            oc.dashDraft.clear();
+            if (sendText(oc, oc.dashDraft)) oc.dashDraft.clear();
             oc.focusDashDraft = enter;
         }
         // Rappel du dossier de travail quand la conversation n'a pas encore démarré

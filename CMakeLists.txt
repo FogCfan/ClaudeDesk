@@ -68,6 +68,8 @@ add_library(desk_core STATIC
     src/claude/Transcript.cpp
     src/claude/ClaudeSession.cpp
     src/claude/Auth.cpp
+    src/claude/ChildEnv.cpp
+    src/claude/ApiBudget.cpp
     src/claude/Models.cpp
     src/claude/OneShot.cpp
     src/claude/UsageTracker.cpp
@@ -80,6 +82,7 @@ add_library(desk_core STATIC
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
 if(WIN32)
     target_sources(desk_core PRIVATE src/claude/Process.cpp)
+    target_link_libraries(desk_core PUBLIC crypt32)  # DPAPI : clé API chiffrée (ChildEnv.cpp)
 else()
     target_sources(desk_core PRIVATE src/claude/Process_posix.cpp)
 endif()
@@ -106,6 +109,7 @@ add_executable(ClaudeDesk
     src/ui/DesignerPanel.cpp
     src/ui/Tutorial.cpp
     src/ui/LoginPanel.cpp
+    src/ui/BillingPanel.cpp
     src/ui/Icons.cpp
     src/ui/Anim.cpp)
 target_link_libraries(ClaudeDesk PRIVATE desk_core imgui_lib SDL3::SDL3)
@@ -144,6 +148,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_orchestrator.cpp
         tests/test_designer.cpp
         tests/test_auth.cpp
+        tests/test_billing.cpp
         tests/test_energy.cpp
         tests/test_project_kind.cpp)
     target_include_directories(desk_tests PRIVATE ${doctest_SOURCE_DIR})

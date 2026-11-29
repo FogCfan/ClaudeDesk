@@ -19,6 +19,7 @@ struct AuthStatus {
     bool loggedIn = false;
     std::string method;        // « claude.ai », « api_key », « oauth_token »…
     std::string email, orgName, plan;
+    std::string apiKeySource;  // méthode « api_key » : d'où vient la clé (« ANTHROPIC_API_KEY », « apiKeyHelper »…)
     int64_t expiresAt = 0;     // fin de validité de la connexion (secondes Unix ; 0 = inconnue)
     std::string error;         // known == false : pourquoi
     bool expired(int64_t now) const { return expiresAt > 0 && now >= expiresAt; }

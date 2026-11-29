@@ -68,6 +68,7 @@ public:
     // --- État observable ---
     std::vector<Entry> entries;
     SessionStats stats;
+    double lastTurnCostUsd = 0;  // coût du dernier tour, même refusé ou en erreur (suivi des dépenses API)
     SessionState state = SessionState::Stopped;
     std::string statusText;       // « requête… », « réflexion… », nom de l'outil en cours
     int64_t thinkingTokens = 0;

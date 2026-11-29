@@ -961,6 +961,12 @@ void App::drawConfigGeneral() {
         ImGui::TreePop();
     }
 
+    ImGui::SeparatorText("Clé API");
+    drawApiKeyEditor();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("Abonnement ou clé API : se choisit dans la barre du cockpit ; crédit et plafonds dans le panneau Usage.");
+    ImGui::PopTextWrapPos();
+
     ImGui::SeparatorText("Projets");
     std::string root = util::pathToUtf8(workspace_.root());
     ImGui::TextUnformatted("Dossier des projets");
