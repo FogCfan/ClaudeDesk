@@ -495,11 +495,18 @@ std::string Workspace::buildContext(const Folder* folder, const std::string& exc
     // Seuls les plus récents gardent leur récap entier. Mesuré sur IA Playground (29/11) : avec un récap par
     // rotation de contexte, la mémoire atteignait le plafond de 40 000 caractères (~11 k jetons relus à chaque
     // appel), et la moitié de ce texte était périmé.
-    constexpr size_t kFullRecaps = 2, kDigestChars = 700;
+    // Les résumés courts s'arrêtent aussi : un par rotation de contexte, ils s'accumulaient jusqu'au plafond (mesuré
+    // le 05/12 : ~38 000 caractères injectés dans chaque agent d'IA Playground, ~11 k jetons écrits à son démarrage
+    // puis relus à chaque appel). Les décisions durables vivent dans les notes et la synthèse du dossier.
+    constexpr size_t kFullRecaps = 2, kDigestChars = 700, kMaxDigests = 6;
     if (!convs.empty()) ctx += "\n## Échanges précédents dans « " + folder->name + " »\n";
     for (size_t i = 0; i < convs.size(); ++i) {
         const ConversationMeta* c = convs[i];
         const bool full = i < kFullRecaps;
+        if (i == kFullRecaps + kMaxDigests) {
+            ctx += "\n(… " + std::to_string(convs.size() - i) + " échanges plus anciens omis)\n";
+            break;
+        }
         if (i == kFullRecaps) ctx += "\n_(Échanges plus anciens : décisions seulement.)_\n";
         std::string block = "\n### " + c->title + " (" + util::humanDate(c->updated) + ")\n" +
                             (full ? c->recap : recapDigest(c->recap, kDigestChars)) + "\n";

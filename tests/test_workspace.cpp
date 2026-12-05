@@ -96,6 +96,25 @@ TEST_CASE("mémoire injectée : récaps complets pour les plus récents, décisi
         CHECK(ctx.find("fait0") == std::string::npos);
         CHECK(ctx.find("décision0") != std::string::npos);
         CHECK(ctx.find("décision1") != std::string::npos);
+
+        // Au-delà de 2 récaps entiers + 6 résumés, les plus anciens sont omis (la mémoire ne grossit plus sans fin).
+        for (int i = 4; i < 12; ++i) {
+            claude::ClaudeSession s;
+            s.title = "Session " + std::to_string(i);
+            s.addSystemNote("x");
+            auto* m = w.saveConversation(t, s.toJson(), nullptr);
+            REQUIRE(m);
+            ws::ConversationMeta upd = *m;
+            upd.recap = "### Décisions et points importants\n- décision" + std::to_string(i);
+            CHECK(w.updateConversationMeta(upd));
+            w.findConversation(upd.id).second->updated = 1000 + i;
+        }
+        ctx = w.buildContext(t);
+        CHECK(ctx.find("décision11") != std::string::npos);
+        CHECK(ctx.find("décision4") != std::string::npos);  // 8e plus récente : dernier résumé gardé
+        CHECK(ctx.find("décision3") == std::string::npos);
+        CHECK(ctx.find("décision0") == std::string::npos);
+        CHECK(ctx.find("4 échanges plus anciens omis") != std::string::npos);
     }
     std::error_code ec;
     fs::remove_all(root, ec);

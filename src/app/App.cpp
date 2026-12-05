@@ -1401,8 +1401,14 @@ bool App::sendText(OpenConversation& oc, const std::string& text, const std::vec
     if (!apiSendAllowed(oc, text, images, remember)) return false;
     s.claudeExe = claudeExe_;
     // Vous écrivez à l'orchestrateur : son prompt doit être à jour (règles de la discussion directe).
-    if (remember && orch_ && s.localId == orch_->brainConvId && s.state != claude::SessionState::Busy)
-        orchestratorRefreshBrain();
+    // S'il est froid (cache expiré) ou trop chargé, le message attend d'abord son récap (rotation de contexte).
+    if (remember && orch_ && s.localId == orch_->brainConvId) {
+        if (orchestratorHoldChat(oc, text, images)) {
+            settings_.pushPromptHistory(text);
+            return true;
+        }
+        if (s.state != claude::SessionState::Busy) orchestratorRefreshBrain();
+    }
     if (!s.processRunning()) s.extraContext = contextFor(oc);
     if (remember) settings_.pushPromptHistory(text);
     s.send(text, images);

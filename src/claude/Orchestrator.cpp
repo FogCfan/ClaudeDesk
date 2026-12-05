@@ -1016,6 +1016,9 @@ tâches d'un projet ne demandent pas le modèle le plus puissant :
 - sonnet, effort medium : travail courant (développement, rédaction, analyse, tests, scripts d'installation) ;
   effort high seulement pour un raisonnement difficile (algorithme délicat, bogue retors) — pas pour écrire beaucoup ;
 - opus, effort high : conception, architecture, raisonnement délicat, débogage difficile, sujets mal connus ;
+  un appel d'agent opus coûte environ deux fois un appel sonnet, et chaque tâche en compte des dizaines. Confie-lui
+  ce qui demande de réfléchir (diagnostic, plan, choix d'architecture) en tâches courtes ; l'exécution qui suit (lancer
+  des commandes, mesurer, itérer, appliquer un plan déjà établi) va à sonnet, même sur un sujet difficile ;
 - fable ou effort xhigh/max : seulement si une tentative plus économique a échoué.
 L'effort se paie surtout en réflexion (jetons de sortie, les plus chers) : il ne rend pas la rédaction meilleure. Une
 tâche qui écrit de longs documents ou beaucoup de fichiers simples coûte déjà cher en sortie : effort medium.
@@ -1024,7 +1027,10 @@ fin du budget approche, plus tu économises.
 
 ## Économie de contexte (ce qui coûte vraiment)
 Chaque appel d'outil d'un agent relit TOUT son contexte : une tâche de 100 appels sur 200 k jetons coûte bien plus que
-trois tâches nettes de 30 appels. ClaudeDesk indique sous chaque compte rendu les appels et le contexte consommés.
+trois tâches nettes de 30 appels. ClaudeDesk indique sous chaque compte rendu son coût (équivalent API), les appels et
+le contexte consommés : compare-les pour ajuster tes choix de modèle et de découpage.
+- Chaque agent qui travaille consomme en parallèle des autres : plusieurs agents lancés ensemble vident la session bien
+  plus vite. Ne lance en même temps que les tâches réellement indépendantes et utiles maintenant.
 - Des tâches ciblées : donne les chemins de fichiers et le critère de fin, pour que l'agent n'explore pas tout le @@FOLDER@@.
   Une tâche qui dépasse ~60 appels est trop grosse : redécoupe la suite.
 - Garde le même modèle pour un agent quand c'est possible : changer le modèle (ou l'effort) d'une conversation déjà
@@ -1174,7 +1180,8 @@ std::string Orchestrator::progressSection(int64_t now) const {
                  (t.effort.empty() ? "" : ", effort " + t.effort) + ")";
         r += "\n**Tâche :** " + util::firstLine(t.task, 200) + "\n";
         if (t.calls > 0)
-            r += "_Coût : " + std::to_string(t.calls) + " appels · contexte final " + kTokens(t.contextEnd) + " · " +
+            r += "_Coût : " + (t.cost > 0 ? "≈ " + util::formatUsd(t.cost) + " équiv. API · " : std::string()) +
+                 std::to_string(t.calls) + " appels · contexte final " + kTokens(t.contextEnd) + " · " +
                  kTokens(t.cacheRead) + " relus en cache · " + kTokens(t.cacheWrite) + " écrits_\n";
         if (!t.guardNote.empty())
             r += "**⚠ Interrompue par ClaudeDesk : " + t.guardNote +
@@ -2107,6 +2114,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             t.cacheWrite = std::max<int64_t>(0, st.cacheWriteTokens - t.writeAtSend);
             t.output = std::max<int64_t>(0, st.outputTokens - t.outAtSend);
             t.contextEnd = st.contextTokens;
+            t.cost = std::max(0.0, st.costUsd - t.costAtSend);
         }
         if (st.busy) {
             // Garde-fous : une tâche qui s'emballe (boucle d'essais, contexte qui enfle) est interrompue.
@@ -2211,6 +2219,45 @@ std::string Orchestrator::rotationReasonFor(const ParticipantStatus& st, const s
     return rotationReason(settings, st, n, brain, now, cacheTtlSeconds(), nextModel, nextEffort);
 }
 
+std::string Orchestrator::holdChatForRotation(OrchestratorHost& h) {
+    if (brainConvId.empty() || !chatRotateFrom_.empty()) return {};
+    if (!h.ensureOpen(brainConvId)) return {};
+    ParticipantStatus st = h.status(brainConvId);
+    if (!st.exists || st.busy) return {};  // occupé : le message attend son tour, le cache est chaud
+    // Le message part avec les réglages de la conversation : ni modèle ni effort ne changent.
+    std::string why = brainRotating_ ? std::string("récap déjà en cours")
+                                     : rotationReasonFor(st, brainConvId, h.now(), {}, {});
+    if (why.empty()) return {};
+    chatRotateFrom_ = brainConvId;
+    changed = true;
+    addLog(&h, "↻ Orchestrateur : récap avant votre message, qui partira ensuite — " + why + ".", true);
+    if (!brainRotating_)
+        if (std::string nid = h.rotate("", brainConvId); !nid.empty()) conversationReplaced(brainConvId, nid);
+    return why;
+}
+
+bool Orchestrator::chatRotationReady(OrchestratorHost& h) {
+    if (chatRotateFrom_.empty()) return false;
+    if (brainConvId == chatRotateFrom_) {
+        if (brainRotating_) return false;  // le compte rendu en attente fait la même rotation
+        std::string nid = h.rotate("", brainConvId);
+        if (nid.empty()) return false;  // récap en cours
+        addLog(&h, "↻ Orchestrateur : contexte allégé (récap + nouvelle conversation) avant votre message.", true);
+        conversationReplaced(brainConvId, nid);
+    }
+    // Un compte rendu passe d'abord ; le message suit quand le cerveau a répondu.
+    if (!pendingBrain_.empty() || state == OrchState::Thinking) return false;
+    if (!h.ensureOpen(brainConvId)) return false;
+    ParticipantStatus st = h.status(brainConvId);
+    if (!st.exists || st.busy) return false;
+    // Conversation neuve : sa réponse à votre message doit être lue (directives éventuelles), pas ignorée.
+    brainSeenTurns_ = brainTurnsAtSend_ = st.turns;
+    brainCostAtSend_ = st.costUsd;
+    chatRotateFrom_.clear();
+    changed = true;
+    return true;
+}
+
 void Orchestrator::conversationReplaced(const std::string& oldId, const std::string& newId) {
     if (oldId.empty() || newId.empty() || oldId == newId) return;
     if (brainConvId == oldId) {
@@ -2245,7 +2292,7 @@ json Orchestrator::toJson() const {
                       {"report", t.report}, {"reported", t.reported}, {"sentAt", t.sentAt}, {"doneAt", t.doneAt},
                       {"callsAtSend", t.callsAtSend}, {"readAtSend", t.readAtSend}, {"writeAtSend", t.writeAtSend},
                       {"outAtSend", t.outAtSend}, {"calls", t.calls}, {"cacheRead", t.cacheRead},
-                      {"cacheWrite", t.cacheWrite}, {"output", t.output}, {"contextEnd", t.contextEnd},
+                      {"cacheWrite", t.cacheWrite}, {"output", t.output}, {"contextEnd", t.contextEnd}, {"cost", t.cost},
                       {"guardNote", t.guardNote}});
     json jl = json::array();
     for (auto& l : log) jl.push_back({{"t", l.time}, {"text", l.text}, {"important", l.important}});
@@ -2257,7 +2304,7 @@ json Orchestrator::toJson() const {
     json jh = json::array();
     for (auto& q : qaHistory) jh.push_back({{"t", q.time}, {"q", q.question}, {"a", q.answer}});
     const auto& s = settings;
-    return {{"version", 2},
+    return {{"version", 3},
             {"settings",
              {{"objective", s.objective},
               {"maxCycles", s.maxCycles},
@@ -2365,6 +2412,8 @@ void Orchestrator::fromJson(const json& j) {
     st.rotateAfterTasks = s.value("rotateAfterTasks", st.rotateAfterTasks);
     st.rotateWhenCold = s.value("rotateWhenCold", st.rotateWhenCold);
     st.coldRotateTokens = s.value("coldRotateTokens", st.coldRotateTokens);
+    // Version 3 : seuil du cache froid abaissé (80 k → 50 k) ; une valeur réglée à la main est gardée.
+    if (j.value("version", 0) < 3 && st.coldRotateTokens == 80000) st.coldRotateTokens = OrchestratorSettings{}.coldRotateTokens;
     st.cacheTtlMinutes = s.value("cacheTtlMinutes", st.cacheTtlMinutes);
     st.rotateOnSwitch = s.value("rotateOnSwitch", st.rotateOnSwitch);
     st.switchRotateTokens = s.value("switchRotateTokens", st.switchRotateTokens);
@@ -2428,6 +2477,7 @@ void Orchestrator::fromJson(const json& j) {
         t.cacheWrite = jt.value("cacheWrite", (int64_t)0);
         t.output = jt.value("output", (int64_t)0);
         t.contextEnd = jt.value("contextEnd", (int64_t)0);
+        t.cost = jt.value("cost", 0.0);
         t.guardNote = jt.value("guardNote", std::string());
         tasks.push_back(std::move(t));
     }

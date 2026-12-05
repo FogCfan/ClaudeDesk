@@ -384,6 +384,49 @@ void App::orchestratorRefreshBrain() {
     h.openBrain(orch_->brainConvId, orch_->brainPrompt(), orch_->brainTools());
 }
 
+bool App::orchestratorHoldChat(OpenConversation& oc, const std::string& text,
+                               const std::vector<claude::ImageAttachment>& images) {
+    if (!orch_) return false;
+    auto& s = *oc.session;
+    // Un message déjà retenu : les suivants attendent derrière lui (ordre conservé).
+    if (orchHeldChat_.empty()) {
+        AppOrchHost h(*this);
+        if (orch_->holdChatForRotation(h).empty()) return false;
+    }
+    orchHeldChat_.push_back({s.localId, text, images, now_});
+    pushActivity(oc, ActivityKind::Info, "Votre message partira après le récap de l'orchestrateur (cache expiré).");
+    saveOrchestrator();
+    return true;
+}
+
+void App::flushHeldBrainChat() {
+    if (orchHeldChat_.empty()) return;
+    AppOrchHost h(*this);
+    std::string target;
+    if (!orch_->chatRotationPending()) {
+        target = orchHeldChat_.front().convId;  // rotation abandonnée (orchestrateur rechargé) : envoi tel quel
+    } else if (orch_->chatRotationReady(h)) {
+        target = orch_->brainConvId;
+    } else if (now_ - orchHeldChat_.front().since > 300.0) {
+        // Récap bloqué : mieux vaut un message cher qu'un message perdu.
+        orch_->cancelChatRotation();
+        target = orch_->brainConvId;
+        toast("Récap de l'orchestrateur trop long : votre message part dans la conversation actuelle.", true);
+    } else {
+        return;
+    }
+    std::vector<HeldBrainChat> held = std::move(orchHeldChat_);
+    orchHeldChat_.clear();
+    if (!h.ensureOpen(target)) {
+        toast("Message à l'orchestrateur non envoyé : sa conversation est introuvable.", true);
+        return;
+    }
+    OpenConversation* oc = h.find(target);
+    if (!oc) return;
+    if (target == orch_->brainConvId) orchestratorRefreshBrain();
+    for (auto& m : held) sendText(*oc, m.text, m.images, false);  // la session met les suivants en file
+}
+
 bool App::orchestratorAnswer(const std::string& answer) {
     if (!orch_) return false;
     AppOrchHost h(*this);
@@ -421,6 +464,7 @@ void App::tickOrchestrator() {
         }
     }
     orch_->tick(h);
+    flushHeldBrainChat();  // message direct retenu le temps du récap du cerveau
     // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
     if (orch_->state == claude::OrchState::WaitingHuman && orch_->questionSeq != orchSeenQuestion_) {
         orchSeenQuestion_ = orch_->questionSeq;

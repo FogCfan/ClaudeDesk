@@ -363,6 +363,11 @@ private:
     void orchestratorResume();
     bool orchestratorAnswer(const std::string& answer);  // répond à la question en attente (WaitingHuman)
     void orchestratorRefreshBrain();  // prompt et outils du cerveau à jour avant un message direct de l'humain
+    // Message direct au cerveau froid (cache expiré) ou trop chargé : retenu le temps du récap, puis envoyé à la
+    // conversation neuve (Orchestrator::holdChatForRotation). Vrai si le message est retenu.
+    bool orchestratorHoldChat(OpenConversation& oc, const std::string& text,
+                              const std::vector<claude::ImageAttachment>& images);
+    void flushHeldBrainChat();  // appelé par tickOrchestrator
     ws::Folder* orchProjectFolder();
     int indexOfConversation(const std::string& id) const;
 
@@ -593,6 +598,13 @@ private:
     std::string orchAnswerExtra_;
     // Option cliquée dans le fil de la discussion du cerveau (envoyée hors du rendu, voir tickOrchestrator).
     std::string orchQuickAnswer_, orchQuickAnswerConv_;
+    struct HeldBrainChat {
+        std::string convId;  // conversation du cerveau au moment de l'envoi
+        std::string text;
+        std::vector<claude::ImageAttachment> images;
+        double since = 0;
+    };
+    std::vector<HeldBrainChat> orchHeldChat_;  // messages retenus pendant le récap du cerveau
     int orchSettingsTab_ = -1;              // onglet des réglages à sélectionner (-1 : aucun)
     bool orchAdvanced_ = false;              // réglages avancés affichés (sinon : niveaux de budget)
 
