@@ -618,6 +618,7 @@ void ClaudeSession::handleResult(const json& j, double now) {
     if (limited) refusedAs = ModelAccess::Unknown;
     const bool refused = refusedAs != ModelAccess::Unknown;
 
+    lastTurnCostUsd = ts.costUsd;
     stats.costUsd += ts.costUsd;
     stats.outputTokens += ts.outputTokens;
     stats.apiSeconds += jint(j, "duration_api_ms") / 1000.0;

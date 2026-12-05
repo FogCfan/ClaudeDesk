@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "claude/ApiBudget.h"
 #include "claude/Models.h"
 #include "claude/SessionConfig.h"
 
@@ -27,6 +28,10 @@ bool energyPresetMatches(const Settings& s, int preset);
 
 struct Settings {
     std::string claudeExe;              // vide = détection automatique
+    // Facturation des processus claude : "auto" (comme un terminal), "subscription" (abonnement : ANTHROPIC_API_KEY
+    // masquée) ou "api_key" (clé API, cf. claude/ChildEnv.h). La clé elle-même n'est PAS ici : api_key.bin, chiffré.
+    std::string authMode = "auto";
+    claude::ApiLimits apiLimits;        // plafonds de dépenses avec une clé API (claude/ApiBudget.h)
     std::string workspaceRoot;          // vide = Documents\ClaudeDesk
     std::string defaultCwd;             // dossier de travail par défaut hors projet
     claude::SessionConfig defaultConfig;
@@ -76,6 +81,10 @@ struct Settings {
     int energyOnAc = 1;                 // préréglage sur secteur (mode automatique)
     int energyOnBattery = 3;            // préréglage sur batterie (mode automatique)
     bool dashDetached = false;          // tableau de bord dans sa propre fenêtre
+    // Page Orchestrateur : disposition réglable (séparateurs glissables), en fractions de la place disponible
+    float orchHeaderFrac = 0.36f;       // hauteur de l'en-tête (avancement, budget, question, note de pause)
+    float orchLeftFrac = 0.42f;         // largeur du panneau de gauche (bilan, équipe, réglages, journal)
+    bool orchHeaderCollapsed = false;   // en-tête réduit à une ligne
     bool dashShowIdle = true;
 
     // Cowork

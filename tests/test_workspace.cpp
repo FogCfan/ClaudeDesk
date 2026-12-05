@@ -61,6 +61,65 @@ TEST_CASE("arborescence des projets sur disque") {
     fs::remove_all(root, ec);
 }
 
+TEST_CASE("mémoire injectée : récaps complets pour les plus récents, décisions seules ensuite") {
+    const std::string recap =
+        "### Objectif\nÉcran Science\n### Ce qui a été fait\n- carte des savoirs\n"
+        "### Décisions et points importants\n- KaTeX pour les formules\n### Reste à faire\n- captures";
+    CHECK(ws::recapDigest(recap, 700) == "- KaTeX pour les formules");
+    CHECK(ws::recapDigest("Texte libre sans sections", 700) == "Texte libre sans sections");
+    CHECK(ws::recapDigest(std::string(2000, 'x'), 100).size() <= 103);
+
+    fs::path root = fs::temp_directory_path() / ("claudedesk_test_" + util::newUuid().substr(0, 8));
+    {
+        ws::Workspace w;
+        REQUIRE(w.open(root));
+        auto* p = w.createProject("Projet", "");
+        auto* t = w.createFolder(p, "Interface");
+        REQUIRE(t);
+        for (int i = 0; i < 4; ++i) {
+            claude::ClaudeSession s;
+            s.title = "Session " + std::to_string(i);
+            s.addSystemNote("x");
+            auto* m = w.saveConversation(t, s.toJson(), nullptr);
+            REQUIRE(m);
+            ws::ConversationMeta upd = *m;
+            upd.recap = "### Ce qui a été fait\n- fait" + std::to_string(i) +
+                        "\n### Décisions et points importants\n- décision" + std::to_string(i) +
+                        "\n### Reste à faire\n- reste" + std::to_string(i);
+            CHECK(w.updateConversationMeta(upd));
+            w.findConversation(upd.id).second->updated = 1000 + i;  // la session 3 est la plus récente
+        }
+        std::string ctx = w.buildContext(t);
+        CHECK(ctx.find("reste3") != std::string::npos);  // les deux plus récentes : entières
+        CHECK(ctx.find("reste2") != std::string::npos);
+        CHECK(ctx.find("reste1") == std::string::npos);  // les plus anciennes : décisions seulement
+        CHECK(ctx.find("fait0") == std::string::npos);
+        CHECK(ctx.find("décision0") != std::string::npos);
+        CHECK(ctx.find("décision1") != std::string::npos);
+
+        // Au-delà de 2 récaps entiers + 6 résumés, les plus anciens sont omis (la mémoire ne grossit plus sans fin).
+        for (int i = 4; i < 12; ++i) {
+            claude::ClaudeSession s;
+            s.title = "Session " + std::to_string(i);
+            s.addSystemNote("x");
+            auto* m = w.saveConversation(t, s.toJson(), nullptr);
+            REQUIRE(m);
+            ws::ConversationMeta upd = *m;
+            upd.recap = "### Décisions et points importants\n- décision" + std::to_string(i);
+            CHECK(w.updateConversationMeta(upd));
+            w.findConversation(upd.id).second->updated = 1000 + i;
+        }
+        ctx = w.buildContext(t);
+        CHECK(ctx.find("décision11") != std::string::npos);
+        CHECK(ctx.find("décision4") != std::string::npos);  // 8e plus récente : dernier résumé gardé
+        CHECK(ctx.find("décision3") == std::string::npos);
+        CHECK(ctx.find("décision0") == std::string::npos);
+        CHECK(ctx.find("4 échanges plus anciens omis") != std::string::npos);
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST_CASE("fichiers de référence d'un dossier") {
     fs::path root = fs::temp_directory_path() / ("claudedesk_test_" + util::newUuid().substr(0, 8));
     fs::path src = root.parent_path() / ("claudedesk_src_" + util::newUuid().substr(0, 8) + ".md");

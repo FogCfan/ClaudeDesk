@@ -128,6 +128,9 @@ std::string conversationFileName(const std::string& title, const std::string& id
 // « terminée » suivie, à quelques minutes de sa dernière mise à jour ou de son récap, d'une conversation du même
 // titre (ou d'une conversation de l'orchestrateur). Les pointeurs restent valides tant que le dossier ne change pas.
 std::vector<ConversationChain> conversationChains(Folder& f);
+
+// Résumé d'un ancien récap pour la mémoire injectée : la section « Décisions » seule (sinon le début), tronquée.
+std::string recapDigest(const std::string& recap, size_t maxChars);
 // Nombre de discussions du dossier et de ses sous-dossiers (une suite de sessions compte pour une).
 int countDiscussions(Folder& f);
 const char* statusLabel(const std::string& status);

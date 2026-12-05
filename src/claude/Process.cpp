@@ -1,5 +1,6 @@
 #include "claude/Process.h"
 
+#include "claude/ChildEnv.h"
 #include "claude/CommandLine.h"
 #include "util/Strings.h"
 
@@ -7,6 +8,27 @@
 #include <windows.h>
 
 namespace claude {
+
+namespace {
+// Bloc d'environnement Unicode pour CreateProcessW : celui de ClaudeDesk + childEnvironment() (facturation…).
+// Vide = aucune modification (l'enfant hérite tel quel : lpEnvironment = nullptr).
+std::wstring childEnvironmentBlock() {
+    std::vector<EnvOverride> ov = childEnvironment();
+    if (ov.empty()) return {};
+    std::vector<std::string> env;
+    if (wchar_t* block = GetEnvironmentStringsW()) {
+        for (const wchar_t* e = block; *e; e += wcslen(e) + 1) env.push_back(util::narrow(e));
+        FreeEnvironmentStringsW(block);
+    }
+    std::wstring out;
+    for (const std::string& e : applyEnvOverrides(env, ov, true)) {
+        out += util::widen(e);
+        out.push_back(L'\0');
+    }
+    out.push_back(L'\0');
+    return out;
+}
+}  // namespace
 
 Process::~Process() { shutdown(500); }
 
@@ -36,8 +58,9 @@ bool Process::start(const std::string& exe, const std::vector<std::string>& args
 
     std::wstring cmd = util::widen(buildCommandLine(exe, args));
     std::wstring wcwd = util::widen(cwd);
+    std::wstring envBlock = childEnvironmentBlock();
     BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, envBlock.empty() ? nullptr : envBlock.data(),
                              wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
     CloseHandle(inR);
     CloseHandle(outW);
@@ -173,8 +196,9 @@ bool TerminalProcess::start(const std::string& exe, const std::vector<std::strin
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
+    std::wstring envBlock = childEnvironmentBlock();
     if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
-                        nullptr, nullptr, &si, &pi)) {
+                        envBlock.empty() ? nullptr : envBlock.data(), nullptr, &si, &pi)) {
         error_ = "Impossible d'ouvrir une fenêtre de terminal (erreur Windows " + std::to_string(GetLastError()) + ")";
         return false;
     }

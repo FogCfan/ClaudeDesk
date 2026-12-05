@@ -101,6 +101,7 @@ void UsageTracker::load(const std::string& path) {
     lastUpdate = j.value("lastUpdate", (int64_t)0);
     overageStatus = j.value("overageStatus", "");
     subscription = j.value("subscription", "");
+    if (j.contains("api")) api.fromJson(j["api"]);
 }
 
 void UsageTracker::save(const std::string& path) const {
@@ -113,6 +114,7 @@ void UsageTracker::save(const std::string& path) const {
     j["lastUpdate"] = lastUpdate;
     j["overageStatus"] = overageStatus;
     j["subscription"] = subscription;
+    j["api"] = api.toJson();
     util::writeFileAtomic(util::pathFromUtf8(path), j.dump(1));
 }
 

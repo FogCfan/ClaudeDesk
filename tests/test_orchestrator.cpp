@@ -1326,8 +1326,24 @@ TEST_CASE("économie : raisons de repartir d'une conversation neuve") {
     st.contextTokens = 90000;
     CHECK(rotationReason(s, st, 0, false, 1000 + 3300, ttl, "", "").find("cache expiré") == 0);
     CHECK(rotationReason(s, st, 0, false, 1000 + 3200, ttl, "", "").empty());
-    st.contextTokens = 60000;
+    st.contextTokens = 60000;  // au-dessus du seuil de 50 k : un agent repris à 78 k réécrivait tout (29/11)
+    CHECK(rotationReason(s, st, 0, false, 1000 + 9999, ttl, "", "").find("cache expiré") == 0);
+    st.contextTokens = 40000;
     CHECK(rotationReason(s, st, 0, false, 1000 + 9999, ttl, "", "").empty());
+    // Ancien fichier resté au seuil par défaut de 80 k : migré ; une valeur choisie à la main est gardée.
+    {
+        Orchestrator old;
+        nlohmann::json j = old.toJson();
+        j["version"] = 2;
+        j["settings"]["coldRotateTokens"] = 80000;
+        Orchestrator o2;
+        o2.fromJson(j);
+        CHECK(o2.settings.coldRotateTokens == 50000);
+        j["settings"]["coldRotateTokens"] = 90000;
+        Orchestrator o3;
+        o3.fromJson(j);
+        CHECK(o3.settings.coldRotateTokens == 90000);
+    }
     // Changement de modèle (cache propre au modèle) ou d'effort
     st.contextTokens = 70000;
     CHECK(rotationReason(s, st, 0, false, 1100, ttl, "haiku", "").find("changement de modèle") == 0);
@@ -1422,6 +1438,52 @@ TEST_CASE("économie : orchestrateur en lecture seule, et son contexte froid rep
     CHECK(h2.brainPrompt.find("LECTURE SEULE") == std::string::npos);
 }
 
+TEST_CASE("économie : un message direct au cerveau froid attend son récap") {
+    FakeHost h;
+    h.sub = true;
+    Orchestrator o;
+    o.settings.objective = "Construire E7 Twin";
+    REQUIRE(o.start(h));
+    h.answer("brain", "Bilan.\n@@TERMINE\nFini.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::Finished);
+    h.convs["brain"].st.contextTokens = 91000;
+
+    // Cache encore chaud : le message part tout de suite.
+    h.t += 600;
+    CHECK(o.holdChatForRotation(h).empty());
+    CHECK_FALSE(o.chatRotationPending());
+
+    // Treize heures plus tard : tout le contexte serait réécrit → récap d'abord.
+    h.t += 13 * 3600;
+    std::string why = o.holdChatForRotation(h);
+    CHECK(why.find("cache expiré") != std::string::npos);
+    CHECK(o.chatRotationPending());
+    CHECK(o.holdChatForRotation(h).empty());  // déjà retenu : pas de second récap
+    CHECK(o.brainConvId == "brain");          // récap lancé, conversation pas encore remplacée
+    CHECK(o.chatRotationReady(h));            // récap fini : conversation neuve prête
+    CHECK(o.brainConvId == "brain#1");
+    CHECK_FALSE(o.chatRotationPending());
+    CHECK(h.rotations == 1);
+
+    // Le message (envoyé par l'application) obtient une réponse avec une question : elle est bien lue.
+    h.convs["brain#1"].st.busy = true;
+    h.answer("brain#1", "Une précision ?\n@@HUMAIN\nQuel port ?\n@@FIN");
+    o.tick(h);
+    CHECK(o.state == OrchState::WaitingHuman);
+
+    // Réglage désactivé : rien n'est retenu.
+    FakeHost h2;
+    Orchestrator off;
+    off.settings.objective = "x";
+    off.settings.rotateWhenCold = false;
+    REQUIRE(off.start(h2));
+    h2.answer("brain", "ok");
+    h2.convs["brain"].st.contextTokens = 91000;
+    h2.t += 13 * 3600;
+    CHECK(off.holdChatForRotation(h2).empty());
+}
+
 TEST_CASE("économie : garde-fou d'une tâche qui s'emballe, mesures et compte rendu court") {
     FakeHost h;
     Orchestrator o;
@@ -1448,6 +1510,7 @@ TEST_CASE("économie : garde-fou d'une tâche qui s'emballe, mesures et compte r
     const std::string& rep = h.convs["brain"].received.back();
     CHECK(rep.find("INTERROMPUE") != std::string::npos);
     CHECK(rep.find("120 appels") != std::string::npos);
+    CHECK(rep.find("≈ 0,5000 $ équiv. API") != std::string::npos);  // le cerveau voit ce que la tâche a coûté
     CHECK(rep.find("contexte final 210 k") != std::string::npos);
     CHECK(rep.find("FIN-DU-COMPTE-RENDU") != std::string::npos);  // la fin (le compte rendu) est gardée
     CHECK(rep.find("début omis") != std::string::npos);

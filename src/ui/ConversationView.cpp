@@ -421,6 +421,21 @@ void App::drawConversation(OpenConversation& oc) {
         }
     }
 
+    // Zone basse (panneau étroit, page Orchestrateur…) : l'éditeur ne prend jamais plus de 35 % de la hauteur, pour
+    // que le fil reste lisible. La hauteur choisie par l'utilisateur est rendue dès que la place revient.
+    const float userEditorH = oc.editorHeight;
+    const float editorCap = std::max(ImGui::GetFontSize() * 3, ImGui::GetContentRegionAvail().y * 0.35f);
+    const bool editorCapped = oc.editorHeight > editorCap;
+    if (editorCapped) oc.editorHeight = editorCap;
+    struct RestoreEditorH {
+        OpenConversation& oc;
+        float user, cap;
+        bool capped;
+        ~RestoreEditorH() {
+            if (capped && oc.editorHeight == cap) oc.editorHeight = user;  // pas redimensionné à la main entre-temps
+        }
+    } restoreEditorH{oc, userEditorH, editorCap, editorCapped};
+
     // --- Hauteur réservée en bas : permissions + barre rapide + éditeur ---
     float lineH = ImGui::GetFrameHeightWithSpacing();
     float bottom = oc.editorHeight + (oc.quickBarHeight > 0 ? oc.quickBarHeight : lineH * 1.4f) + 10;

@@ -235,7 +235,10 @@ struct OrchestratorSettings {
     // Cache de prompt : il expire (1 h sous abonnement, 5 min en API). Reprendre une grosse conversation froide
     // réécrit TOUT son contexte au prix fort ; repartir du récap est alors bien moins cher.
     bool rotateWhenCold = true;
-    int64_t coldRotateTokens = 80000;  // taille à partir de laquelle une conversation froide repart du récap
+    // Taille à partir de laquelle une conversation froide repart du récap. Une conversation neuve allégée coûte ~26 k
+    // jetons écrits (+ le récap) : au-delà de ~40 k, tout réécrire coûte plus cher que repartir. Mesuré le 29/11 : un
+    // agent repris à 78 k (sous l'ancien seuil de 80 k) a réécrit 80 k d'un coup.
+    int64_t coldRotateTokens = 50000;
     int cacheTtlMinutes = 0;           // 0 = automatique (55 min abonnement, 4 min API)
     // Le cache est propre au modèle (et aux réglages de réflexion) : changer le modèle ou l'effort d'une grosse
     // conversation la relit entièrement sans cache. Au-delà de ce seuil, la tâche part d'une conversation neuve.
@@ -298,6 +301,7 @@ struct OrchTask {
     int64_t readAtSend = 0, writeAtSend = 0, outAtSend = 0;
     int calls = 0;
     int64_t cacheRead = 0, cacheWrite = 0, output = 0, contextEnd = 0;
+    double cost = 0;            // coût de la tâche, en équivalent API ($), pour que le cerveau compare ses choix
     std::string guardNote;      // garde-fou déclenché (tâche interrompue) : pourquoi
     bool sent = false, done = false, failed = false, notifiedHuman = false;
     bool reported = false;      // compte rendu transmis au cerveau
@@ -383,6 +387,14 @@ public:
     // Une conversation a été remplacée par une neuve (« Repartir du récap », rotation de contexte) : le cerveau
     // ou l'agent concerné suit la nouvelle ; un cerveau neuf recevra le rappel de l'objectif à son prochain message.
     void conversationReplaced(const std::string& oldId, const std::string& newId);
+    // Message direct de l'humain au cerveau : si sa conversation est froide (cache expiré) ou trop chargée, elle
+    // repart d'abord du récap, comme avant un compte rendu (sinon tout son contexte serait réécrit dans le cache).
+    // Renvoie la raison et lance le récap ; vide = envoyer tout de suite.
+    std::string holdChatForRotation(OrchestratorHost& h);
+    // Après holdChatForRotation : vrai (une seule fois) quand le cerveau neuf peut recevoir le message.
+    bool chatRotationReady(OrchestratorHost& h);
+    bool chatRotationPending() const { return !chatRotateFrom_.empty(); }
+    void cancelChatRotation() { chatRotateFrom_.clear(); }
 
     bool running() const;  // Thinking / Working / WaitingHuman / UsagePause
     OrchState resumeState() const { return resumeState_; }
@@ -468,6 +480,7 @@ private:
                                   const std::string& nextModel, const std::string& nextEffort) const;
     bool brainRotating_ = false;             // récap du cerveau en cours : le message attend dans pendingBrain_
     std::string pendingBrain_;
+    std::string chatRotateFrom_;             // message direct de l'humain retenu : conversation du cerveau à remplacer
     std::string brainRefresher() const;      // rappel de l'objectif et de l'équipe pour un cerveau tout neuf
     bool brainRefresh_ = false;              // cerveau neuf : son prochain message commence par brainRefresher()
     bool reviveOnTick_ = false;              // rechargée avec une question en attente et des tâches en vol

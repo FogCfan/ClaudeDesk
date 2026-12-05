@@ -15,6 +15,18 @@ Code, commentaires et textes d'interface en **français**.
   `applyEnergyPreset` / `energyPresetMatches`, mode automatique selon `SDL_GetPowerInfo` dans `App::tickEnergy`)
 - `src/claude` — `ClaudeSession` (protocole stream-json), `Process`, `CommandLine`,
   `SessionConfig`, `Auth` (connexion : `isAuthErrorText`, `claude auth status --json` → `AuthChecker`),
+  `ChildEnv` (facturation abonnement / clé API : `Settings::authMode` "auto"|"subscription"|"api_key" →
+  `authEnvironment` → `setChildEnvironment`, appliqué par `Process`/`TerminalProcess` à TOUS les processus claude ;
+  `claude -p` prend toujours ANTHROPIC_API_KEY si présente, donc « Abonnement » la retire de l'environnement de
+  l'enfant. Clé enregistrée dans `<data>/api_key.bin` (DPAPI sous Windows, 0600 ailleurs) ; `App::drawApiKeyEditor`
+  (LoginPanel.cpp, Configuration › Général). Le CHOIX Abonnement | Clé API est dans la barre du cockpit
+  (`drawBillingSwitch`, src/ui/BillingPanel.cpp, visible si une clé existe) — l'utilisateur ne veut pas de fenêtre pour ça),
+  `ApiBudget` (dépenses avec une clé API : une clé ordinaire ne donne AUCUN solde — seule l'Admin API, clé sk-ant-admin,
+  expose les coûts — donc ClaudeDesk compte lui-même `ClaudeSession::lastTurnCostUsd` + coût des OneShot, seulement si
+  `App::apiBilling()` (auth status = api_key). `ApiLedger` dans usage.json (crédit saisi + base → « 20 % de 50 $ »),
+  `ApiLimits` dans settings.json (jour, mois, alerte %, blocage). Au plafond : `apiSendAllowed` retient le message
+  (fenêtre « Limite de dépenses API » : abonnement / envoyer quand même jusqu'à minuit / plafonds) et l'orchestrateur
+  se met en pause (`orchPausedForApi_`). Panneau Usage : `drawApiCreditSection` ; test `--panel apilimit`),
   `History`, `Transcript`, `UsageTracker` (rate_limit_event + rapport de `/usage` : `claude -p "/usage"` est une commande locale, gratuite,
   qui répond même limite atteinte → `usage_report.rate_limits`), `OneShot` (récaps),
   `Designer` (conception projet + équipe d'agents à partir d'une description : prompts, JSON, validation, fichiers de départ),
@@ -68,7 +80,7 @@ ctest --preset debug              # ou build/debug/desk_tests.exe
 
 **macOS** : presets `mac-debug` / `mac-release`, script `./mac.sh [release] [build]` (Homebrew).
 Code spécifique isolé : `Process.cpp` (Win32) / `Process_posix.cpp`, `#ifdef _WIN32` dans
-`util/Paths.cpp`, `util/Strings.cpp`, `CommandLine.cpp` et les listes de polices de `App.cpp`.
+`util/Paths.cpp`, `util/Strings.cpp`, `CommandLine.cpp`, `ChildEnv.cpp` (stockage de la clé) et les listes de polices de `App.cpp`.
 Le workflow `.github/workflows/macos.yml` compile et teste sur macOS à chaque push.
 
 ## ⚠ Auto-développement : ne pas casser l'outil en cours d'utilisation
@@ -121,6 +133,9 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
 - Configuration : sections (`configTab_`) 0 Modèle · 1 Mode · 2 Outils · 3 Instructions · 4 Avancé · 5 Général ·
   6 Performances · 7 Apparence ; liste à gauche si le panneau est large, sélecteur déroulant sinon. Les préférences
   s'enregistrent seules (`App::autosaveSettings`, comparaison de `Settings::dump()` toutes les 3 s).
+- Zones redimensionnables : `ui::splitter` (Theme.h ; glisser, double-clic = taille par défaut), tailles en fractions
+  dans Settings (page Orchestrateur : `orchHeaderFrac`, `orchLeftFrac`, en-tête réductible `orchHeaderCollapsed`).
+  L'éditeur d'une conversation ne dépasse jamais 35 % de la hauteur (fil toujours lisible, ConversationView.cpp).
 - Panneaux : un seul × (sur l'onglet) — drapeaux `NoWindowMenuButton | NoCloseButton` sur le dockspace.
 
 ## Pièges connus

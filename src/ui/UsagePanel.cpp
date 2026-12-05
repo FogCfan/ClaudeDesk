@@ -161,91 +161,109 @@ void App::drawUsagePanel() {
     for (auto& j : jobs_)
         if (j->target == "#usage") refreshing = true;
 
-    // --- Quota de l'abonnement ---------------------------------------------------------------------------------
-    ImGui::SeparatorText(usage_.subscription.empty() ? "Quota" : ("Quota · " + usage_.subscription).c_str());
-    if (usage_.windows.empty()) {
-        dimWrapped("Pas encore de mesure. L'actualisation lance /usage, qui ne consomme aucun quota.");
-        ImGui::BeginDisabled(refreshing);
-        if (ImGui::Button(refreshing ? "Mesure…" : "Mesurer maintenant")) refreshUsage();
-        ImGui::EndDisabled();
+    // --- Crédits API (clé API en service, ou une clé existe) -------------------------------------------------------
+    const bool apiNow = apiBilling();
+    if (apiNow) drawApiCreditSection();
+    // --- Quota de l'abonnement : replié quand c'est la clé API qui sert ------------------------------------------
+    bool quotaOpen = true;
+    if (apiNow) {
+        ImGui::Spacing();
+        quotaOpen = ImGui::TreeNodeEx("Quota de l'abonnement (inactif)", ImGuiTreeNodeFlags_SpanAvailWidth);
     }
-    // Échéance lisible : « dans 1 h 04 »
-    auto resetText = [&](const claude::RateWindow& w, bool expired) -> std::string {
-        if (w.resetsAt <= 0) return {};
-        if (expired) return w.name == "five_hour" ? "terminée : la suivante démarre à votre prochain message" : "réinitialisée";
-        return "repart à 0 dans " + util::humanDuration(w.resetsAt - nowT);
-    };
-    auto statusBadge = [&](const claude::RateWindow& w, bool expired) {
-        if (expired) return;
-        if (w.status == "rejected") ui::badge("limite atteinte", pal.err);
-        else if (w.status == "allowed_warning") ui::badge("proche de la limite", pal.warn);
-    };
+    if (quotaOpen) {
+        if (!apiNow)
+            ImGui::SeparatorText(usage_.subscription.empty() ? "Quota" : ("Quota · " + usage_.subscription).c_str());
+        if (usage_.windows.empty()) {
+            dimWrapped("Pas encore de mesure. L'actualisation lance /usage, qui ne consomme aucun quota.");
+            ImGui::BeginDisabled(refreshing);
+            if (ImGui::Button(refreshing ? "Mesure…" : "Mesurer maintenant")) refreshUsage();
+            ImGui::EndDisabled();
+        }
+        // Échéance lisible : « dans 1 h 04 »
+        auto resetText = [&](const claude::RateWindow& w, bool expired) -> std::string {
+            if (w.resetsAt <= 0) return {};
+            if (expired) return w.name == "five_hour" ? "terminée : la suivante démarre à votre prochain message" : "réinitialisée";
+            return "repart à 0 dans " + util::humanDuration(w.resetsAt - nowT);
+        };
+        auto statusBadge = [&](const claude::RateWindow& w, bool expired) {
+            if (expired) return;
+            if (w.status == "rejected") ui::badge("limite atteinte", pal.err);
+            else if (w.status == "allowed_warning") ui::badge("proche de la limite", pal.warn);
+        };
 
-    // Session de 5 h : anneau + texte à côté (ou dessous si le panneau est étroit)
-    if (const claude::RateWindow* five = usage_.find("five_hour")) {
-        const bool expired = five->resetsAt > 0 && nowT >= five->resetsAt;
-        const float used = expired ? 0.0f : (float)five->utilization;
-        char big[16];
-        std::snprintf(big, sizeof big, "%d %%", (int)(used * 100 + 0.5f));
-        const float d = std::clamp(ImGui::GetContentRegionAvail().x * 0.36f, fs * 5.0f, fs * 7.0f);
-        const bool side = ImGui::GetContentRegionAvail().x >= d + fs * 9;
-        ImGui::Spacing();
-        if (!side) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - d) * 0.5f);
-        ui::ringGauge(used, d, big, "utilisé", fontBold, "##ring5h");
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            ImGui::BeginTooltip();
-            ImGui::PushTextWrapPos(fs * 22);
-            ImGui::TextUnformatted("Part du quota de la session en cours. Une session dure 5 h à partir de votre premier "
-                                   "message ; à son terme, le compteur repart de 0 %.");
-            if (!expired && five->resetsAt > 0) ImGui::TextDisabled("Réinitialisation : %s", util::humanWhen(five->resetsAt).c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
+        // Session de 5 h : anneau + texte à côté (ou dessous si le panneau est étroit)
+        if (const claude::RateWindow* five = usage_.find("five_hour")) {
+            const bool expired = five->resetsAt > 0 && nowT >= five->resetsAt;
+            const float used = expired ? 0.0f : (float)five->utilization;
+            char big[16];
+            std::snprintf(big, sizeof big, "%d %%", (int)(used * 100 + 0.5f));
+            const float d = std::clamp(ImGui::GetContentRegionAvail().x * 0.36f, fs * 5.0f, fs * 7.0f);
+            const bool side = ImGui::GetContentRegionAvail().x >= d + fs * 9;
+            ImGui::Spacing();
+            if (!side) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - d) * 0.5f);
+            ui::ringGauge(used, d, big, "utilisé", fontBold, "##ring5h");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(fs * 22);
+                ImGui::TextUnformatted("Part du quota de la session en cours. Une session dure 5 h à partir de votre premier "
+                                       "message ; à son terme, le compteur repart de 0 %.");
+                if (!expired && five->resetsAt > 0) ImGui::TextDisabled("Réinitialisation : %s", util::humanWhen(five->resetsAt).c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+            if (side) {
+                ImGui::SameLine(0, fs);
+                ImGui::BeginGroup();
+                ImGui::Dummy(ImVec2(0, d * 0.5f - ImGui::GetTextLineHeightWithSpacing() * 1.2f));
+                ImGui::PushFont(fontBold, 0.0f);
+                ImGui::TextUnformatted("Session de 5 h");
+                ImGui::PopFont();
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextColored(pal.dim, "%s", resetText(*five, expired).c_str());
+                ImGui::PopTextWrapPos();
+                statusBadge(*five, expired);
+                ImGui::EndGroup();
+            } else {
+                std::string t = "Session de 5 h · " + resetText(*five, expired);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(t.c_str()).x) * 0.5f));
+                ImGui::TextColored(pal.dim, "%s", t.c_str());
+                statusBadge(*five, expired);
+            }
+            ImGui::Spacing();
         }
-        if (side) {
-            ImGui::SameLine(0, fs);
-            ImGui::BeginGroup();
-            ImGui::Dummy(ImVec2(0, d * 0.5f - ImGui::GetTextLineHeightWithSpacing() * 1.2f));
-            ImGui::PushFont(fontBold, 0.0f);
-            ImGui::TextUnformatted("Session de 5 h");
-            ImGui::PopFont();
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(pal.dim, "%s", resetText(*five, expired).c_str());
-            ImGui::PopTextWrapPos();
-            statusBadge(*five, expired);
-            ImGui::EndGroup();
-        } else {
-            std::string t = "Session de 5 h · " + resetText(*five, expired);
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(t.c_str()).x) * 0.5f));
-            ImGui::TextColored(pal.dim, "%s", t.c_str());
-            statusBadge(*five, expired);
+        // Les autres fenêtres (semaine, semaine Opus…) : une ligne chacune
+        for (auto& w : usage_.windows) {
+            if (w.name == "five_hour") continue;
+            const bool expired = w.resetsAt > 0 && nowT >= w.resetsAt;
+            const float used = expired ? 0.0f : (float)w.utilization;
+            char val[16];
+            std::snprintf(val, sizeof val, "%d %%", (int)(used * 100 + 0.5f));
+            ui::meterRow(claude::windowLabel(w.name).c_str(), used, val, resetText(w, expired).c_str(), fontBold, w.name.c_str());
+            if (!expired && (w.status == "rejected" || w.status == "allowed_warning")) statusBadge(w, expired);
         }
-        ImGui::Spacing();
-    }
-    // Les autres fenêtres (semaine, semaine Opus…) : une ligne chacune
-    for (auto& w : usage_.windows) {
-        if (w.name == "five_hour") continue;
-        const bool expired = w.resetsAt > 0 && nowT >= w.resetsAt;
-        const float used = expired ? 0.0f : (float)w.utilization;
-        char val[16];
-        std::snprintf(val, sizeof val, "%d %%", (int)(used * 100 + 0.5f));
-        ui::meterRow(claude::windowLabel(w.name).c_str(), used, val, resetText(w, expired).c_str(), fontBold, w.name.c_str());
-        if (!expired && (w.status == "rejected" || w.status == "allowed_warning")) statusBadge(w, expired);
-    }
-    if (usage_.usingOverage) ui::badge("crédits supplémentaires en cours d'utilisation", pal.warn);
-    // Fraîcheur de la mesure + actualiser, en une ligne discrète
-    if (usage_.lastUpdate > 0) {
-        ImGui::TextDisabled("Mesuré il y a %s", util::humanDuration(nowT - usage_.lastUpdate).c_str());
-        ImGui::SameLine();
-        ImGui::BeginDisabled(refreshing);
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-        if (ImGui::SmallButton(refreshing ? "…##usagerefresh" : "⟳##usagerefresh")) refreshUsage();
-        ImGui::PopStyleColor();
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort))
-            ImGui::SetTooltip("Actualiser (commande /usage : gratuite, sans quota consommé)");
-    }
-    if (!usage_.history.empty() && ImGui::TreeNodeEx("Historique sur 24 h", ImGuiTreeNodeFlags_SpanAvailWidth)) {
-        drawFiveHourHistory(usage_, nowT);
+        if (usage_.usingOverage) ui::badge("crédits supplémentaires en cours d'utilisation", pal.warn);
+        // Fraîcheur de la mesure + actualiser, en une ligne discrète
+        if (usage_.lastUpdate > 0) {
+            ImGui::TextDisabled("Mesuré il y a %s", util::humanDuration(nowT - usage_.lastUpdate).c_str());
+            ImGui::SameLine();
+            ImGui::BeginDisabled(refreshing);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+            if (ImGui::SmallButton(refreshing ? "…##usagerefresh" : "⟳##usagerefresh")) refreshUsage();
+            ImGui::PopStyleColor();
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort))
+                ImGui::SetTooltip("Actualiser (commande /usage : gratuite, sans quota consommé)");
+        }
+        if (!usage_.history.empty() && ImGui::TreeNodeEx("Historique sur 24 h", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+            drawFiveHourHistory(usage_, nowT);
+            ImGui::TreePop();
+        }
+        if (apiNow) ImGui::TreePop();
+    }  // quotaOpen
+    // Abonnement en service mais une clé existe : crédit et plafonds restent réglables, repliés
+    if (!apiNow && billingSwitchVisible() &&
+        ImGui::TreeNodeEx("Crédits API (inactifs)", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+        drawApiCreditSection();
         ImGui::TreePop();
     }
 
@@ -272,10 +290,13 @@ void App::drawUsagePanel() {
             if (f > 0.6f) note += " · /compact pour résumer";
             ui::meterRow("Contexte", f, val, note.c_str(), fontBold, ("##ctx" + s.localId).c_str());
         }
-        ImGui::TextDisabled("%d tour%s · %s en équivalent API", st.turns, st.turns > 1 ? "s" : "", util::formatUsd(st.costUsd).c_str());
+        ImGui::TextDisabled("%d tour%s · %s %s", st.turns, st.turns > 1 ? "s" : "", util::formatUsd(st.costUsd).c_str(),
+                            apiNow ? "au tarif API" : "en équivalent API");
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Le coût est l'équivalent au tarif API : avec un abonnement, c'est le quota\n"
-                              "ci-dessus qui est consommé, pas de l'argent.");
+            ImGui::SetTooltip("%s", apiNow ? "Coût cumulé de la conversation au tarif API : les tours faits avec la clé\n"
+                                             "sont réellement facturés (voir Crédits API ci-dessus)."
+                                           : "Le coût est l'équivalent au tarif API : avec un abonnement, c'est le quota\n"
+                                             "ci-dessus qui est consommé, pas de l'argent.");
 
         // Liste de tâches de Claude (TodoWrite) : utile, gardée visible
         for (auto it = s.entries.rbegin(); it != s.entries.rend(); ++it) {

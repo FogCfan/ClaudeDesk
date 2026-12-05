@@ -127,6 +127,7 @@ struct DesignerDraft {
     bool openOrchestrator = true, startNow = false;
     std::string createdProject;             // chemin du projet créé (UTF-8) ; vide = pas encore
     double lastCostUsd = 0;
+    double totalCostUsd = 0;                // toutes les générations de cette conception (questions, versions)
 
     nlohmann::json toJson() const;
     void fromJson(const nlohmann::json& j);

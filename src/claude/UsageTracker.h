@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "claude/ApiBudget.h"
+
 namespace claude {
 
 struct RateWindow {
@@ -34,6 +36,7 @@ public:
     int64_t lastUpdate = 0;
     std::vector<UsageSample> history;  // une mesure par événement (gardées 8 jours)
     std::string subscription;          // « Claude Pro »… (réponse initialize)
+    ApiLedger api;                     // dépenses faites avec une clé API (claude/ApiBudget.h)
 
     void onRateLimitEvent(const nlohmann::json& info);
     // Résultat de la commande locale `/usage` (`usage_report.rate_limits` du message du CLI) :
