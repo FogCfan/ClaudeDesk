@@ -74,20 +74,31 @@ TEST_CASE("facturation : appliquée aux processus enfants") {
         std::string cmd = std::string("if defined ") + var + " (echo [%" + var + "%]) else (echo ABSENTE)";
         REQUIRE(p.start("cmd.exe", {"/d", "/c", cmd}, ""));
 #else
-        std::string cmd = std::string("if [ -n \"${") + var + "+x}\" ]; then echo \"[$" + var + "]\"; else echo ABSENTE; fi";
-        REQUIRE(p.start("/bin/sh", {"-c", cmd}, ""));
+        // `env` affiche l'environnement réellement reçu. Pas un shell : sur macOS, /bin/sh (bash) crée lui-même une
+        // variable PATH par défaut quand elle est absente, ce qui faussait le test.
+        REQUIRE(p.start("/usr/bin/env", {}, ""));
 #endif
-        std::string out;
-        for (int i = 0; i < 500 && (p.running() || out.empty()); ++i) {
+        std::vector<std::string> lines;
+        for (int i = 0; i < 500 && p.running(); ++i) {
             for (auto& l : p.poll())
-                if (!l.isStderr) out += l.text;
-            if (!p.running() && !out.empty()) break;
+                if (!l.isStderr) lines.push_back(l.text);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
+        p.shutdown(1000);  // attend la fin des threads de lecture : rien de la sortie n'est perdu
         for (auto& l : p.poll())
-            if (!l.isStderr) out += l.text;
-        while (!out.empty() && (out.back() == '\r' || out.back() == ' ')) out.pop_back();
+            if (!l.isStderr) lines.push_back(l.text);
+        for (auto& l : lines)
+            while (!l.empty() && (l.back() == '\r' || l.back() == '\n' || l.back() == ' ')) l.pop_back();
+#ifdef _WIN32
+        std::string out;
+        for (auto& l : lines) out += l;
         return out;
+#else
+        const std::string prefix = std::string(var) + "=";
+        for (auto& l : lines)
+            if (l.rfind(prefix, 0) == 0) return "[" + l.substr(prefix.size()) + "]";
+        return std::string("ABSENTE");
+#endif
     };
     setChildEnvironment({{"CLAUDEDESK_TEST_KEY", "sk-test"}});
     CHECK(childSees("CLAUDEDESK_TEST_KEY") == "[sk-test]");
