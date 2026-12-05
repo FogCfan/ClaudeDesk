@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 #include "claude/ProjectKind.h"
 #include "util/Strings.h"
@@ -455,6 +456,104 @@ std::string lastTurnText(const std::vector<Entry>& entries) {
         if (util::trim(piece).empty()) continue;
         if (!out.empty()) out += "\n\n";
         out += piece;
+    }
+    return out;
+}
+
+namespace {
+
+size_t turnStart(const std::vector<Entry>& entries) {
+    for (size_t i = entries.size(); i-- > 0;)
+        if (entries[i].kind == EntryKind::User && entries[i].parentToolUseId.empty()) return i + 1;
+    return 0;
+}
+
+// Le compte rendu demandé aux agents (« **Fait** : … », « Fait : », « ## Fait »).
+bool hasReportMarker(const std::string& text) {
+    for (const std::string& raw : util::splitLines(text)) {
+        std::string l = util::trim(raw);
+        size_t k = 0;
+        while (k < l.size() && (l[k] == '*' || l[k] == '#' || l[k] == '-' || l[k] == ' ' || l[k] == '_')) ++k;
+        if (l.compare(k, 4, "Fait") == 0) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+std::string finalTurnText(const std::vector<Entry>& entries) {
+    const size_t start = turnStart(entries);
+    size_t from = entries.size(), lastTool = std::string::npos;
+    for (size_t i = start; i < entries.size(); ++i) {
+        const Entry& e = entries[i];
+        if (!e.parentToolUseId.empty()) continue;
+        if (e.kind == EntryKind::ToolUse) lastTool = i;
+        if (e.kind == EntryKind::Assistant && hasReportMarker(e.text)) from = i;
+    }
+    if (from == entries.size()) from = lastTool == std::string::npos ? start : lastTool + 1;
+    std::string out;
+    for (size_t i = from; i < entries.size(); ++i) {
+        const Entry& e = entries[i];
+        if (!e.parentToolUseId.empty()) continue;
+        std::string piece;
+        if (e.kind == EntryKind::Assistant) piece = e.text;
+        else if (e.kind == EntryKind::Error) piece = "[Erreur] " + e.text;
+        else continue;
+        if (util::trim(piece).empty()) continue;
+        if (!out.empty()) out += "\n\n";
+        out += piece;
+    }
+    return util::trim(out).empty() ? lastTurnText(entries) : out;
+}
+
+bool turnDeferredResult(const std::vector<Entry>& entries) {
+    bool background = false;
+    for (size_t i = turnStart(entries); i < entries.size(); ++i) {
+        const Entry& e = entries[i];
+        if (!e.parentToolUseId.empty() || e.kind != EntryKind::ToolUse) continue;
+        // Réponse de Claude Code : « Command running in background with ID: … You will be notified when it completes. »
+        if (e.toolResult.find("running in background") != std::string::npos ||
+            (e.toolInput.find("\"run_in_background\": true") != std::string::npos && e.toolResult.empty()))
+            background = true;
+    }
+    return background && !hasReportMarker(finalTurnText(entries));
+}
+
+std::vector<FileEdit> fileEditsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd) {
+    auto norm = [](std::string p) {
+        std::replace(p.begin(), p.end(), '\\', '/');
+        return p;
+    };
+    std::string root = norm(cwd);
+    while (!root.empty() && root.back() == '/') root.pop_back();
+    const std::string rootKey = util::toLower(root) + "/";
+    size_t first = entries.size();
+    while (first > 0 && entries[first - 1].time >= since) --first;
+    std::vector<FileEdit> out;
+    for (size_t i = first; i < entries.size(); ++i) {
+        const Entry& e = entries[i];
+        if (e.kind != EntryKind::ToolUse || e.toolError) continue;
+        const char* key = e.toolName == "NotebookEdit" ? "\"notebook_path\"" : "\"file_path\"";
+        if (e.toolName != "Edit" && e.toolName != "Write" && e.toolName != "MultiEdit" && e.toolName != "NotebookEdit")
+            continue;
+        // Extraction directe de la chaîne : l'entrée d'un Write contient tout le fichier, inutile de l'analyser.
+        size_t k = e.toolInput.find(key);
+        if (k == std::string::npos) continue;
+        size_t q = e.toolInput.find('"', e.toolInput.find(':', k) + 1);
+        if (q == std::string::npos) continue;
+        size_t end = q + 1;
+        while (end < e.toolInput.size() && e.toolInput[end] != '"') end += e.toolInput[end] == '\\' ? 2 : 1;
+        if (end >= e.toolInput.size()) continue;
+        std::string path;
+        try {
+            path = json::parse(e.toolInput.substr(q, end - q + 1)).get<std::string>();
+        } catch (...) {
+            continue;
+        }
+        path = norm(path);
+        if (!root.empty() && util::startsWith(util::toLower(path), rootKey)) path = path.substr(rootKey.size());
+        if (!out.empty() && out.back().path == path) out.back().time = e.time;
+        else out.push_back({path, e.time});
     }
     return out;
 }
@@ -971,7 +1070,7 @@ Termine CHAQUE réponse à un message de ClaudeDesk par un ou plusieurs blocs de
 @@FIN
 
 @@TERMINE
-<bilan final : ce qui est livré, comment c'est vérifié, limites connues>
+<bilan final : ce qui est livré, comment c'est vérifié, ce qu'il faut relancer pour l'essayer (serveur, application…), limites connues>
 @@FIN
 
 @@ATTENDRE
@@ -1037,6 +1136,14 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
   chargée oblige ClaudeDesk à repartir d'une conversation neuve (récap), le cache étant propre au modèle. Regroupe les
   petites tâches mécaniques sur un agent déjà réglé sur haiku plutôt que de basculer un agent sonnet très chargé.
 - Les comptes rendus doivent rester courts ; ne demande jamais de recopier des journaux ou des fichiers entiers.
+- Fixe dès le départ ce qui fait « fini », vérifiable par un test : pour un défaut qui peut se répéter (textes non
+  traduits, valeurs codées en dur…), fais d'abord écrire un test ou un script qui détecte TOUTES les occurrences d'un
+  coup. Corriger au fil des captures coûte un cycle complet par résidu trouvé.
+- Un outil de vérification qui revient (script de capture, de mesure, de lancement) : fais-le écrire une fois, à un
+  emplacement stable du @@FOLDER@@, puis réutiliser, plutôt que réécrit à chaque vérification.
+- Ne lance pas une longue passe de tests pendant qu'un autre agent modifie le code qu'elle couvre. ClaudeDesk signale
+  sous un compte rendu les fichiers modifiés par d'autres agents pendant la tâche : ses résultats peuvent alors être
+  périmés.
 
 ## Questions à l'humain
 Une seule question par bloc @@HUMAIN ; pour plusieurs questions, écris plusieurs blocs. ClaudeDesk les affiche dans un formulaire :
@@ -1144,7 +1251,9 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                               "commandes (`| tail -n 30`, `grep`, options silencieuses), lis les fichiers par parties utiles, "
                               "évite les boucles d'essais à l'aveugle. Pour attendre une commande longue (build, entraînement, "
                               "serveur), écris UNE commande qui attend elle-même la fin (boucle avec délai maximal) au lieu "
-                              "d'appels `sleep` répétés."
+                              "d'appels `sleep` répétés. Ne lance pas en arrière-plan une commande dont tu dois rendre le "
+                              "résultat : ton tour s'arrête avec ton dernier message, et la fin de la commande ne te "
+                              "serait jamais signalée."
                             : "Économise ton contexte (chaque appel d'outil relit toute la conversation) : lis les documents "
                               "par parties utiles, n'ouvre que ce qui sert la tâche.") +
            " Si la tâche s'avère bien plus grosse que prévu, livre une étape propre et arrête-toi : "
@@ -1186,6 +1295,9 @@ std::string Orchestrator::progressSection(int64_t now) const {
         if (!t.guardNote.empty())
             r += "**⚠ Interrompue par ClaudeDesk : " + t.guardNote +
                  ".** Le travail est partiel : vérifie l'état, puis confie la suite en tâches plus petites et plus ciblées.\n";
+        if (std::string c = concurrentEditsNote(t); !c.empty())
+            r += "**⚠ Modifiés par d'autres agents pendant cette tâche :** " + c +
+                 ". Ses tests et vérifications ont pu porter sur une version qui a changé depuis.\n";
         r += "\n";
         std::string rep = util::trim(t.report).empty() ? "(aucun texte rendu)" : t.report;
         size_t cap = (size_t)std::max(500, settings.reportMaxChars);
@@ -2132,11 +2244,32 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             }
             continue;
         }
+        // Tour fini sur « je rendrai le résultat une fois le run terminé » (commande en arrière-plan) : sous
+        // `claude -p` ce résultat n'arrive jamais. Mesuré sur E7 Twin : deux cycles perdus ainsi, chacun relancé par
+        // le cerveau. ClaudeDesk relance l'agent lui-même, une fois, sans passer par le cerveau.
+        if (st.turns > t.turnsAtSend && st.deferredResult && !t.followedUp && t.guardNote.empty()) {
+            t.followedUp = true;
+            changed = true;
+            std::string msg = "[Suite de la tâche de l'orchestrateur — cycle " + std::to_string(t.cycle) +
+                              "]\n\nTon tour s'est terminé pendant que ta commande tournait en arrière-plan : son résultat "
+                              "ne te parviendra pas de lui-même, et l'orchestrateur attend ton compte rendu. Attends sa fin "
+                              "sans la relancer, en UNE commande qui attend elle-même (boucle sur son fichier de sortie, "
+                              "avec un délai maximal), puis termine par le compte rendu demandé : **Fait**, **Vérifié**, "
+                              "**Fichiers**, **Reste / bloquant**.";
+            if (h.send(t.convId, msg,
+                       SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent)})) {
+                t.turnsAtSend = st.turns;
+                addLog(&h, "↻ " + t.agent + " a rendu la main avant la fin de sa commande en arrière-plan : "
+                           "ClaudeDesk lui demande d'attendre le résultat.");
+                continue;
+            }
+        }
         t.done = true;
         t.doneAt = h.now();
         changed = true;
+        refreshFiles(h, t);
         if (st.turns > t.turnsAtSend) {
-            t.report = st.lastText;
+            t.report = !util::trim(st.reportText).empty() ? st.reportText : st.lastText;
             spentUsd += std::max(0.0, st.costUsd - t.costAtSend);
             addLog(&h, "✓ " + t.agent + " a terminé.");
         } else {
@@ -2145,6 +2278,47 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             addLog(&h, t.agent + " : processus arrêté.", true);
         }
     }
+}
+
+void Orchestrator::refreshFiles(OrchestratorHost& h, OrchTask& t) {
+    if (!t.sent || t.convId.empty() || t.sentAt <= 0) return;
+    auto edits = h.editsSince(t.convId, t.sentAt);
+    if (t.done && t.doneAt > 0)
+        edits.erase(std::remove_if(edits.begin(), edits.end(), [&](const FileEdit& e) { return e.time > t.doneAt; }),
+                    edits.end());
+    if (edits.size() > 300) edits.erase(edits.begin(), edits.end() - 300);
+    if (!edits.empty() || t.done) t.files = std::move(edits);
+}
+
+std::string Orchestrator::concurrentEditsNote(const OrchTask& t) const {
+    if (t.sentAt <= 0) return {};
+    const int64_t end = t.doneAt > 0 ? t.doneAt : std::numeric_limits<int64_t>::max();
+    auto key = [](const std::string& p) { return util::toLower(p); };
+    std::vector<std::string> own;
+    for (auto& f : t.files) own.push_back(key(f.path));
+    std::vector<std::pair<std::string, std::string>> found;  // fichier, agents
+    for (auto& o : tasks) {
+        if (&o == &t || o.agent == t.agent) continue;
+        for (auto& f : o.files) {
+            if (f.time < t.sentAt || f.time > end) continue;
+            auto it = std::find_if(found.begin(), found.end(), [&](auto& p) { return key(p.first) == key(f.path); });
+            if (it == found.end()) found.push_back({f.path, o.agent});
+            else if (it->second.find(o.agent) == std::string::npos) it->second += ", " + o.agent;
+        }
+    }
+    if (found.empty()) return {};
+    // Les fichiers que la tâche a elle-même modifiés d'abord : ce sont des conflits.
+    std::stable_partition(found.begin(), found.end(), [&](auto& p) {
+        return std::find(own.begin(), own.end(), key(p.first)) != own.end();
+    });
+    std::string r;
+    const size_t shown = std::min<size_t>(found.size(), 8);
+    for (size_t i = 0; i < shown; ++i) {
+        bool shared = std::find(own.begin(), own.end(), key(found[i].first)) != own.end();
+        r += (i ? ", `" : "`") + found[i].first + "` (" + found[i].second + (shared ? ", modifié aussi par cette tâche" : "") + ")";
+    }
+    if (found.size() > shown) r += " et " + std::to_string(found.size() - shown) + " autre(s)";
+    return r;
 }
 
 // Compte rendu intermédiaire utile : quelque chose de neuf à rapporter, rien en file (une place libre serait
@@ -2169,6 +2343,9 @@ bool Orchestrator::partialReportUseful(OrchestratorHost& h) const {
 
 bool Orchestrator::sendReport(OrchestratorHost& h, bool partial) {
     // La rotation éventuelle du cerveau (trop chargé, froid) est gérée par sendBrain.
+    // Fichiers des tâches encore en cours : pour signaler ce qu'elles modifient sous les comptes rendus terminés.
+    for (auto& t : tasks)
+        if (t.sent && !t.done) refreshFiles(h, t);
     std::string report = buildReport(partial, h.now());
     std::string done;
     for (auto& t : tasks)
@@ -2285,7 +2462,7 @@ std::string Orchestrator::brainRefresher() const {
 
 json Orchestrator::toJson() const {
     json jt = json::array();
-    for (auto& t : tasks)
+    for (auto& t : tasks) {
         jt.push_back({{"agent", t.agent},   {"task", t.task},     {"convId", t.convId},       {"model", t.model}, {"modelChosen", t.modelChosen},
                       {"effort", t.effort}, {"cycle", t.cycle},   {"turnsAtSend", t.turnsAtSend},
                       {"costAtSend", t.costAtSend}, {"sent", t.sent}, {"done", t.done}, {"failed", t.failed},
@@ -2293,7 +2470,11 @@ json Orchestrator::toJson() const {
                       {"callsAtSend", t.callsAtSend}, {"readAtSend", t.readAtSend}, {"writeAtSend", t.writeAtSend},
                       {"outAtSend", t.outAtSend}, {"calls", t.calls}, {"cacheRead", t.cacheRead},
                       {"cacheWrite", t.cacheWrite}, {"output", t.output}, {"contextEnd", t.contextEnd}, {"cost", t.cost},
-                      {"guardNote", t.guardNote}});
+                      {"guardNote", t.guardNote}, {"followedUp", t.followedUp}});
+        json jf = json::array();
+        for (auto& f : t.files) jf.push_back({f.path, f.time});
+        if (!jf.empty()) jt.back()["files"] = jf;
+    }
     json jl = json::array();
     for (auto& l : log) jl.push_back({{"t", l.time}, {"text", l.text}, {"important", l.important}});
     json jq = json::array();
@@ -2304,7 +2485,7 @@ json Orchestrator::toJson() const {
     json jh = json::array();
     for (auto& q : qaHistory) jh.push_back({{"t", q.time}, {"q", q.question}, {"a", q.answer}});
     const auto& s = settings;
-    return {{"version", 3},
+    return {{"version", 4},
             {"settings",
              {{"objective", s.objective},
               {"maxCycles", s.maxCycles},
@@ -2414,6 +2595,7 @@ void Orchestrator::fromJson(const json& j) {
     st.coldRotateTokens = s.value("coldRotateTokens", st.coldRotateTokens);
     // Version 3 : seuil du cache froid abaissé (80 k → 50 k) ; une valeur réglée à la main est gardée.
     if (j.value("version", 0) < 3 && st.coldRotateTokens == 80000) st.coldRotateTokens = OrchestratorSettings{}.coldRotateTokens;
+    if (j.value("version", 0) < 4 && st.rotateAtTokens == 120000) st.rotateAtTokens = OrchestratorSettings{}.rotateAtTokens;
     st.cacheTtlMinutes = s.value("cacheTtlMinutes", st.cacheTtlMinutes);
     st.rotateOnSwitch = s.value("rotateOnSwitch", st.rotateOnSwitch);
     st.switchRotateTokens = s.value("switchRotateTokens", st.switchRotateTokens);
@@ -2479,6 +2661,10 @@ void Orchestrator::fromJson(const json& j) {
         t.contextEnd = jt.value("contextEnd", (int64_t)0);
         t.cost = jt.value("cost", 0.0);
         t.guardNote = jt.value("guardNote", std::string());
+        t.followedUp = jt.value("followedUp", false);
+        for (auto& f : jt.value("files", json::array()))
+            if (f.is_array() && f.size() == 2 && f[0].is_string() && f[1].is_number_integer())
+                t.files.push_back({f[0].get<std::string>(), f[1].get<int64_t>()});
         tasks.push_back(std::move(t));
     }
     log.clear();

@@ -78,6 +78,21 @@ std::vector<HumanQuestion> splitQuestions(const std::string& body);
 int matchAgent(const std::string& name, const std::vector<std::string>& agents);
 // Texte produit par Claude depuis le dernier message utilisateur (réponse du tour).
 std::string lastTurnText(const std::vector<Entry>& entries);
+// Compte rendu d'un agent : son message final seulement, sans les commentaires écrits entre deux appels d'outils
+// (« Je lance les tests… »). À partir du dernier message qui contient « Fait » (le format demandé), sinon le texte
+// écrit après le dernier appel d'outil ; à défaut, tout le texte du tour (lastTurnText).
+std::string finalTurnText(const std::vector<Entry>& entries);
+// Le dernier tour a lancé une commande en arrière-plan puis s'est arrêté sans compte rendu (« je rendrai le résultat
+// une fois le run terminé ») : sous `claude -p`, ce résultat n'arrive jamais, l'agent attend un message.
+bool turnDeferredResult(const std::vector<Entry>& entries);
+
+// Fichier modifié par un agent (Edit, Write, MultiEdit, NotebookEdit — pas les modifications faites par commande).
+struct FileEdit {
+    std::string path;  // relatif au dossier de la conversation quand il en fait partie, séparateurs « / »
+    int64_t time = 0;  // secondes Unix
+};
+// Modifications de fichiers faites depuis `since` (secondes Unix), dans l'ordre.
+std::vector<FileEdit> fileEditsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd);
 
 // Découpe une réponse du cerveau pour l'affichage : texte libre et blocs de directives.
 struct TextSegment {
@@ -112,6 +127,8 @@ struct ParticipantStatus {
     double costUsd = 0;       // coût cumulé de la conversation
     double context = 0;       // occupation de la fenêtre de contexte (0..1), 0 si inconnue
     std::string lastText;     // réponse du dernier tour
+    std::string reportText;   // son message final (finalTurnText) : ce qui est transmis comme compte rendu d'agent
+    bool deferredResult = false;  // tour fini sur un résultat promis pour plus tard (turnDeferredResult)
     // Économie : ce qui détermine le coût du prochain envoi (cache de prompt, taille relue à chaque appel)
     int64_t contextTokens = 0;  // jetons du contexte au dernier appel API (0 = inconnu)
     int64_t lastTurnAt = 0;     // fin du dernier tour (secondes Unix ; 0 = jamais) : au-delà du TTL, le cache est perdu
@@ -163,6 +180,9 @@ public:
     virtual std::string rotate(const std::string& /*agent*/, const std::string& /*convId*/) { return {}; }
     // Interrompt le tour en cours (garde-fou d'une tâche qui s'emballe).
     virtual void interrupt(const std::string& /*convId*/) {}
+    // Fichiers modifiés dans cette conversation depuis `since` (fileEditsSince) : ClaudeDesk signale au cerveau les
+    // modifications faites par d'autres agents pendant une tâche (tests passés sur du code qui changeait, conflits).
+    virtual std::vector<FileEdit> editsSince(const std::string& /*convId*/, int64_t /*since*/) { return {}; }
     // Fin de phase : récaps de ces conversations, SANS les fermer (mémoire cowork à jour ; une rotation ultérieure
     // repartira d'un récap déjà prêt). L'hôte ignore celles dont le récap est à jour.
     virtual void recapConversations(const std::vector<std::string>& /*convIds*/) {}
@@ -230,7 +250,10 @@ struct OrchestratorSettings {
     // conversations de l'équipe, pour que la mémoire cowork suive le travail et que les rotations à la reprise
     // (cache alors expiré) partent d'un récap prêt. Pas lors d'une pause sur le plafond du compte (quota à préserver).
     bool recapOnPhaseEnd = true;
-    int64_t rotateAtTokens = 120000;   // contexte au-delà duquel la prochaine tâche part dans une conversation neuve
+    // Contexte au-delà duquel la prochaine tâche part dans une conversation neuve. Mesuré le 05/12 (E7 Twin) : une
+    // tâche de 44 appels a fini à 181 k, avec 6,7 M jetons relus en cache, soit ~150 k par appel (1,57 $, 30 % de la
+    // série). Porter 100 k de trop sur ~30 appels coûte plus que le récap et la relecture des fichiers utiles.
+    int64_t rotateAtTokens = 100000;
     int rotateAfterTasks = 6;          // ou après ce nombre de tâches dans la même conversation (0 = jamais)
     // Cache de prompt : il expire (1 h sous abonnement, 5 min en API). Reprendre une grosse conversation froide
     // réécrit TOUT son contexte au prix fort ; repartir du récap est alors bien moins cher.
@@ -303,6 +326,8 @@ struct OrchTask {
     int64_t cacheRead = 0, cacheWrite = 0, output = 0, contextEnd = 0;
     double cost = 0;            // coût de la tâche, en équivalent API ($), pour que le cerveau compare ses choix
     std::string guardNote;      // garde-fou déclenché (tâche interrompue) : pourquoi
+    std::vector<FileEdit> files;  // fichiers modifiés pendant la tâche (relevés par ClaudeDesk)
+    bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
     bool sent = false, done = false, failed = false, notifiedHuman = false;
     bool reported = false;      // compte rendu transmis au cerveau
     std::string report;
@@ -428,6 +453,10 @@ private:
     // Réponse du cerveau à un message direct de l'humain (équipe au travail) : appliquée si elle contient des directives.
     bool brainChatReply(OrchestratorHost& h);
     void collectTasks(OrchestratorHost& h);   // relève les tâches terminées (quel que soit l'état du cerveau)
+    void refreshFiles(OrchestratorHost& h, OrchTask& t);  // fichiers modifiés par la tâche jusqu'ici
+    // Fichiers modifiés par d'autres agents pendant la tâche `t` ("" = aucun) : ses tests ont pu porter sur du code
+    // qui changeait, ou deux agents ont touché les mêmes fichiers.
+    std::string concurrentEditsNote(const OrchTask& t) const;
     void reviveTasks(OrchestratorHost& h);    // rouvre les conversations des tâches en vol ; renvoie celles interrompues
     bool sendReport(OrchestratorHost& h, bool partial);
     bool partialReportUseful(OrchestratorHost& h) const;

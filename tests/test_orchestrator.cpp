@@ -67,6 +67,85 @@ TEST_CASE("orchestrateur : texte du dernier tour") {
     CHECK(lastTurnText(e) == "Je lis.\n\nFini.");
 }
 
+TEST_CASE("orchestrateur : compte rendu = message final de l'agent") {
+    auto mk = [](EntryKind k, const std::string& text) {
+        Entry e;
+        e.kind = k, e.text = text;
+        return e;
+    };
+    std::vector<Entry> e = {mk(EntryKind::User, "tâche"), mk(EntryKind::Assistant, "Je termine l'ajout du test."),
+                            mk(EntryKind::ToolUse, "Bash pytest"), mk(EntryKind::Assistant, "**Fait** : test ajouté.")};
+    CHECK(finalTurnText(e) == "**Fait** : test ajouté.");
+    // Compte rendu écrit, puis un dernier appel d'outil et une ligne : le compte rendu reste entier.
+    e.push_back(mk(EntryKind::ToolUse, "Bash git status"));
+    e.push_back(mk(EntryKind::Assistant, "Rien d'autre à signaler."));
+    CHECK(finalTurnText(e) == "**Fait** : test ajouté.\n\nRien d'autre à signaler.");
+    // Sans « Fait » : le texte après le dernier appel d'outil.
+    std::vector<Entry> f = {mk(EntryKind::User, "tâche"), mk(EntryKind::Assistant, "Je lis."),
+                            mk(EntryKind::ToolUse, "Read x"), mk(EntryKind::Assistant, "Bloqué : fichier absent.")};
+    CHECK(finalTurnText(f) == "Bloqué : fichier absent.");
+    // Tour terminé sur un appel d'outil (interrompu) : tout le texte du tour.
+    f.push_back(mk(EntryKind::ToolUse, "Bash"));
+    CHECK(finalTurnText(f) == "Je lis.\n\nBloqué : fichier absent.");
+    // « - **Fait :** » et « ## Fait » comptent aussi.
+    std::vector<Entry> g = {mk(EntryKind::User, "t"), mk(EntryKind::Assistant, "Avant."), mk(EntryKind::ToolUse, "x"),
+                            mk(EntryKind::Assistant, "## Fait\n- tout"), mk(EntryKind::ToolUse, "y")};
+    CHECK(finalTurnText(g) == "## Fait\n- tout");
+}
+
+TEST_CASE("orchestrateur : résultat promis « en arrière-plan »") {
+    auto mk = [](EntryKind k, const std::string& text) {
+        Entry e;
+        e.kind = k, e.text = text;
+        return e;
+    };
+    std::vector<Entry> e = {mk(EntryKind::User, "Lance la suite complète")};
+    Entry bg = mk(EntryKind::ToolUse, "Bash pytest");
+    bg.toolInput = "{\n  \"command\": \"pytest\",\n  \"run_in_background\": true\n}";
+    bg.toolResult = "Command running in background with ID: bkuxwo9ju. You will be notified when it completes.";
+    e.push_back(bg);
+    e.push_back(mk(EntryKind::Assistant, "La suite tourne en arrière-plan. Je rendrai le compte rendu une fois le run terminé."));
+    CHECK(turnDeferredResult(e));
+    // Attendue puis rapportée : rien à relancer.
+    e.push_back(mk(EntryKind::ToolUse, "Bash attente"));
+    e.push_back(mk(EntryKind::Assistant, "**Fait** : 509 passed."));
+    CHECK_FALSE(turnDeferredResult(e));
+    // Sans commande en arrière-plan, un texte sans « Fait » n'est pas une promesse.
+    std::vector<Entry> f = {mk(EntryKind::User, "t"), mk(EntryKind::ToolUse, "Bash ls"), mk(EntryKind::Assistant, "Je ne peux pas.")};
+    CHECK_FALSE(turnDeferredResult(f));
+    // Un tour plus ancien ne compte pas.
+    std::vector<Entry> g = e;
+    g.resize(3);
+    g.push_back(mk(EntryKind::User, "suite"));
+    g.push_back(mk(EntryKind::Assistant, "Résultat : vert."));
+    CHECK_FALSE(turnDeferredResult(g));
+}
+
+TEST_CASE("orchestrateur : fichiers modifiés par un agent") {
+    auto tool = [](const std::string& name, const std::string& input, int64_t t, bool error = false) {
+        Entry e;
+        e.kind = EntryKind::ToolUse, e.toolName = name, e.toolInput = input, e.time = t, e.toolError = error;
+        return e;
+    };
+    std::vector<Entry> e = {
+        tool("Edit", "{\n  \"file_path\": \"C:\\\\Dev\\\\E7 Twin\\\\e7twin\\\\check.py\",\n  \"old_string\": \"a\"\n}", 100),
+        tool("Read", "{\n  \"file_path\": \"C:\\\\Dev\\\\E7 Twin\\\\lu.py\"\n}", 200),
+        tool("Write", "{\n  \"file_path\": \"c:/dev/e7 twin/tests/test_i18n.py\",\n  \"content\": \"\\\"file_path\\\"\"\n}", 210),
+        tool("Edit", "{\n  \"file_path\": \"C:\\\\Dev\\\\E7 Twin\\\\tests\\\\test_i18n.py\"\n}", 220),
+        tool("Edit", "{\n  \"file_path\": \"D:\\\\ailleurs\\\\x.txt\"\n}", 230),
+        tool("Edit", "{\n  \"file_path\": \"C:\\\\Dev\\\\E7 Twin\\\\refus.py\"\n}", 240, true),
+        tool("NotebookEdit", "{\n  \"notebook_path\": \"C:\\\\Dev\\\\E7 Twin\\\\n.ipynb\"\n}", 250),
+    };
+    auto f = fileEditsSince(e, 150, "C:\\Dev\\E7 Twin\\");
+    REQUIRE(f.size() == 3);
+    CHECK(f[0].path == "tests/test_i18n.py");  // deux modifications de suite : une seule ligne, dernière heure
+    CHECK(f[0].time == 220);
+    CHECK(f[1].path == "D:/ailleurs/x.txt");
+    CHECK(f[2].path == "n.ipynb");
+    CHECK(fileEditsSince(e, 0, "C:/Dev/E7 Twin")[0].path == "e7twin/check.py");
+    CHECK(fileEditsSince(e, 300, "C:/Dev/E7 Twin").empty());
+}
+
 // ---------------------------------------------------------------------------
 // Moteur, avec un hôte simulé
 // ---------------------------------------------------------------------------
@@ -130,6 +209,13 @@ struct FakeHost : OrchestratorHost {
     }
     int64_t now() override { return t; }
     void interrupt(const std::string& id) override { interrupted.push_back(id); }
+    std::map<std::string, std::vector<FileEdit>> edits;
+    std::vector<FileEdit> editsSince(const std::string& id, int64_t since) override {
+        std::vector<FileEdit> out;
+        for (auto& f : edits[id])
+            if (f.time >= since) out.push_back(f);
+        return out;
+    }
 
     // Simule la fin d'un tour.
     void answer(const std::string& id, const std::string& text, double cost = 0.5) {
@@ -1376,7 +1462,7 @@ TEST_CASE("économie : un agent froid ou qui change de modèle repart du récap"
     h.answer("brain", "@@DELEGUER 01 | modele=sonnet\na\n@@FIN");
     o.tick(h);
     auto& a = h.convs["conv:01 Modèle"];
-    a.st.contextTokens = 100000;
+    a.st.contextTokens = 90000;  // sous le seuil de taille (100 k) : seule l'expiration du cache joue
     a.st.model = "sonnet";
     h.answer("conv:01 Modèle", "ok");
     o.tick(h);
@@ -1536,7 +1622,18 @@ TEST_CASE("économie : réglages persistés, ancien seuil en pourcentage ignoré
     nlohmann::json old = {{"settings", {{"rotateAtContext", 0.45}}}};
     Orchestrator legacy;
     legacy.fromJson(old);
-    CHECK(legacy.settings.rotateAtTokens == 120000);
+    CHECK(legacy.settings.rotateAtTokens == OrchestratorSettings{}.rotateAtTokens);
+    // Ancien défaut de 120 k (avant la version 4) ramené au nouveau ; un réglage choisi est gardé.
+    nlohmann::json v3 = {{"version", 3}, {"settings", {{"rotateAtTokens", 120000}}}};
+    Orchestrator m;
+    m.fromJson(v3);
+    CHECK(m.settings.rotateAtTokens == 100000);
+    v3["settings"]["rotateAtTokens"] = 150000;
+    m.fromJson(v3);
+    CHECK(m.settings.rotateAtTokens == 150000);
+    nlohmann::json v4 = {{"version", 4}, {"settings", {{"rotateAtTokens", 120000}}}};
+    m.fromJson(v4);
+    CHECK(m.settings.rotateAtTokens == 120000);
 }
 
 TEST_CASE("économie : conversations allégées demandées pour les agents et le cerveau") {
@@ -1885,4 +1982,72 @@ TEST_CASE("orchestrateur : limite du compte atteinte en pleine tâche") {
     CHECK(o.state == OrchState::Working);
     REQUIRE(h.convs["conv:01 Modèle"].received.size() == 2);
     CHECK(h.convs["conv:01 Modèle"].received[1].rfind("_(Reprise après interruption", 0) == 0);
+}
+
+TEST_CASE("orchestrateur : un agent qui rend la main avant la fin de sa commande en arrière-plan est relancé") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "Tests";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 03 Check\nLance la suite complète.\n@@FIN");
+    o.tick(h);
+    REQUIRE(h.convs["conv:03 Check"].received.size() == 1);
+    CHECK(h.convs["conv:03 Check"].received[0].find("Ne lance pas en arrière-plan") != std::string::npos);
+
+    h.answer("conv:03 Check", "La suite tourne en arrière-plan, je rendrai le résultat.");
+    h.convs["conv:03 Check"].st.deferredResult = true;
+    o.tick(h);
+    // ClaudeDesk relance l'agent lui-même : rien n'est rapporté au cerveau.
+    REQUIRE(h.convs["conv:03 Check"].received.size() == 2);
+    CHECK(h.convs["conv:03 Check"].received[1].find("Suite de la tâche") != std::string::npos);
+    CHECK_FALSE(o.tasks[0].done);
+    CHECK(h.convs["brain"].received.size() == 1);
+
+    // Deuxième fin sur une promesse : pas de relance en boucle, le cerveau reçoit le compte rendu.
+    h.answer("conv:03 Check", "Toujours en cours.");
+    o.tick(h);
+    CHECK(h.convs["conv:03 Check"].received.size() == 2);
+    CHECK(o.tasks[0].done);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("Toujours en cours.") != std::string::npos);
+
+    // La relance survit à une sauvegarde.
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.tasks[0].followedUp);
+}
+
+TEST_CASE("orchestrateur : compte rendu = message final, et fichiers modifiés par d'autres agents pendant la tâche") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "Traduction";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 03 Check\nLance les tests.\n@@FIN\n@@DELEGUER 02 Build\nCorrige les textes.\n@@FIN\n"
+                      "@@DELEGUER 01 Modèle\nDocumente.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.tasks.size() == 3);
+    // 02 modifie check.py pendant que 03 teste ; 01 modifie un autre fichier, mais après la fin des tests.
+    h.edits["conv:02 Build"] = {{"e7twin/check.py", 1010}};
+    h.edits["conv:03 Check"] = {{"build/pytest.txt", 1005}};
+    h.t = 1020;
+    h.answer("conv:03 Check", "**Fait** : 521 passed.");
+    h.convs["conv:03 Check"].st.reportText = "**Fait** : 521 passed.";
+    h.convs["conv:03 Check"].st.lastText = "Je lance la suite.\n\n**Fait** : 521 passed.";
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    const std::string& r = h.convs["brain"].received[1];
+    CHECK(r.find("Je lance la suite.") == std::string::npos);
+    CHECK(r.find("**Fait** : 521 passed.") != std::string::npos);
+    CHECK(r.find("Modifiés par d'autres agents pendant cette tâche :** `e7twin/check.py` (02 Build)") != std::string::npos);
+    REQUIRE(o.tasks[0].agent == "03 Check");
+    REQUIRE(o.tasks[0].files.size() == 1);
+    CHECK(o.tasks[0].files[0].path == "build/pytest.txt");
+    // Une modification faite après la fin de la tâche ne la concerne pas.
+    h.edits["conv:01 Modèle"] = {{"docs/guide.md", 1030}};
+    h.t = 1040;
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    h.answer("conv:01 Modèle", "**Fait** : doc.");
+    o.tick(h);
+    for (auto& t : o.tasks)
+        if (t.agent == "03 Check") CHECK(o.toJson()["tasks"][0]["files"][0][0] == "build/pytest.txt");
 }

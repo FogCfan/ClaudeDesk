@@ -241,8 +241,18 @@ public:
         st.cacheReadTokens = s.stats.cacheReadTokens;
         st.cacheWriteTokens = s.stats.cacheWriteTokens;
         st.outputTokens = s.stats.outputTokens;
-        if (!st.busy) st.lastText = claude::lastTurnText(s.entries);
+        if (!st.busy) {
+            st.lastText = claude::lastTurnText(s.entries);
+            st.reportText = claude::finalTurnText(s.entries);
+            st.deferredResult = claude::turnDeferredResult(s.entries);
+        }
         return st;
+    }
+
+    std::vector<claude::FileEdit> editsSince(const std::string& id, int64_t since) override {
+        OpenConversation* oc = find(id);
+        if (!oc) return {};
+        return claude::fileEditsSince(oc->session->entries, since, oc->session->cwd);
     }
 
     double utilization(const std::string& window) override {
@@ -1702,7 +1712,7 @@ void App::drawOrchestratorSettings() {
             kSlider("Seuil de contexte", o.settings.rotateAtTokens, 40, 400);
             ImGui::SameLine();
             ui::helpMarker("Au-delà, la prochaine tâche part dans une conversation neuve (avec le récap).\n"
-                           "Chaque appel d'outil relit tout le contexte : 120 k plutôt que 300 k, c'est ~2,5× moins\n"
+                           "Chaque appel d'outil relit tout le contexte : 100 k plutôt que 300 k, c'est ~3× moins\n"
                            "de jetons relus à chaque appel. Le contexte fixe de départ d'un agent est d'environ 35 k.");
             ImGui::SetNextItemWidth(w);
             if (ImGui::SliderInt("Ou après N tâches par conversation", &o.settings.rotateAfterTasks, 0, 12,
