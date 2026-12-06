@@ -30,6 +30,7 @@ struct LocalTask {
     std::vector<std::string> read;      // contexte
     std::vector<std::string> frozen;    // tests figés (défaut : verification.frozenPaths)
     std::string criterion;              // critère de fin objectif
+    std::string tests;                  // regex des noms ctest (visibles et cachés) de la tâche ; vide = tous
     std::vector<std::string> dependsOn;
     std::string raw;                    // bloc tel qu'émis (journal, erreurs)
 

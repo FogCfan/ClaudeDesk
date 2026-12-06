@@ -390,9 +390,12 @@ void Verifier::startStep() {
             return;
         }
         case Step::Build: startCommand({req_.cmake, "--build", buildMain_}, proj); return;
-        case Step::Unit:
-            startCommand({req_.ctest, "--test-dir", buildMain_, "--output-on-failure", "--timeout", "120"}, proj);
+        case Step::Unit: {
+            std::vector<std::string> cmd = {req_.ctest, "--test-dir", buildMain_, "--output-on-failure", "--timeout", "120"};
+            if (!req_.unitFilter.empty()) cmd.insert(cmd.end(), {"-R", req_.unitFilter});
+            startCommand(cmd, proj);
             return;
+        }
         case Step::HiddenConfigure: {
             std::error_code ec;
             fs::path dir = util::pathFromUtf8(proj) / util::pathFromUtf8(req_.hiddenTestsDir);
@@ -412,9 +415,12 @@ void Verifier::startStep() {
             startCommand(cmd, proj);
             return;
         }
-        case Step::HiddenRun:
-            startCommand({req_.ctest, "--test-dir", buildHidden_, "--timeout", "120"}, proj);
+        case Step::HiddenRun: {
+            std::vector<std::string> cmd = {req_.ctest, "--test-dir", buildHidden_, "--timeout", "120"};
+            if (!req_.hiddenFilter.empty()) cmd.insert(cmd.end(), {"-R", req_.hiddenFilter});
+            startCommand(cmd, proj);
             return;
+        }
         case Step::SanProbe: {
             std::error_code ec;
             fs::create_directories(util::pathFromUtf8(probeDir_), ec);

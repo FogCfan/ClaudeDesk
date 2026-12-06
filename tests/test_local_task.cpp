@@ -181,3 +181,16 @@ TEST_CASE("tâches typées : prompt du cerveau et message d'agent") {
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+TEST_CASE("tâches typées : tests de la tâche (« tests »)") {
+    LocalTask t = LocalTask::fromJson(nlohmann::json::parse(
+        R"({"id":"fx","type":"impl_module","goal":"g","write":["src/fixed.cpp"],"criterion":"c","tests":"fixed|H0[4-9]"})"));
+    CHECK(t.tests == "fixed|H0[4-9]");
+    CHECK(t.toJson()["tests"] == "fixed|H0[4-9]");
+    CHECK(LocalTask::fromJson(nlohmann::json::parse(R"({"test_filter":"ring"})")).tests == "ring");
+    LocalModesSettings m = ultra();
+    LocalTask bad = implTask();
+    bad.tests = "fixed(";
+    CHECK(anyHas(validateLocalTask(bad, m, ctxWithTests()), "expression régulière"));
+    CHECK(localModesBrainRules(m).find("\"tests\"") != std::string::npos);
+}

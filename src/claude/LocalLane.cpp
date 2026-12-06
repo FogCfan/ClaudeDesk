@@ -74,6 +74,7 @@ void LocalLane::startVerification(Job& j) {
     req.frozenBefore = j.frozenBefore;
     req.hiddenTestsDir = verification_.hiddenTestsDir;
     req.runHidden = true;
+    req.unitFilter = req.hiddenFilter = j.task.spec.tests;
     req.strictWarnings = wantsCheck(verification_, "build_werror");
     req.unitTests = wantsCheck(verification_, "unit_tests");
     req.sanitizers = wantsCheck(verification_, "sanitizers_if_available");
@@ -106,6 +107,7 @@ void LocalLane::startAttempt(Job& j, const std::string& id, int64_t now) {
     spec.readable = j.task.spec.read;
     spec.frozen = j.task.spec.frozen;
     spec.hiddenDir = verification_.hiddenTestsDir;
+    spec.testFilter = j.task.spec.tests;
     spec.previousFailure = j.out.failure.empty() ? j.task.previousFailure : j.out.failure;
     LocalWorkerConfig cfg;
     cfg.baseUrl = llm_.baseUrl;

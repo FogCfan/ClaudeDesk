@@ -30,6 +30,7 @@ struct LocalTaskSpec {
     std::vector<std::string> readable;  // fichiers ou dossiers lisibles en plus (contexte : voisins, tests figés…)
     std::vector<std::string> frozen;    // chemins figés : jamais écrits
     std::string hiddenDir;              // tests cachés : ni lus ni listés
+    std::string testFilter;             // regex ctest des tests de la tâche (vide = tous)
     std::string previousFailure;        // résumé de l'échec de la tentative précédente (vide = première)
 };
 

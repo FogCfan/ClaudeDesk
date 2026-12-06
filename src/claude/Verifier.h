@@ -83,6 +83,9 @@ struct VerifyRequest {
     bool unitTests = true;                        // unit_tests
     bool sanitizers = false;                      // sanitizers_if_available
     bool runHidden = true;                        // faux pendant les tentatives du worker (run_checks)
+    // Tests de la tâche seulement (ctest -R <regex>) : les autres modules, implémentés en parallèle par d'autres
+    // tâches, ne font pas échouer celle-ci. Vide = toute la suite.
+    std::string unitFilter, hiddenFilter;
     std::string generator = "Ninja";
     std::string buildRoot;                        // vide = <projet>/.claudedesk/build
     std::string cmake = "cmake", ctest = "ctest", clang = "clang++";

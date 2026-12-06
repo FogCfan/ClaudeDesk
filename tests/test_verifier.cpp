@@ -343,3 +343,35 @@ TEST_CASE("vérification : tests cachés du gabarit Designer" * doctest::skip(st
         CHECK(v.result().summary.find("twice(-3)") == std::string::npos);  // le contenu du test ne fuit pas
     }
 }
+
+TEST_CASE("vérification : tests de la tâche seulement (ctest -R)") {
+    TempDir d;
+    d.write(".claudedesk/acceptance/CMakeLists.txt", "# caché");
+    VerifyRequest req;
+    req.projectDir = d.str();
+    req.hiddenTestsDir = ".claudedesk/acceptance/";
+    req.unitFilter = req.hiddenFilter = "fixed";
+    FakeRunner run;
+    run.answer = [](const std::string& c) {
+        if (has(c, "ctest")) return ok(kCtestOk);
+        return ok();
+    };
+    Verifier v(run, req);
+    VerifyResult r = runAll(v);
+    CHECK(r.success());
+    REQUIRE(run.commands.size() == 6);
+    CHECK(has(run.commands[2], "-R fixed"));
+    CHECK(has(run.commands[5], "-R fixed"));
+    // Filtre qui ne trouve rien : échec explicite (pas de faux succès).
+    VerifyRequest req2 = req;
+    req2.hiddenTestsDir.clear();
+    FakeRunner run2;
+    run2.answer = [](const std::string& c) {
+        if (has(c, "ctest")) return ok("Test project X\nNo tests were found!!!\n");
+        return ok();
+    };
+    Verifier v2(run2, req2);
+    VerifyResult r2 = runAll(v2);
+    CHECK_FALSE(r2.success());
+    CHECK(has(r2.summary, "aucun test"));
+}

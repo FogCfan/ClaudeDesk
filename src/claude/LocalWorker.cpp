@@ -298,6 +298,8 @@ void LocalWorker::start(int64_t nowSeconds) {
     cfg_.verify.frozenBefore = hashFrozen(spec_.projectDir, spec_.frozen);
     cfg_.verify.hiddenTestsDir = spec_.hiddenDir;
     cfg_.verify.runHidden = false;
+    cfg_.verify.unitFilter = spec_.testFilter;
+    cfg_.verify.hiddenFilter = spec_.testFilter;
     cfg_.verify.sanitizers = false;
     messages_.push_back({{"role", "system"}, {"content", localWorkerSystemPrompt()}});
     messages_.push_back({{"role", "user"}, {"content", buildTaskPacket(spec_, cfg_.maxTaskContextTokens)}});

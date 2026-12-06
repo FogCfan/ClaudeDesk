@@ -1,5 +1,7 @@
 #include "claude/LocalTask.h"
 
+#include <regex>
+
 #include <algorithm>
 #include <filesystem>
 
@@ -76,6 +78,7 @@ json LocalTask::toJson() const {
               {"read", read},   {"frozen", frozen},     {"criterion", criterion}, {"depends_on", dependsOn}};
     if (!agent.empty()) j["agent"] = agent;
     if (!interfaceText.empty()) j["interface"] = interfaceText;
+    if (!tests.empty()) j["tests"] = tests;
     return j;
 }
 
@@ -94,6 +97,7 @@ LocalTask LocalTask::fromJson(const json& j) {
     t.frozen = strList(j, "frozen");
     t.criterion = str(j, {"criterion", "critere", "done_when"});
     t.dependsOn = strList(j, "depends_on");
+    t.tests = str(j, {"tests", "test_filter", "tests_regex"});
     for (auto* v : {&t.write, &t.read, &t.frozen})
         for (auto& p : *v) p = norm(p);
     return t;
@@ -120,6 +124,13 @@ std::vector<std::string> validateLocalTask(LocalTask& t, const LocalModesSetting
         e.push_back("type inconnu « " + t.type + " » (" + list + ")");
     }
     if (t.goal.empty()) e.push_back("« goal » manquant : ce qu'il faut faire");
+    if (!t.tests.empty()) {
+        try {
+            std::regex re(t.tests);
+        } catch (const std::regex_error&) {
+            e.push_back("« tests » n'est pas une expression régulière valide : " + t.tests);
+        }
+    }
     if (t.criterion.empty())
         e.push_back("« criterion » manquant : un critère de fin OBJECTIF (tests nommés, compilation) est obligatoire");
     if (t.write.empty()) e.push_back("« write » vide : liste des fichiers à écrire");
@@ -210,6 +221,7 @@ Pour ce travail, émets des tâches typées, une par bloc :
  "goal": "<quoi faire, précisément>", "interface": "<signatures et contrat à respecter>",
  "write": ["<fichiers à écrire>"], "read": ["<fichiers de contexte utiles>"],
  "criterion": "<critère objectif : tests nommés verts, compilation sans avertissement>",
+ "tests": "<regex des noms ctest, visibles ET cachés, qui valident CETTE tâche>",
  "depends_on": ["<id des tâches préalables>"]}
 @@FIN
 Types : impl_function, impl_module, fix_bug, refactor_local, write_tests, visual_check.
@@ -221,6 +233,9 @@ Règles :
    `)" + modes.verification.hiddenTestsDir + R"(` (un CMakeLists.txt qui compile ces tests contre les sources du projet, variable
    PROJECT_DIR). Chaque tâche d'implémentation cite ses tests dans `depends_on`.
 2. Une tâche = quelques fichiers, un contexte qui tient en ~20 000 jetons, un critère vérifiable par la machine.
+   Les tâches indépendantes avancent en parallèle : demande à l'agent de tests de NOMMER les tests par module
+   (`test_fixed`, `acc_fixed_*`…) et donne à chaque tâche `tests` (ex. `fixed`) ; sans `tests`, toute la suite doit
+   passer, donc une tâche échoue tant que les autres modules ne sont pas faits.
    Les tests sont FIGÉS : l'exécutant ne peut pas les modifier ; une modification entraîne le rejet.
 3. ClaudeDesk vérifie chaque tentative (compilation sans avertissement, tests figés, tests cachés), la fait relire par
    Claude, puis te rend un compte rendu JSON compact : {task_id, status, model, attempts, files_changed, diff_stat,
