@@ -620,6 +620,43 @@ TEST_CASE("LocalRuntime : assemblage de la voie locale de l'application") {
     if (!rt.toolsDir.empty()) CHECK(rt.lane->verifyTemplate.cmake.find("cmake") != std::string::npos);
 }
 
+TEST_CASE("ultra low : une délégation ordinaire passe aussi par le pilote (run Harvest)") {
+    Bench b;
+    SlowHost h(b);
+    h.five = 0.95;  // plafond des tâches atteint : « local seulement »
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    REQUIRE(o.start(h));
+    REQUIRE_FALSE(o.lastPacer.cloudForWorkers);
+    h.answer("brain", "Plan.\n@@DELEGUER 02 Code | modele=opus effort=high\nPose l'architecture.\n@@FIN");
+    runOrch(o, h, 20);
+    REQUIRE(o.tasks.size() == 1);
+    CHECK(h.received.count("conv:02 Code") == 0);  // opus n'est pas parti malgré la demande du cerveau
+    CHECK(o.tasks[0].waitingQuota);
+    CHECK(countLog(o, "tâche en attente du quota (ultra low)") == 1);  // journal une seule fois
+
+    h.five = 0.30;  // nouvelle session : sous la courbe
+    runOrch(o, h, 3);
+    REQUIRE(h.received["conv:02 Code"].size() == 1);
+    CHECK(o.tasks[0].model == "opus");  // les consignes gardent le modèle choisi par le cerveau
+    CHECK_FALSE(o.tasks[0].waitingQuota);
+    CHECK(countLog(o, "quota disponible, la tâche part") == 1);
+}
+
+TEST_CASE("mode standard : délégation ordinaire non touchée par le pilote") {
+    Bench b;
+    SlowHost h(b);
+    h.five = 0.30;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "Plan.\n@@DELEGUER 02 Code | modele=opus effort=high\nPose l'architecture.\n@@FIN");
+    runOrch(o, h, 5);
+    REQUIRE(h.received["conv:02 Code"].size() == 1);
+    CHECK(o.tasks[0].model == "opus");
+}
+
 TEST_CASE("ultra low : pause au plafond sans boucle pause / reprise (démo B14)") {
     Bench b;
     SlowHost h(b);

@@ -2613,6 +2613,23 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         std::string wantEffort = !t.effort.empty() ? t.effort : settings.defaultWorkerEffort;
         std::string model = clampModel(wantModel, usableModels(settings.allowedModels, blockedModels));
         std::string effort = clampEffort(wantEffort, settings.maxEffort);
+        // Ultra low : Claude (opus, sonnet) donne les consignes, le local écrit ; le pilote étale la consommation de
+        // Claude sur la fenêtre de 5 h. Une délégation ordinaire (hors escalade vérifiée, déjà dosée par routeUltra)
+        // passe donc aussi par la courbe : sans cela, un @@DELEGUER du cerveau partait malgré « local seulement » (vu
+        // sur un vrai run). Hors de la courbe, la tâche attend ; sous la courbe, elle part avec le modèle demandé.
+        if (settings.localModes.mode == EconomyMode::UltraLow && pacer.active() && !ultraVerifies(t)) {
+            lastPacer = pacer.decide(h.now());
+            if (!lastPacer.cloudForWorkers) {
+                if (!t.waitingQuota) {
+                    t.waitingQuota = true;
+                    changed = true;
+                    addLog(&h, "⏸ " + t.agent + " : tâche en attente du quota (ultra low) — " + lastPacer.reason + ".");
+                }
+                continue;
+            }
+            if (t.waitingQuota) addLog(&h, "▶ " + t.agent + " : quota disponible, la tâche part (" + lastPacer.reason + ").");
+            t.waitingQuota = false;
+        }
         // Conversation trop chargée, froide, ou qui changerait de modèle : on repart du récap.
         if (std::string why = rotationReasonFor(st, id, h.now(), model, effort); !why.empty()) {
             std::string nid = h.rotate(t.agent, id);
