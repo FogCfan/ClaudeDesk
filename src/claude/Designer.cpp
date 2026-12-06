@@ -116,8 +116,10 @@ const char* kTeamRules = R"RULES(## Règles de conception de l'équipe
 - La fiche (role) est écrite POUR l'agent, autonome et précise : sa mission, ce qu'il possède, ce qui appartient aux
   autres, les conventions, et comment il vérifie son travail (build/tests pour du code ; relecture et sources pour des
   documents ; scripts relancés pour des données ; capture PNG pour le visuel).
-- model/effort conseillés : haiku pour le mécanique (mise en forme, tâches répétitives), sonnet pour le travail courant
-  (développement, rédaction, analyse), opus seulement pour le délicat (architecture, raisonnement, synthèse exigeante).
+- model/effort conseillés : haiku pour le mécanique ET pour un agent qui implémente du code vérifiable (le projet a des
+  tests ou un agent qui les écrit avant lui) ; sonnet pour l'agent qui écrit les tests et les interfaces, pour le code
+  non vérifiable et pour le travail courant hors code (rédaction, analyse) ; opus seulement pour le délicat
+  (architecture, raisonnement, synthèse exigeante).
 - L'humain n'est pas forcément technicien : summary, missions et jalons en langage simple, sans jargon inutile.
 - browser: true seulement pour un agent qui doit ouvrir des pages web dans Chrome pour les vérifier.
 - milestones : 3 à 6 jalons ordonnés, chacun vérifiable. objective : ce que l'orchestrateur doit livrer, et comment

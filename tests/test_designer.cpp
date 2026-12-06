@@ -28,6 +28,9 @@ TEST_CASE("designer : prompt") {
     std::string rp = refinePrompt(r, demoDesign(), "Fusionne 01 et 02");
     CHECK(rp.find("Carnet de recettes") != std::string::npos);
     CHECK(rp.find("Fusionne 01 et 02") != std::string::npos);
+    // Consigne de modèle : haiku pour l'implémentation vérifiable, sonnet pour les tests.
+    CHECK(p.find("haiku pour le mécanique ET pour un agent qui implémente du code vérifiable") != std::string::npos);
+    CHECK(p.find("sonnet pour l'agent qui écrit les tests") != std::string::npos);
 }
 
 TEST_CASE("designer : analyse de la réponse") {

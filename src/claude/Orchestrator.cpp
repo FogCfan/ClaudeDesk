@@ -1149,9 +1149,14 @@ marge pour les imprévus et les vérifications.
 ## Choisir le modèle et l'effort de chaque tâche
 Indique-les pour CHAQUE délégation (« | modele=… effort=… ») et choisis le plus économique qui suffit — la majorité des
 tâches d'un projet ne demandent pas le modèle le plus puissant :
+- haiku, effort medium : implémenter ou corriger du code VÉRIFIABLE (tests, build sans avertissement ou sortie
+  attendue que l'agent lance lui-même) sur une spec ou des interfaces déjà fixées. Il se trompe plus souvent du premier
+  coup mais corrige en itérant sur les tests, pour un coût bien moindre : donne-lui la commande de vérification et le
+  critère de fin ;
 - haiku, effort low/medium : tâches mécaniques (renommage, documentation, mise en forme, vérification simple) ;
-- sonnet, effort medium : travail courant (développement, rédaction, analyse, tests, scripts d'installation) ;
-  effort high seulement pour un raisonnement difficile (algorithme délicat, bogue retors) — pas pour écrire beaucoup ;
+- sonnet, effort medium : écrire les tests, les interfaces et les specs (ils définissent ce qui est juste), code non
+  vérifiable automatiquement, rédaction, analyse, scripts d'installation ; reprend une tâche sur laquelle haiku a
+  échoué deux fois (tests toujours rouges) ; effort high seulement pour un raisonnement difficile (algorithme délicat, bogue retors) — pas pour écrire beaucoup ;
 - opus, effort high : conception, architecture, raisonnement délicat, débogage difficile, sujets mal connus ;
   un appel d'agent opus coûte environ deux fois un appel sonnet, et chaque tâche en compte des dizaines. Confie-lui
   ce qui demande de réfléchir (diagnostic, plan, choix d'architecture) en tâches courtes ; l'exécution qui suit (lancer
@@ -1173,6 +1178,8 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
 - Garde le même modèle pour un agent quand c'est possible : changer le modèle (ou l'effort) d'une conversation déjà
   chargée oblige ClaudeDesk à repartir d'une conversation neuve (récap), le cache étant propre au modèle. Regroupe les
   petites tâches mécaniques sur un agent déjà réglé sur haiku plutôt que de basculer un agent sonnet très chargé.
+  Pour du code, organise l'équipe en conséquence : les tests d'abord (sonnet), puis l'implémentation par un agent
+  réglé sur haiku.
 - Les comptes rendus doivent rester courts ; ne demande jamais de recopier des journaux ou des fichiers entiers.
 - Fixe dès le départ ce qui fait « fini », vérifiable par un test : pour un défaut qui peut se répéter (textes non
   traduits, valeurs codées en dur…), fais d'abord écrire un test ou un script qui détecte TOUTES les occurrences d'un
@@ -1361,8 +1368,8 @@ std::string Orchestrator::progressSection(int64_t now) const {
     if (!unchosen.empty())
         r += "**Rappel** : tu n'as pas choisi de modèle pour " + unchosen + " — le défaut des agents (" +
              (settings.defaultWorkerModel.empty() ? std::string("celui de leur conversation") : settings.defaultWorkerModel) +
-             ") a été appliqué. Indique « | modele=… effort=… » à CHAQUE délégation : haiku pour la mécanique, sonnet pour "
-             "le courant, opus pour le difficile (conception, débogage, sujets mal connus).\n\n";
+             ") a été appliqué. Indique « | modele=… effort=… » à CHAQUE délégation : haiku pour la mécanique et le code "
+             "vérifiable par des tests, sonnet pour les tests, les interfaces et le non vérifiable, opus pour le difficile (conception, débogage, sujets mal connus).\n\n";
     std::string running;
     for (auto& t : tasks) {
         if (t.done) continue;

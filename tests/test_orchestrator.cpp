@@ -1012,6 +1012,22 @@ TEST_CASE("orchestrateur : rappel quand le modèle n'est pas choisi, niveau moye
     const std::string& rep = h.convs["brain"].received.back();
     CHECK(rep.find("tu n'as pas choisi de modèle pour 01 Modèle") != std::string::npos);
     CHECK(rep.find("pour 01 Modèle — le défaut") != std::string::npos);  // 02 avait un modèle choisi : absent du rappel
+    CHECK(rep.find("le code vérifiable par des tests") != std::string::npos);  // consigne Haiku rappelée
+}
+
+TEST_CASE("orchestrateur : haiku pour le code vérifiable, tests sur sonnet") {
+    const std::string p = Orchestrator::systemPrompt();
+    CHECK(p.find("haiku, effort medium : implémenter ou corriger du code VÉRIFIABLE") != std::string::npos);
+    CHECK(p.find("sonnet, effort medium : écrire les tests, les interfaces") != std::string::npos);
+    CHECK(p.find("haiku a\n  échoué deux fois") != std::string::npos);  // reprise par sonnet
+    CHECK(p.find("les tests d'abord (sonnet), puis l'implémentation par un agent") != std::string::npos);
+    // Les préréglages ne changent pas : seules les consignes évoluent.
+    OrchestratorSettings md;
+    applyBudgetPreset(md, BudgetPreset::Medium);
+    CHECK(md.defaultWorkerModel == "sonnet");
+    OrchestratorSettings lw;
+    applyBudgetPreset(lw, BudgetPreset::Low);
+    CHECK(lw.defaultWorkerModel == "haiku");
 }
 
 TEST_CASE("orchestrateur : contexte allégé par récap + nouvelle conversation") {
