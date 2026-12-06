@@ -1493,6 +1493,14 @@ bool Orchestrator::start(OrchestratorHost& h) {
     }
     cycle = 0;
     runStartedAt = h.now();
+    if (settings.localModes.mode == EconomyMode::UltraLow) {
+        pacer = QuotaPacer{};
+        pacer.settings = settings.localModes.ultraLow.pacing;
+        pacer.activate({h.utilization("five_hour"), h.usageMeasuredAt(), h.resetsAt("five_hour"), h.utilization("seven_day")},
+                       h.now());
+        lastPacer = pacer.decide(h.now());
+        lastUsageRefresh_ = 0;
+    }
     spentUsd = 0;
     costBaseline_ = 0;
     usageSpent = 0;
@@ -1807,7 +1815,9 @@ void Orchestrator::reviveTasks(OrchestratorHost& h) {
 
 bool Orchestrator::usageOk(OrchestratorHost& h) {
     const std::pair<const char*, double> limits[] = {{"five_hour", settings.usagePause}, {"seven_day", settings.weeklyPause}};
-    for (auto& [win, limit] : limits) {
+    for (auto [win, limit] : limits) {
+        if (std::string(win) == "five_hour" && settings.localModes.mode == EconomyMode::UltraLow)
+            limit = (settings.localModes.ultraLow.pacing.targetUsagePct - settings.localModes.ultraLow.pacing.safetyMarginPct) / 100.0;
         if (limit <= 0) continue;
         int64_t r = h.resetsAt(win);
         if (r > 0 && h.now() > r) continue;  // mesure périmée : la fenêtre a été réinitialisée
@@ -1878,6 +1888,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         addLog(&h, "Abonnement détecté : le budget devient une part du quota de 5 h.", true);
     }
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
+    if (state != OrchState::Idle && state != OrchState::Finished) tickPacer(h);
     else if (state == OrchState::Finished && subscription) absorbUntracked(h);  // affichage et reprise à jour
     // L'équipe avance indépendamment du cerveau : on relève les tâches terminées et on envoie celles en file,
     // qu'il réfléchisse, attende une réponse humaine ou attende les agents.
@@ -2127,24 +2138,27 @@ double Orchestrator::cloudSecondsFor(const std::string& type) const {
     return n > 0 ? sum / n : -1;
 }
 
-void Orchestrator::recordClaudeAttempt(OrchestratorHost& h, const OrchTask& t) {
-    if (t.sentAt <= 0 || t.doneAt < t.sentAt) return;
-    if (!t.failed) {
+void Orchestrator::recordClaudeAttempt(OrchestratorHost& h, const OrchTask& t, bool success) {
+    int64_t end = t.doneAt > 0 ? t.doneAt : h.now();
+    if (t.sentAt <= 0 || end < t.sentAt) return;
+    if (success) {
         auto& d = cloudDurations_[t.localType];
-        d.first += (double)(t.doneAt - t.sentAt);
+        d.first += (double)(end - t.sentAt);
         d.second += 1;
     }
     LocalLane* lane = h.localLane();
     if (!lane || !lane->stats() || !settings.localModes.active()) return;
     AttemptRecord r;
-    r.time = t.doneAt;
+    r.time = end;
     r.mode = economyModeId(settings.localModes.mode);
     r.taskId = t.localId;
     r.taskType = t.localType;
     r.executor = "claude:" + (t.model.empty() ? std::string("défaut") : t.model);
-    r.attempt = t.localAttempts + 1;
-    r.success = !t.failed;
-    r.seconds = (double)(t.doneAt - t.sentAt);
+    r.attempt = t.localAttempts + std::max(1, t.claudeAttempts);
+    r.success = success;
+    r.seconds = (double)(end - t.sentAt);
+    r.usageBefore = t.usageAtSend;
+    r.usageAfter = h.utilization("five_hour");
     r.inTokens = t.cacheRead + t.cacheWrite;
     r.outTokens = t.output;
     r.costUsd = t.cost;
@@ -2228,6 +2242,36 @@ void Orchestrator::collectLocal(OrchestratorHost& h, OrchTask& t) {
     LaneOutcome o;
     if (!lane->poll(t.localId, o)) return;
     changed = true;
+    if (t.verifying) {  // tentative d'un agent Claude (escalade ultra low)
+        t.verifying = false;
+        t.viaLocal = false;
+        bool ok = o.success;
+        t.doneAt = h.now();
+        recordClaudeAttempt(h, t, ok);
+        double after = h.utilization("five_hour");
+        if (t.usageAtSend >= 0 && after >= t.usageAtSend) pacer.learnCost(t.model, (after - t.usageAtSend) * 100);
+        if (ok) {
+            t.done = true;
+            TaskReport rep;
+            rep.taskId = t.localId;
+            rep.status = "success";
+            rep.model = t.model;
+            rep.attempts = t.localAttempts + t.claudeAttempts;
+            for (auto& f : t.files) rep.filesChanged.push_back(f.path);
+            rep.diffStat = "+0 -0";
+            rep.summary = t.report;
+            t.report = "Compte rendu (escalade vers " + t.model + ", vérifié : compilation, tests figés et cachés) :\n```json\n" +
+                       rep.toJson().dump(2) + "\n```";
+            localTaskDone[t.localId] = true;
+            addLog(&h, "✓ Tâche « " + t.localId + " » réussie par " + t.model + " (vérifiée).");
+            return;
+        }
+        t.doneAt = 0;
+        t.sent = false;
+        t.lastFailure = "Tentative " + t.model + " : " + o.failure;
+        addLog(&h, "✗ Tentative de " + t.model + " sur « " + t.localId + " » refusée par la vérification.");
+        return;
+    }
     t.localAttempts += o.attempts;
     spentUsd += o.reviewCostUsd;
     t.cost += o.reviewCostUsd;
@@ -2242,6 +2286,22 @@ void Orchestrator::collectLocal(OrchestratorHost& h, OrchTask& t) {
         addLog(&h, "✓ Tâche « " + t.localId + " » réussie en local (" + std::to_string(o.attempts) + " tentative(s)).");
         return;
     }
+    if (settings.localModes.mode == EconomyMode::UltraLow) {
+        // Étape locale terminée en échec : marche suivante de l'escalade (sauf tour supplémentaire faute de quota).
+        t.viaLocal = false;
+        t.sent = false;
+        t.model.clear();
+        t.lastFailure = o.failure;
+        if (o.serverDown) t.localRouting = "serveur local indisponible";
+        if (!t.extraRound) {
+            ++t.escStep;
+            t.escAttempt = 0;
+        }
+        t.extraRound = false;
+        addLog(&h, "✗ Tâche « " + t.localId + " » : " + std::to_string(o.attempts) + " tentative(s) locale(s) en échec" +
+                       (o.serverDown ? " (serveur indisponible)" : "") + ".");
+        return;
+    }
     // Mode slow : retour au routage habituel, avec le résumé de l'échec.
     t.viaLocal = false;
     t.sent = false;
@@ -2252,6 +2312,137 @@ void Orchestrator::collectLocal(OrchestratorHost& h, OrchTask& t) {
     t.task += "\n\n**Tentative précédente (modèle local) en échec** — les fichiers peuvent contenir son travail partiel ; "
               "repars de l'état actuel :\n" + util::truncateUtf8(o.failure, 3000);
     addLog(&h, "↩ Tâche « " + t.localId + " » rendue à Claude : " + why + ".", o.serverDown);
+}
+
+bool Orchestrator::ultraVerifies(const OrchTask& t) const {
+    return settings.localModes.mode == EconomyMode::UltraLow && !t.localSpec.is_null() && t.localType != "write_tests";
+}
+
+void Orchestrator::tickPacer(OrchestratorHost& h) {
+    if (settings.localModes.mode != EconomyMode::UltraLow) return;
+    pacer.settings = settings.localModes.ultraLow.pacing;  // réglages modifiables à chaud
+    PacerSample s{h.utilization("five_hour"), h.usageMeasuredAt(), h.resetsAt("five_hour"), h.utilization("seven_day")};
+    if (!pacer.active()) pacer.activate(s, h.now());
+    pacer.observe(s);
+    // Mesure forcée (/usage, gratuite) : le pilote ne décide bien qu'avec une mesure fraîche.
+    if (pacer.needsRefresh(h.now()) && h.now() - lastUsageRefresh_ >= 120) {
+        lastUsageRefresh_ = h.now();
+        h.refreshUsage();
+    }
+    PacerState before = lastPacer.state;
+    lastPacer = pacer.decide(h.now());
+    if (lastPacer.state != before) {
+        changed = true;
+        addLog(&h, std::string("Pilote : ") + pacerStateLabel(lastPacer.state) + " — " + lastPacer.reason + ".",
+               lastPacer.state == PacerState::Prudent || lastPacer.state == PacerState::Exhausted);
+    }
+}
+
+bool Orchestrator::submitLocalStep(OrchestratorHost& h, OrchTask& t, int attempts, bool extra) {
+    LocalLane* lane = h.localLane();
+    LaneTask lt;
+    lt.spec = LocalTask::fromJson(t.localSpec);
+    lt.projectDir = h.projectDir();
+    lt.mode = "ultra_low";
+    lt.maxAttempts = std::max(1, attempts);
+    lt.attemptOffset = t.localAttempts + t.claudeAttempts;
+    lt.reviewer = settings.localModes.ultraLow.reviewer;
+    lt.previousFailure = t.lastFailure;
+    lane->submit(t.localId, lt, h.now());
+    t.viaLocal = true;
+    t.sent = true;
+    t.sentAt = h.now();
+    t.extraRound = extra;
+    t.waitingQuota = false;
+    t.model = lane->llm().model;
+    t.localRouting = extra ? "local (tour de plus : Claude refusé par le pilote)" : "local";
+    lastActiveAt_ = (double)h.now();
+    changed = true;
+    addLog(&h, "⚙ Tâche « " + t.localId + " » → modèle local" + (extra ? " (tour de plus : " + lastPacer.reason + ")" : "") +
+                   ", " + std::to_string(lt.maxAttempts) + " tentative(s).");
+    return true;
+}
+
+void Orchestrator::escalationExhausted(OrchestratorHost& h, OrchTask& t) {
+    t.done = t.failed = true;
+    t.doneAt = h.now();
+    t.viaLocal = false;
+    TaskReport rep;
+    rep.taskId = t.localId;
+    rep.status = "escalated";
+    rep.model = t.model.empty() ? "aucun" : t.model;
+    rep.attempts = std::max(1, t.localAttempts + t.claudeAttempts);
+    for (auto& f : t.files) rep.filesChanged.push_back(f.path);
+    rep.diffStat = "+0 -0";
+    if (!t.lastFailure.empty()) rep.failingChecks.push_back(util::firstLine(t.lastFailure, 200));
+    rep.summary = "Chaîne d'escalade épuisée : redécoupe cette tâche (plus petite, interface plus explicite) au lieu de la "
+                  "renvoyer telle quelle. Dernier échec : " + t.lastFailure;
+    t.report = "Tâche à redécouper (replan_by_orchestrator) :\n```json\n" + rep.toJson().dump(2) + "\n```";
+    t.localRouting = "redécoupage demandé au cerveau";
+    localTaskDone[t.localId] = false;
+    changed = true;
+    addLog(&h, "↺ Tâche « " + t.localId + " » : escalade épuisée, rendue au cerveau pour redécoupage.", true);
+}
+
+bool Orchestrator::routeUltra(OrchestratorHost& h, OrchTask& t) {
+    const LocalModesSettings& lm = settings.localModes;
+    const std::vector<EscalationStep> chain =
+        lm.ultraLow.escalation.empty() ? UltraLowSettings::defaultEscalation() : lm.ultraLow.escalation;
+    LocalLane* lane = h.localLane();
+    const bool laneOk = lane && !h.projectDir().empty() && !lane->server().down();
+    t.localTried = true;
+    while (t.escStep < (int)chain.size()) {
+        const EscalationStep& s = chain[t.escStep];
+        if (s.isReplan()) {
+            escalationExhausted(h, t);
+            return true;
+        }
+        if (s.isLocal()) {
+            if (laneOk) return submitLocalStep(h, t, s.attempts, false);
+            // Serveur local indisponible : la marche locale est sautée (repli fallbackIfLocalDown).
+            LocalFallback fb = localDownFallback(lm, lane ? lane->server().message() : "voie locale absente");
+            addLog(&h, "Tâche « " + t.localId + " » : " + fb.warning, true);
+            t.localRouting = "serveur local indisponible";
+            ++t.escStep;
+            t.escAttempt = 0;
+            continue;
+        }
+        if (t.escAttempt >= std::max(1, s.attempts)) {
+            ++t.escStep;
+            t.escAttempt = 0;
+            continue;
+        }
+        const std::string model = normalizeModelAlias(s.model.empty() ? lm.ultraLow.fallbackIfLocalDown : s.model);
+        lastPacer = pacer.decide(h.now());
+        if (lastPacer.cloudForWorkers && modelTier(lastPacer.maxModel) >= modelTier(model)) {
+            t.waitingQuota = false;
+            t.model = model;
+            t.modelChosen = true;
+            ++t.escAttempt;
+            ++t.claudeAttempts;
+            LocalTask spec = LocalTask::fromJson(t.localSpec);
+            t.task = localTaskAgentMessage(spec, lm);
+            if (!t.lastFailure.empty())
+                t.task += "\n**Tentatives précédentes en échec** (les fichiers peuvent contenir un travail partiel ; repars "
+                          "de l'état actuel, ne modifie pas les tests) :\n" + util::truncateUtf8(t.lastFailure, 3000) + "\n";
+            t.localRouting = "Claude " + model + " (escalade)";
+            addLog(&h, "↗ Tâche « " + t.localId + " » → " + model + " (escalade ; " + lastPacer.reason + ").");
+            return false;
+        }
+        // Claude refusé par le pilote : local seulement, puis attente de la réinitialisation.
+        if (laneOk && t.extraLocalRounds < 2) {
+            ++t.extraLocalRounds;
+            return submitLocalStep(h, t, 1, true);
+        }
+        if (!t.waitingQuota) {
+            t.waitingQuota = true;
+            changed = true;
+            addLog(&h, "⏸ Tâche « " + t.localId + " » en attente du quota : " + lastPacer.reason + ".");
+        }
+        return true;
+    }
+    escalationExhausted(h, t);
+    return true;
 }
 
 void Orchestrator::absorbLocalTasks(OrchestratorHost& h, Directives& d) {
@@ -2385,7 +2576,11 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             }
             if (waiting) continue;
         }
-        if (!t.localTried && !t.localSpec.is_null() && routeLocal(h, t)) continue;
+        if (ultraVerifies(t)) {
+            if (routeUltra(h, t)) continue;
+        } else if (!t.localTried && !t.localSpec.is_null() && routeLocal(h, t)) {
+            continue;
+        }
         bool agentBusy = false;
         for (auto& o : tasks)
             if (&o != &t && o.agent == t.agent && o.sent && !o.done) agentBusy = true;
@@ -2421,6 +2616,14 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         t.convId = id;
         t.turnsAtSend = st.turns;
         t.costAtSend = st.costUsd;
+        if (ultraVerifies(t)) {  // tentative Claude de l'escalade : référence des tests figés et de l'usage
+            t.frozenAtSend = json::object();
+            for (auto& [k, v] : hashFrozen(h.projectDir(), LocalTask::fromJson(t.localSpec).frozen.empty()
+                                                                 ? settings.localModes.verification.frozenPaths
+                                                                 : LocalTask::fromJson(t.localSpec).frozen))
+                t.frozenAtSend[k] = v;
+            t.usageAtSend = h.utilization("five_hour");
+        }
         t.callsAtSend = st.apiCalls;
         t.readAtSend = st.cacheReadTokens;
         t.writeAtSend = st.cacheWriteTokens;
@@ -2530,9 +2733,34 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             t.report = "(le processus de l'agent s'est arrêté avant la fin du tour)";
             addLog(&h, t.agent + " : processus arrêté.", true);
         }
+        if (ultraVerifies(t)) {
+            LocalLane* lane = h.localLane();
+            if (!t.failed && lane && !h.projectDir().empty()) {
+                LaneTask lt;
+                lt.spec = LocalTask::fromJson(t.localSpec);
+                lt.projectDir = h.projectDir();
+                lt.mode = "ultra_low";
+                if (t.frozenAtSend.is_object())
+                    for (auto& [k, v] : t.frozenAtSend.items())
+                        if (v.is_string()) lt.frozenBefore[k] = v.get<std::string>();
+                lane->submitVerify(t.localId, lt, h.now());
+                t.done = false;
+                t.verifying = true;
+                t.viaLocal = true;
+                addLog(&h, "Vérification de la tentative de " + t.agent + " (tâche « " + t.localId + " »).");
+                continue;
+            }
+            if (t.failed) {  // processus arrêté : tentative échouée, l'escalade continue
+                recordClaudeAttempt(h, t, false);
+                t.lastFailure = "Tentative " + t.model + " interrompue : " + t.report;
+                t.done = t.failed = false;
+                t.sent = false;
+                continue;
+            }
+        }
         if (!t.localId.empty()) {
             localTaskDone[t.localId] = !t.failed;
-            recordClaudeAttempt(h, t);
+            recordClaudeAttempt(h, t, !t.failed);
         }
     }
 }
@@ -2582,6 +2810,9 @@ std::string Orchestrator::concurrentEditsNote(const OrchTask& t) const {
 // aussitôt prise), une place libre et au moins un agent libre — sinon le cerveau ne pourrait rien lancer.
 bool Orchestrator::partialReportUseful(OrchestratorHost& h) const {
     if (!settings.rollingReports || finalRequested_ || exhausted()) return false;
+    // Ultra low hors de la courbe : le cerveau (le modèle le plus cher) reçoit les comptes rendus regroupés.
+    if (settings.localModes.mode == EconomyMode::UltraLow && pacer.active() && lastPacer.state != PacerState::Below)
+        return false;
     if (settings.maxCycles > 0 && cycle >= settings.maxCycles) return false;
     bool fresh = false;
     int running = 0;
@@ -2730,7 +2961,10 @@ json Orchestrator::toJson() const {
                       {"guardNote", t.guardNote}, {"followedUp", t.followedUp},
                       {"localId", t.localId}, {"localType", t.localType},
                       {"localDeps", t.localDeps}, {"localSpec", t.localSpec}, {"viaLocal", t.viaLocal},
-                      {"localTried", t.localTried}, {"localAttempts", t.localAttempts}, {"localRouting", t.localRouting}});
+                      {"localTried", t.localTried}, {"localAttempts", t.localAttempts}, {"localRouting", t.localRouting},
+                      {"escStep", t.escStep}, {"escAttempt", t.escAttempt}, {"extraLocalRounds", t.extraLocalRounds},
+                      {"claudeAttempts", t.claudeAttempts}, {"frozenAtSend", t.frozenAtSend}, {"usageAtSend", t.usageAtSend},
+                      {"lastFailure", t.lastFailure}});
         json jf = json::array();
         for (auto& f : t.files) jf.push_back({f.path, f.time});
         if (!jf.empty()) jt.back()["files"] = jf;
@@ -2790,6 +3024,7 @@ json Orchestrator::toJson() const {
             {"pauseReason", pauseReason},
             {"cycle", cycle},
             {"runStartedAt", runStartedAt},
+            {"pacer", pacer.toJson()},
             {"spentUsd", spentUsd},
             {"usageSpent", usageSpent},
             {"windowBase", windowBase},
@@ -2887,6 +3122,8 @@ void Orchestrator::fromJson(const json& j) {
     spentUsd = j.value("spentUsd", 0.0);
     usageSpent = j.value("usageSpent", 0.0);
     runStartedAt = j.value("runStartedAt", (int64_t)0);
+    pacer = QuotaPacer{};
+    if (j.contains("pacer")) pacer.fromJson(j["pacer"]);
     windowBase = j.value("windowBase", -1.0);
     windowSpent = j.value("windowSpent", 0.0);
     subscription = j.value("subscription", false);
@@ -2936,6 +3173,13 @@ void Orchestrator::fromJson(const json& j) {
         t.localTried = jt.value("localTried", false);
         t.localAttempts = jt.value("localAttempts", 0);
         t.localRouting = jt.value("localRouting", std::string());
+        t.escStep = jt.value("escStep", 0);
+        t.escAttempt = jt.value("escAttempt", 0);
+        t.extraLocalRounds = jt.value("extraLocalRounds", 0);
+        t.claudeAttempts = jt.value("claudeAttempts", 0);
+        if (jt.contains("frozenAtSend") && jt["frozenAtSend"].is_object()) t.frozenAtSend = jt["frozenAtSend"];
+        t.usageAtSend = jt.value("usageAtSend", -1.0);
+        t.lastFailure = jt.value("lastFailure", std::string());
         t.followedUp = jt.value("followedUp", false);
         for (auto& f : jt.value("files", json::array()))
             if (f.is_array() && f.size() == 2 && f[0].is_string() && f[1].is_number_integer())

@@ -23,6 +23,7 @@
 
 #include "claude/LocalModes.h"
 #include "claude/LocalTask.h"
+#include "claude/QuotaPacer.h"
 #include "claude/Transcript.h"
 
 namespace claude {
@@ -210,6 +211,10 @@ public:
     // Voie locale (modèle local + vérification + relecture), nullptr si indisponible : les modes d'économie routent
     // alors tout vers Claude.
     virtual LocalLane* localLane() { return nullptr; }
+    // Date de la dernière mesure d'usage (secondes Unix ; 0 = aucune). Par défaut : « maintenant » si une valeur existe.
+    virtual int64_t usageMeasuredAt() { return utilization("five_hour") >= 0 ? now() : 0; }
+    // Demande une mesure fraîche (commande locale gratuite /usage) ; le résultat arrive plus tard.
+    virtual void refreshUsage() {}
 };
 
 // Nom d'agent proposé par le cerveau, nettoyé (décorations Markdown, caractères interdits dans un nom de dossier,
@@ -355,6 +360,15 @@ struct OrchTask {
     bool localTried = false;             // routage local déjà décidé (une seule fois par tâche)
     int localAttempts = 0;               // tentatives locales faites
     std::string localRouting;            // décision de routage et son motif (journal, bilan)
+    // Ultra low : position dans la chaîne d'escalade, vérification d'une tentative Claude, attente du quota.
+    int escStep = 0, escAttempt = 0, extraLocalRounds = 0;
+    int claudeAttempts = 0;              // tentatives confiées à Claude (escalade)
+    bool extraRound = false;             // la tentative locale en cours est un tour de plus (quota refusé)
+    bool verifying = false;              // tentative Claude terminée, vérification en cours
+    bool waitingQuota = false;           // Claude refusé par le pilote : attend (journal une seule fois)
+    nlohmann::json frozenAtSend;         // empreintes des tests figés à l'envoi à Claude
+    double usageAtSend = -1;             // fenêtre de 5 h à l'envoi (coût appris)
+    std::string lastFailure;             // résumé du dernier échec (étape suivante)
     std::vector<FileEdit> files;  // fichiers modifiés pendant la tâche (relevés par ClaudeDesk)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
     bool sent = false, done = false, failed = false, notifiedHuman = false;
@@ -381,6 +395,8 @@ public:
     std::string pauseReason;
     int cycle = 0;
     int64_t runStartedAt = 0;      // départ de l'orchestration (bilan des modes d'économie)
+    QuotaPacer pacer;              // ultra low : pilotage du forfait (activé au départ)
+    PacerDecision lastPacer;       // dernière décision (affichage)
     double spentUsd = 0;           // coût cumulé rapporté par Claude Code (équivalent API sous abonnement)
     double usageSpent = 0;         // part de fenêtre de 5 h consommée depuis le départ, toutes sessions confondues
     // Abonnement : budget de la session de 5 h en cours
@@ -522,9 +538,17 @@ private:
     void absorbLocalTasks(OrchestratorHost& h, Directives& d);
     // Mode slow : la tâche typée part-elle dans la voie locale ? (true = soumise)
     bool routeLocal(OrchestratorHost& h, OrchTask& t);
+    // Ultra low : étape suivante de l'escalade. true = la tâche est prise en charge (voie locale, attente, échec) ;
+    // false = elle part chez son agent Claude avec le modèle de l'étape.
+    bool routeUltra(OrchestratorHost& h, OrchTask& t);
+    bool submitLocalStep(OrchestratorHost& h, OrchTask& t, int attempts, bool extra);
+    void escalationExhausted(OrchestratorHost& h, OrchTask& t);
+    void tickPacer(OrchestratorHost& h);
+    bool ultraVerifies(const OrchTask& t) const;
+    int64_t lastUsageRefresh_ = 0;
     void collectLocal(OrchestratorHost& h, OrchTask& t);
     double cloudSecondsFor(const std::string& type) const;
-    void recordClaudeAttempt(OrchestratorHost& h, const OrchTask& t);
+    void recordClaudeAttempt(OrchestratorHost& h, const OrchTask& t, bool success);
     void recapTeam(OrchestratorHost& h, const std::string& why);  // fin de phase (voir recapOnPhaseEnd)
     std::map<std::string, std::pair<double, int>> cloudDurations_;  // type → (somme des durées, nombre) des tâches d'agents
     std::vector<std::string> teamNotes_;  // propositions refusées d'office, pas encore transmises au cerveau

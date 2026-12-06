@@ -23,7 +23,7 @@
 
 namespace claude {
 
-struct UsageSample {
+struct PacerSample {
     double fiveHour = -1;   // 0..1, < 0 inconnu
     int64_t measuredAt = 0; // secondes Unix de la mesure
     int64_t resetsAt = 0;   // réinitialisation de la fenêtre de 5 h, 0 inconnu
@@ -61,11 +61,11 @@ public:
     int refreshSeconds = 300;  // au-delà : demander une mesure /usage
 
     // Activation (départ d'un run ultra low) : point de départ de la courbe.
-    void activate(const UsageSample& s, int64_t now);
+    void activate(const PacerSample& s, int64_t now);
     bool active() const { return t0_ > 0; }
     // Nouvelle mesure (ignorée si plus ancienne que la dernière).
-    void observe(const UsageSample& s);
-    const UsageSample& last() const { return last_; }
+    void observe(const PacerSample& s);
+    const PacerSample& last() const { return last_; }
     // Une mesure fraîche serait utile (dernière trop ancienne, ou réinitialisation passée).
     bool needsRefresh(int64_t now) const;
 
@@ -87,7 +87,7 @@ private:
     double u0_ = 0;            // points
     bool haveStart_ = false;   // u0_ vient d'une vraie mesure
     int64_t resetAtStart_ = 0;
-    UsageSample last_;
+    PacerSample last_;
     bool holdingLocal_ = false;  // hystérésis : au-dessus de la courbe jusqu'à repasser 1 point dessous
     std::map<std::string, std::pair<double, int>> cost_;  // modèle → (somme, n)
 };

@@ -31,8 +31,8 @@ struct Sim {
     std::function<void(Sim&)> onMinute;  // événements extérieurs
     std::vector<PacerState> states;
 
-    UsageSample sample() const {
-        UsageSample s;
+    PacerSample sample() const {
+        PacerSample s;
         s.fiveHour = std::round(u) / 100.0;  // granularité : 1 point
         s.measuredAt = t;
         s.resetsAt = resetsAt;
@@ -131,7 +131,7 @@ TEST_CASE("pilote : 3. plafond et durée personnalisés : 85 % en 2 h") {
 TEST_CASE("pilote : 4. suivi indisponible → mode prudent : local seulement, réserve du cerveau") {
     QuotaPacer p;
     int64_t t = 5000;
-    UsageSample none;  // jamais mesuré
+    PacerSample none;  // jamais mesuré
     p.activate(none, t);
     PacerDecision d = p.decide(t);
     CHECK(d.state == PacerState::Prudent);
@@ -139,7 +139,7 @@ TEST_CASE("pilote : 4. suivi indisponible → mode prudent : local seulement, r�
     CHECK(d.brainAllowed);
     CHECK(p.needsRefresh(t));
     // Une mesure arrive : sous la courbe.
-    UsageSample s{0.30, t + 60, t + 4 * 3600, -1};
+    PacerSample s{0.30, t + 60, t + 4 * 3600, -1};
     p.observe(s);
     d = p.decide(t + 60);
     CHECK(d.state == PacerState::Below);

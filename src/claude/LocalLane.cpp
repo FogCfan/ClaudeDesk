@@ -39,7 +39,7 @@ void LocalLane::submit(const std::string& id, LaneTask task, int64_t now) {
     j.task = std::move(task);
     if (j.task.spec.frozen.empty()) j.task.spec.frozen = verification_.frozenPaths;
     j.start = now;
-    j.frozenBefore = hashFrozen(j.task.projectDir, j.task.spec.frozen);
+    j.frozenBefore = j.task.frozenBefore.empty() ? hashFrozen(j.task.projectDir, j.task.spec.frozen) : j.task.frozenBefore;
     for (auto& w : j.task.spec.write) {
         std::string c;
         util::readFile(util::pathFromUtf8(j.task.projectDir) / util::pathFromUtf8(w), c);
@@ -50,6 +50,35 @@ void LocalLane::submit(const std::string& id, LaneTask task, int64_t now) {
     j.usageBefore = d_.usage ? d_.usage() : -1;
     d_.scheduler->enqueue(id, j.task.spec.type, now);
     d_.server->ensureUp(now);
+}
+
+void LocalLane::submitVerify(const std::string& id, LaneTask task, int64_t now) {
+    if (jobs_.count(id)) return;
+    Job& j = jobs_[id];
+    j.task = std::move(task);
+    j.verifyOnly = true;
+    if (j.task.spec.frozen.empty()) j.task.spec.frozen = verification_.frozenPaths;
+    j.start = j.attemptStart = now;
+    j.attempt = 1;
+    j.task.maxAttempts = 1;
+    j.task.reviewer.clear();
+    j.frozenBefore = j.task.frozenBefore.empty() ? hashFrozen(j.task.projectDir, j.task.spec.frozen) : j.task.frozenBefore;
+    j.out.report.taskId = j.task.spec.id;  // fichiers modifiés : relevés par l'orchestrateur dans la conversation
+    startVerification(j);
+}
+
+void LocalLane::startVerification(Job& j) {
+    VerifyRequest req = verifyTemplate;
+    req.projectDir = j.task.projectDir;
+    req.frozenPaths = j.task.spec.frozen;
+    req.frozenBefore = j.frozenBefore;
+    req.hiddenTestsDir = verification_.hiddenTestsDir;
+    req.runHidden = true;
+    req.strictWarnings = wantsCheck(verification_, "build_werror");
+    req.unitTests = wantsCheck(verification_, "unit_tests");
+    req.sanitizers = wantsCheck(verification_, "sanitizers_if_available");
+    j.verifier = std::make_unique<Verifier>(*d_.runner, req);
+    j.phase = Phase::Hidden;
 }
 
 std::vector<FileChange> LocalLane::currentChanges(const Job& j) const {
@@ -93,7 +122,7 @@ void LocalLane::startAttempt(Job& j, const std::string& id, int64_t now) {
 }
 
 void LocalLane::record(const Job& j, bool success, int64_t now, const std::string& failure) {
-    if (!d_.stats) return;
+    if (!d_.stats || j.verifyOnly) return;
     AttemptRecord r;
     r.time = now;
     r.mode = j.task.mode;
@@ -203,17 +232,7 @@ void LocalLane::tick(int64_t now) {
                     break;
                 }
                 // Vérification complète : chemins figés depuis l'entrée dans la voie, build, tests, tests cachés.
-                VerifyRequest req = verifyTemplate;
-                req.projectDir = j.task.projectDir;
-                req.frozenPaths = j.task.spec.frozen;
-                req.frozenBefore = j.frozenBefore;
-                req.hiddenTestsDir = verification_.hiddenTestsDir;
-                req.runHidden = true;
-                req.strictWarnings = wantsCheck(verification_, "build_werror");
-                req.unitTests = wantsCheck(verification_, "unit_tests");
-                req.sanitizers = wantsCheck(verification_, "sanitizers_if_available");
-                j.verifier = std::make_unique<Verifier>(*d_.runner, req);
-                j.phase = Phase::Hidden;
+                startVerification(j);
                 j.worker.reset();
                 break;
             }
@@ -224,7 +243,11 @@ void LocalLane::tick(int64_t now) {
                 j.last.lastCheck = v;
                 j.verifier.reset();
                 if (!v.success()) {
-                    attemptFailed(j, id, "Tentative " + std::to_string(j.attempt) + " : vérification finale en échec.\n" + v.summary, now);
+                    attemptFailed(j, id,
+                                  (j.verifyOnly ? std::string("Vérification de la tentative en échec.\n")
+                                                : "Tentative " + std::to_string(j.attempt) + " : vérification finale en échec.\n") +
+                                      v.summary,
+                                  now);
                     break;
                 }
                 std::string why;

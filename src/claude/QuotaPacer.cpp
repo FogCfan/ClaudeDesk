@@ -51,7 +51,7 @@ const char* pacerStateLabel(PacerState s) {
     return "";
 }
 
-void QuotaPacer::activate(const UsageSample& s, int64_t now) {
+void QuotaPacer::activate(const PacerSample& s, int64_t now) {
     t0_ = now;
     last_ = s;
     u0_ = s.fiveHour >= 0 ? s.fiveHour * 100 : 0;
@@ -60,7 +60,7 @@ void QuotaPacer::activate(const UsageSample& s, int64_t now) {
     holdingLocal_ = false;
 }
 
-void QuotaPacer::observe(const UsageSample& s) {
+void QuotaPacer::observe(const PacerSample& s) {
     if (s.fiveHour < 0) return;
     if (s.measuredAt < last_.measuredAt) return;  // mesure dans le désordre
     last_ = s;

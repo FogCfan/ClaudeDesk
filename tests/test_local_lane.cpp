@@ -331,8 +331,11 @@ struct SlowHost : OrchestratorHost {
         return true;
     }
     ParticipantStatus status(const std::string& id) override { return st.count(id) ? st[id] : ParticipantStatus{}; }
-    double utilization(const std::string&) override { return 0.2; }
+    double five = 0.2;
+    int refreshes = 0;
+    double utilization(const std::string& w) override { return w == "five_hour" ? five : 0.1; }
     int64_t resetsAt(const std::string&) override { return 0; }
+    void refreshUsage() override { ++refreshes; }
     bool isSubscription() override { return false; }
     int64_t now() override { return b.t; }
     std::string projectDir() override { return b.repo.str(); }
@@ -437,4 +440,165 @@ TEST_CASE("mode slow : échecs locaux, retour à Claude avec le résumé ; taux 
         CHECK(o.tasks[0].localRouting.find("30 % < 70 %") != std::string::npos);
         CHECK(b.http.requests.empty());  // le serveur local n'a même pas été sollicité
     }
+}
+
+// --- Ultra low : chaîne d'escalade ----------------------------------------------------------------------------------
+namespace {
+
+int countLog(const Orchestrator& o, const std::string& what) {
+    int n = 0;
+    for (auto& e : o.log) n += e.text.find(what) != std::string::npos;
+    return n;
+}
+
+// Réponses du faux serveur pour n tentatives locales (une écriture + vérification, puis fin).
+std::deque<HttpResponse> localAttempts(int n) {
+    std::deque<HttpResponse> q;
+    for (int i = 0; i < n; ++i) {
+        q.push_back(writeAndCheck("int twice(int x) { return x + " + std::to_string(i) + "; }\n"));
+        q.push_back(done("Essai " + std::to_string(i + 1) + "."));
+    }
+    return q;
+}
+
+}  // namespace
+
+TEST_CASE("ultra low : local ×3 en échec, puis haiku vérifié") {
+    Bench b;
+    b.chat = localAttempts(3);
+    int hiddenRuns = 0;
+    b.hiddenAnswer = [&](const std::string&) {
+        return ++hiddenRuns <= 3 ? CommandResult{8, kHiddenKo, "", 0} : CommandResult{0, kOk1, "", 0};
+    };
+    SlowHost h(b);
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    REQUIRE(o.start(h));
+    CHECK(o.pacer.active());
+    h.answer("brain", kImplTask);
+    runOrch(o, h, 300);
+    REQUIRE(o.tasks.size() == 1);
+    OrchTask& t = o.tasks[0];
+    CHECK(t.localAttempts == 3);
+    REQUIRE(h.received["conv:02 Code"].size() == 1);  // escalade vers l'agent Claude
+    CHECK(t.model == "haiku");
+    CHECK(h.received["conv:02 Code"][0].find("Tentatives précédentes en échec") != std::string::npos);
+    CHECK(t.frozenAtSend.size() == 1);  // tests/test_twice.cpp
+    h.answer("conv:02 Code", "Fait : corrigé.");
+    runOrch(o, h, 40);
+    CHECK(t.done);
+    CHECK_FALSE(t.failed);
+    CHECK(o.localTaskDone["twice"]);
+    CHECK(t.report.find("escalade vers haiku") != std::string::npos);
+    CHECK(t.report.find("\"attempts\": 4") != std::string::npos);
+    // Journal : 3 tentatives locales, 1 tentative haiku réussie.
+    REQUIRE(b.stats.records().size() == 4);
+    CHECK(b.stats.records()[3].executor == "claude:haiku");
+    CHECK(b.stats.records()[3].success);
+    CHECK(b.stats.records()[3].attempt == 4);
+}
+
+TEST_CASE("ultra low : chaîne épuisée → redécoupage par le cerveau") {
+    Bench b;
+    b.chat = localAttempts(3);
+    b.hiddenAnswer = [](const std::string&) { return CommandResult{8, kHiddenKo, "", 0}; };
+    SlowHost h(b);
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    REQUIRE(o.start(h));
+    h.answer("brain", kImplTask);
+    runOrch(o, h, 300);
+    std::vector<std::string> models;
+    for (int k = 0; k < 3; ++k) {  // haiku, haiku, sonnet
+        REQUIRE(h.received["conv:02 Code"].size() == (size_t)k + 1);
+        models.push_back(o.tasks[0].model);
+        h.answer("conv:02 Code", "Fait.");
+        runOrch(o, h, 40);
+    }
+    CHECK(models == std::vector<std::string>{"haiku", "haiku", "sonnet"});
+    OrchTask& t = o.tasks[0];
+    CHECK(t.done);
+    CHECK(t.failed);
+    CHECK(t.report.find("replan_by_orchestrator") != std::string::npos);
+    CHECK(t.report.find("\"status\": \"escalated\"") != std::string::npos);
+    CHECK(t.report.find("\"attempts\": 6") != std::string::npos);
+    CHECK_FALSE(o.localTaskDone["twice"]);
+    CHECK(countLog(o, "escalade épuisée") == 1);
+    // Le cerveau a reçu le compte rendu.
+    bool reported = false;
+    for (auto& m : h.received["brain"]) reported |= m.find("replan_by_orchestrator") != std::string::npos;
+    CHECK(reported);
+}
+
+TEST_CASE("ultra low : pilote près du plafond → local seulement, puis attente ; quota rétabli → haiku") {
+    Bench b;
+    b.chat = localAttempts(5);
+    b.hiddenAnswer = [](const std::string&) { return CommandResult{8, kHiddenKo, "", 0}; };
+    SlowHost h(b);
+    h.five = 0.95;  // ≥ plafond des tâches (94,5 %), < plafond du cerveau (97 %)
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    REQUIRE(o.start(h));
+    CHECK(o.lastPacer.state == PacerState::NearCeiling);
+    h.answer("brain", kImplTask);
+    runOrch(o, h, 400);
+    OrchTask& t = o.tasks[0];
+    CHECK(t.localAttempts == 5);  // 3 de la chaîne + 2 tours de plus
+    CHECK(t.waitingQuota);
+    CHECK(h.received.count("conv:02 Code") == 0);  // Claude jamais sollicité
+    CHECK(countLog(o, "en attente du quota") == 1);
+    CHECK(o.state == OrchState::Working);
+
+    h.five = 0.30;  // nouvelle session : sous la courbe
+    runOrch(o, h, 3);
+    REQUIRE(h.received["conv:02 Code"].size() == 1);
+    CHECK(t.model == "haiku");
+    CHECK_FALSE(t.waitingQuota);
+}
+
+TEST_CASE("ultra low : serveur local absent → marche locale sautée") {
+    Bench b;
+    b.healthy = false;
+    SlowHost h(b);
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    REQUIRE(o.start(h));
+    h.answer("brain", kImplTask);
+    runOrch(o, h, 20);
+    REQUIRE(h.received["conv:02 Code"].size() == 1);
+    CHECK(o.tasks[0].model == "haiku");
+    CHECK(o.tasks[0].localAttempts == 0);
+    CHECK(countLog(o, "indisponible") >= 1);
+}
+
+TEST_CASE("ultra low : sauvegarde de l'escalade et du pilote") {
+    Bench b;
+    SlowHost h(b);
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    REQUIRE(o.start(h));
+    o.pacer.learnCost("haiku", 0.3);
+    OrchTask t;
+    t.localId = "a";
+    t.escStep = 2;
+    t.escAttempt = 1;
+    t.claudeAttempts = 3;
+    t.lastFailure = "unit_tests: 1/2";
+    t.frozenAtSend = {{"tests/t.cpp", "abc"}};
+    o.tasks.push_back(t);
+    Orchestrator back;
+    back.fromJson(o.toJson());
+    REQUIRE(back.tasks.size() == 1);
+    CHECK(back.tasks[0].escStep == 2);
+    CHECK(back.tasks[0].escAttempt == 1);
+    CHECK(back.tasks[0].claudeAttempts == 3);
+    CHECK(back.tasks[0].lastFailure == "unit_tests: 1/2");
+    CHECK(back.tasks[0].frozenAtSend["tests/t.cpp"] == "abc");
+    CHECK(back.pacer.active());
+    CHECK(back.pacer.estimatedCost("haiku") == doctest::Approx(0.3));
 }

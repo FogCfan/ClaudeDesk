@@ -29,6 +29,7 @@ struct LaneTask {
     int attemptOffset = 0;         // tentatives déjà faites sur cette tâche (rang dans le journal)
     std::string reviewer = "haiku";  // vide = pas de relecture
     std::string previousFailure;   // échec d'une étape précédente
+    std::map<std::string, std::string> frozenBefore;  // empreintes des chemins figés à prendre pour référence (vide = à l'entrée)
 };
 
 struct LaneOutcome {
@@ -64,6 +65,9 @@ public:
     int contextTokens = 32768;
 
     void submit(const std::string& id, LaneTask task, int64_t now);
+    // Vérification seule (après une tentative d'un agent Claude) : chemins figés depuis `task.frozenBefore`, build,
+    // tests, tests cachés. Pas de GPU, pas de relecture, pas d'entrée au journal (l'orchestrateur la consigne).
+    void submitVerify(const std::string& id, LaneTask task, int64_t now);
     void tick(int64_t now);
     // Tâche terminée : son issue (une seule fois).
     bool poll(const std::string& id, LaneOutcome& out);
@@ -93,7 +97,9 @@ private:
         LocalAttemptResult last;
         LaneOutcome out;
         bool reported = false;
+        bool verifyOnly = false;
     };
+    void startVerification(Job& j);
     void startAttempt(Job& j, const std::string& id, int64_t now);
     void attemptFailed(Job& j, const std::string& id, const std::string& summary, int64_t now);
     void attemptSucceeded(Job& j, int64_t now);
