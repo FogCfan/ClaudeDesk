@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "claude/LocalHttp.h"
+#include "claude/Verifier.h"
 
 struct FakeRequest {
     std::string method, url, body;
@@ -65,5 +66,31 @@ private:
         return refused();
     }
     std::map<int, Pending> pending_;
+    int next_ = 1;
+};
+
+// Faux exécutant de commandes (vérification) : `answer` reçoit la commande complète (« ctest --test-dir … »).
+class FakeCommands : public claude::CommandRunner {
+public:
+    std::function<claude::CommandResult(const std::string&)> answer;
+    std::vector<std::string> commands;
+    int start(const std::string& exe, const std::vector<std::string>& args, const std::string&, int) override {
+        std::string c = exe;
+        for (auto& a : args) c += " " + a;
+        commands.push_back(c);
+        pending_[next_] = c;
+        return next_++;
+    }
+    bool poll(int id, claude::CommandResult& out) override {
+        auto it = pending_.find(id);
+        if (it == pending_.end()) return false;
+        out = answer ? answer(it->second) : claude::CommandResult{0, "", "", 0};
+        pending_.erase(it);
+        return true;
+    }
+    void cancel(int) override {}
+
+private:
+    std::map<int, std::string> pending_;
     int next_ = 1;
 };

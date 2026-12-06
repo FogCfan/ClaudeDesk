@@ -81,6 +81,7 @@ add_library(desk_core STATIC
     src/claude/LocalHttp.cpp
     src/claude/LocalScheduler.cpp
     src/claude/Verifier.cpp
+    src/claude/LocalWorker.cpp
     src/workspace/Workspace.cpp
     src/app/Settings.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
@@ -159,7 +160,8 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_local_modes.cpp
         tests/test_local_http.cpp
         tests/test_local_scheduler.cpp
-        tests/test_verifier.cpp)
+        tests/test_verifier.cpp
+        tests/test_local_worker.cpp)
     target_include_directories(desk_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(desk_tests PRIVATE desk_core)
     desk_warnings(desk_tests)
