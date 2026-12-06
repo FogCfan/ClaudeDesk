@@ -1209,8 +1209,8 @@ void App::drawOrchestratorQuestion() {
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 2.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
         // Hauteur limitée (défilement au-delà) : l'équipe et la discussion restent visibles en dessous.
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 14,
-                                                                                  ImGui::GetMainViewport()->WorkSize.y * 0.45f)));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 10,
+                                                                                  ImGui::GetMainViewport()->WorkSize.y * 0.40f)));
         ImGui::BeginChild("##question", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
         ImGui::PushFont(fontBold, 0.0f);
         ImGui::TextColored(pal.warn, qs.size() > 1 ? "❓ L'orchestrateur a %d questions pour vous" : "❓ L'orchestrateur a besoin de vous",
@@ -2160,12 +2160,14 @@ void App::drawOrchestratorPage() {
         float headH = std::clamp(settings_.orchHeaderFrac * total, minH, maxH);
         ImGui::BeginChild("##orchhead", ImVec2(0, headH));
         drawOrchestratorStatus();
-        if (orch_->state == claude::OrchState::WaitingHuman) drawOrchestratorQuestion();
-        else if (orch_->brainPaused()) drawOrchestratorPauseNote();
+        if (orch_->state != claude::OrchState::WaitingHuman && orch_->brainPaused()) drawOrchestratorPauseNote();
         ImGui::EndChild();
         if (ui::splitter("##orchsplitH", true, &headH, minH, maxH, std::clamp(total * 0.36f, minH, maxH)) && total > 0)
             settings_.orchHeaderFrac = headH / total;
     }
+    // La question est HORS de l'en-tête : dedans, elle était coupée par sa hauteur (seul l'avancement restait visible)
+    // et disparaissait avec l'en-tête réduit. Sa propre hauteur est bornée (défilement au-delà).
+    if (orch_->state == claude::OrchState::WaitingHuman) drawOrchestratorQuestion();
 
     // --- Corps : panneau de gauche (équipe / réglages / journal) + discussion à droite ---
     ImVec2 avail = ImGui::GetContentRegionAvail();

@@ -1194,6 +1194,8 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
 Une seule question par bloc @@HUMAIN ; pour plusieurs questions, écris plusieurs blocs. ClaudeDesk les affiche dans un formulaire :
 - si la réponse est un choix, termine le bloc par la liste des options, une par ligne au format « - [ ] option » : l'humain pourra cliquer ; mets en premier celle que tu recommandes, suivie de « (recommandé) » ;
 - tout le contexte se place AVANT les options, en phrases ou en sous-puces indentées (les puces de premier niveau en fin de bloc sont lues comme des choix).
+Les @@DELEGUER écrits dans la même réponse qu'un @@HUMAIN partent tout de suite, sans attendre la réponse : n'y mets
+que du travail qui n'en dépend pas, et délègue le reste après la réponse.
 
 @@TEAM@@
 
@@ -1622,6 +1624,8 @@ bool Orchestrator::answerHuman(OrchestratorHost& h, const std::string& answer) {
         msg += "# Avancement de l'équipe pendant la question\n\n" + progressSection(h.now());
         markReported();
     }
+    if (tasksInFlight() == 0)  // sinon il peut attendre (@@ATTENDRE) un compte rendu qui ne viendra pas
+        msg += "_(Aucun agent ne travaille en ce moment : rien n'est en cours ni en file.)_\n\n";
     return sendBrain(h, msg + "Poursuis et donne tes directives.");
 }
 
@@ -1927,7 +1931,10 @@ void Orchestrator::tick(OrchestratorHost& h) {
             ParticipantStatus st = h.status(brainConvId);
             if (st.exists && !st.busy && st.turns > brainTurnsAtSend_) {
                 spentUsd += std::max(0.0, st.costUsd - brainCostAtSend_);
-                if (!hasDirectives(parseDirectives(st.lastText))) {
+                Directives rd = parseDirectives(st.lastText);
+                // @@ATTENDRE compte ici : le cerveau a pris la réponse (« C'est noté… ») et attend l'équipe. Sans cela,
+                // la question restait affichée alors qu'il y avait répondu (vu sur Harvest : « Réponse 1 » ignorée).
+                if (!hasDirectives(rd) && !rd.wait) {
                     // Simple discussion (une précision, une question de votre part) : la question reste posée.
                     brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
                     brainCostAtSend_ = st.costUsd;
@@ -2100,7 +2107,12 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         return;
     }
     if (d.needHuman) {
-        askHuman(h, d.question, d.questions, d.delegations.empty() ? "" : " (ses délégations attendront votre réponse)");
+        // Les tâches écrites avec la question partent tout de suite, l'humain décide pendant ce temps : le cerveau les
+        // croit lancées (« en parallèle, je vous demande… »). Avant, elles étaient jetées et le cerveau attendait des
+        // comptes rendus qui ne venaient jamais (vu sur Harvest : « 01 est en train d'écrire les contrats », aucun agent).
+        nudges_ = 0;
+        if (!d.delegations.empty()) delegate(h, d.delegations, false);
+        askHuman(h, d.question, d.questions, d.delegations.empty() ? "" : " (ses délégations partent pendant ce temps)");
         return;
     }
     if (d.pause) {

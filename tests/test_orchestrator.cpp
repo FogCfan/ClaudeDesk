@@ -417,6 +417,43 @@ TEST_CASE("orchestrateur : agent inconnu, relance sans directive, question humai
     CHECK(h.convs["conv:03 Check"].received.size() == 1);
 }
 
+TEST_CASE("orchestrateur : délégation + question dans la même réponse, réponse donnée dans la conversation") {
+    // Cas réel (Harvest) : « je confie les contrats à 01 et, en parallèle, je vous demande le feu vert pour le push ».
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 2;
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("partent tout de suite, sans attendre la réponse") != std::string::npos);
+    h.answer("brain", "@@DELEGUER 01 | modele=opus\nÉcris les contrats.\n@@FIN\n"
+                      "@@HUMAIN\nOn pousse sur GitHub ?\n- [ ] Oui (recommandé)\n- [ ] Non\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::WaitingHuman);
+    o.tick(h);
+    // La tâche part pendant la question (avant : jetée, et le cerveau attendait un compte rendu qui ne venait pas).
+    REQUIRE(o.tasks.size() == 1);
+    CHECK(h.convs["conv:01 Modèle"].received.size() == 1);
+
+    // L'humain répond dans la conversation ; le cerveau en prend acte et attend 01 (@@ATTENDRE) : question réglée.
+    h.answer("brain", "C'est noté.\n@@ATTENDRE\nCompte rendu de 01.\n@@FIN");
+    o.tick(h);
+    CHECK(o.state == OrchState::Working);
+    CHECK(o.questions.empty());
+    CHECK(o.humanQuestion.empty());
+}
+
+TEST_CASE("orchestrateur : réponse par la carte alors qu'aucun agent ne travaille") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@HUMAIN\nQuel UART ?\n- [ ] UART2\n- [ ] UART4\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::WaitingHuman);
+    REQUIRE(o.answerHuman(h, "UART2"));
+    CHECK(h.convs["brain"].received.back().find("Aucun agent ne travaille") != std::string::npos);
+}
+
 TEST_CASE("orchestrateur : garde-fous budget, cycles, usage et plantage") {
     SUBCASE("budget") {
         FakeHost h;
