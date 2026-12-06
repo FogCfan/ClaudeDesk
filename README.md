@@ -258,6 +258,10 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
   (tâches confiées, questions, bilan) — vous pouvez lui écrire directement. Onglet « Bilan ✓ » à la fin.
 - **Persistance** : `<projet>/_orchestrateur.json`, rechargé au démarrage ; une orchestration interrompue par
   la fermeture reste en pause jusqu'à *Reprendre* (les tâches interrompues sont renvoyées).
+- **Modes d'économie (slow / ultra low)** : une partie de l'implémentation est confiée à un modèle **local**
+  (llama.cpp sur 127.0.0.1), par tâches typées vérifiées (tests figés, build sans avertissement, tests cachés),
+  avec escalade vers Claude ; en ultra low, un pilote dose les escalades selon une courbe de consommation du
+  forfait (carte « Pilotage »). Guide : `docs/local-modes/02-utilisation.md`.
 
 ### Designer : de l'idée à l'équipe d'agents
 Page 4 (Ctrl+4, ou *Fichier › Concevoir un projet avec le Designer…*), en quatre étapes :
