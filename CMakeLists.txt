@@ -78,12 +78,14 @@ add_library(desk_core STATIC
     src/claude/Designer.cpp
     src/claude/ProjectKind.cpp
     src/claude/LocalModes.cpp
+    src/claude/LocalHttp.cpp
     src/workspace/Workspace.cpp
     src/app/Settings.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
 if(WIN32)
     target_sources(desk_core PRIVATE src/claude/Process.cpp)
     target_link_libraries(desk_core PUBLIC crypt32)  # DPAPI : clé API chiffrée (ChildEnv.cpp)
+    target_link_libraries(desk_core PUBLIC ws2_32)   # sockets : serveur local des modes d'économie (LocalHttp.cpp)
 else()
     target_sources(desk_core PRIVATE src/claude/Process_posix.cpp)
 endif()
@@ -152,7 +154,8 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_billing.cpp
         tests/test_energy.cpp
         tests/test_project_kind.cpp
-        tests/test_local_modes.cpp)
+        tests/test_local_modes.cpp
+        tests/test_local_http.cpp)
     target_include_directories(desk_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(desk_tests PRIVATE desk_core)
     desk_warnings(desk_tests)
