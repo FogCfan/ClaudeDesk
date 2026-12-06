@@ -237,6 +237,9 @@ Règles :
    (`test_fixed`, `acc_fixed_*`…) et donne à chaque tâche `tests` (ex. `_fixed`) ; sans `tests`, toute la suite doit
    passer, donc une tâche échoue tant que les autres modules ne sont pas faits. C'est une expression régulière qui
    cherche une SOUS-CHAÎNE : choisis-la sans ambiguïté (`ring` attrape aussi `to_string` ; `_ring` non).
+   Un module DENSE (beaucoup de fonctions aux règles fines : arrondis, saturation, analyse de texte) se découpe en
+   une tâche par groupe de fonctions, avec des tests nommés par fonction (`_fixed_parse`, `_fixed_mul`…) : le modèle
+   local dépasse son contexte ou ses échanges sur un module entier (mesuré : Fixed complet = 3 échecs sur 3).
    Les tests sont FIGÉS : l'exécutant ne peut pas les modifier ; une modification entraîne le rejet.
 3. ClaudeDesk vérifie chaque tentative (compilation sans avertissement, tests figés, tests cachés), la fait relire par
    Claude, puis te rend un compte rendu JSON compact : {task_id, status, model, attempts, files_changed, diff_stat,
