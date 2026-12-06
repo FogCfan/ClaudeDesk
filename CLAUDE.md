@@ -61,6 +61,17 @@ Code, commentaires et textes d'interface en **français**.
   Fermer l'onglet d'un agent suivi par l'orchestrateur ne coupe PAS sa tâche : `OpenConversation::hiddenTab`
   (`orchKeepsAlive`, libéré par `releaseHiddenTabs`) ; les autres processus s'arrêtent en arrière-plan (`stop(false)`).
   `DesignerPanel` (page 3 « Designer », Ctrl+4 : Décrire → Clarifier → Ajuster → Créer ; brouillon `designer.json`).
+- **Modes d'économie slow / ultra low** (branche `feature/local-modes`, docs `docs/local-modes/` : 00 architecture,
+  01 plan, 02 utilisation, 03 démo et banc) : modèle local Qwen via llama-server (`C:\llm`, 127.0.0.1 seulement).
+  `LocalModes` (réglages), `LocalHttp`/`LocalScheduler` (client, serveur, file GPU), `Verifier` (chemins figés SHA-256,
+  build -Werror, ctest filtré par `tests`, tests cachés `.claudedesk/acceptance/`), `LocalWorker` (boucle d'outils,
+  rapport JSON), `Reviewer` (relecture Claude, jamais locale), `LocalTask` (`@@TACHE_LOCALE`, consignes du cerveau),
+  `RoutingStats` (journal `<data>/local-modes/attempts.jsonl`), `LocalLane` (tentatives, vérification), `QuotaPacer`
+  (courbe du forfait), `LocalRuntime` (assemblage pour l'App) ; UI `src/ui/LocalModesPanel.cpp` (carte Pilotage, onglet
+  Économie). Captures : `--panel orchestrator:pilotage|orchestrator:economie`. Démo : `--mode ultra_low --target N
+  --margin --reserve --horizon --budget`. Banc sans quota : `CLAUDEDESK_LANE_BENCH=<modèle> desk_tests -tc="banc de la voie*"`.
+  ⚠ Avec `ANTHROPIC_API_KEY` dans l'environnement et la facturation sur « auto », une instance de test facture la clé
+  API (pas de fenêtre de 5 h) : `"authMode": "subscription"` dans son settings.json.
 - `src/workspace` — `Workspace` : vrais dossiers + `_dossier.json` + `*.conv.json`, corbeille, `buildContext`
 - `src/util` — chemins, chaînes, fichiers
 - `tests/` — doctest (`desk_tests`) : protocole, workspace, chaînes, modèles
