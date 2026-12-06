@@ -527,7 +527,9 @@ private:
     bool running_ = true;
     std::string optDataDir_, optWorkspace_, optSend_, optScreenshot_, optCwd_;
     std::string optEconomy_, optHorizon_;  // --mode slow|ultra_low, --horizon 4h (orchestration de démonstration)
-    double optTarget_ = 0;                // --target 90 : plafond visé (ultra low)
+    double optTarget_ = 0;                // --target 90 : plafond visé (ultra low) et plafond de 5 h de l'orchestration
+    std::string optBudget_;               // --budget low|medium|high|max : niveau de budget de l'orchestration
+    double optMaxWait_ = 120;             // --max-wait <s> : attente maximale de la capture après --after
     bool orchShowPilotage_ = false;       // page Orchestrateur : sélectionner l'onglet « Pilotage »
     double optAfter_ = 3.0;
     std::string optPanel_;

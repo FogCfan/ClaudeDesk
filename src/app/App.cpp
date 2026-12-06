@@ -45,6 +45,9 @@ int App::run(int argc, char** argv) {
     //   --screenshot <f.bmp>      capture la fenêtre puis quitte…
     //   --after <secondes>        …après ce délai (défaut 3 s ; avec --send : après la réponse)
     //   --size <L>x<H>            taille de la fenêtre (tests de mise en page étroite)
+    //   --max-wait <s>            attente maximale du travail avant la capture (défaut 120 s)
+    //   --mode slow|ultra_low, --target <pct>, --horizon 4h, --budget low|medium|high|max : orchestration
+    //                             (avec --orchestrate ; --target = plafond visé ET plafond de la fenêtre de 5 h)
     int optW = 0, optH = 0;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -62,6 +65,8 @@ int App::run(int argc, char** argv) {
         else if (a == "--mode") optEconomy_ = next();
         else if (a == "--target") optTarget_ = std::atof(next().c_str());
         else if (a == "--horizon") optHorizon_ = next();
+        else if (a == "--budget") optBudget_ = next();
+        else if (a == "--max-wait") optMaxWait_ = std::atof(next().c_str());
         else if (a == "--size") std::sscanf(next().c_str(), "%dx%d", &optW, &optH);
     }
     if (!init()) return 1;
@@ -191,6 +196,7 @@ int App::run(int argc, char** argv) {
         designer_.step = 0;
         designerRun(false);
     }
+    if (optPanel_ == "usage:mesure") refreshUsage(false);  // capture : attend la mesure (voir la boucle)
     if (optPanel_ == "apilimit") showApiLimit_ = true;  // fenêtre « Limite de dépenses API » (capture)
     if (optPanel_ == "orchestrator:discussion") orchShowDiscussion_ = true;
     // --panel orchestrator[:budget|:modeles|:execution|:discussion] : ouvre la page (et un onglet).
@@ -209,11 +215,17 @@ int App::run(int argc, char** argv) {
                     break;
                 }
         // --mode slow|ultra_low [--target 90] [--horizon 4h] : mode d'économie de l'orchestration.
+        if (orch_ && !optBudget_.empty()) claude::applyBudgetPreset(orch_->settings, claude::budgetPresetFromName(optBudget_));
         if (orch_ && !optEconomy_.empty()) {
             auto& lm = orch_->settings.localModes;
             lm.mode = claude::economyModeFromId(optEconomy_);
-            if (optTarget_ > 0) lm.ultraLow.pacing.targetUsagePct = optTarget_;
             if (!optHorizon_.empty()) lm.ultraLow.pacing.horizon = optHorizon_;
+        }
+        if (orch_ && optTarget_ > 0) {
+            // Plafond de la démonstration : visé par le pilote (ultra low) ET plafond dur de la fenêtre de 5 h.
+            orch_->settings.localModes.ultraLow.pacing.targetUsagePct = optTarget_;
+            orch_->settings.usagePause = optTarget_ / 100.0;
+            orch_->settings.sessionShare = 1.0;  // tout le restant sous ce plafond (pas 25 % du préréglage « bas »)
         } else if (orch_ && (optPanel_ == "orchestrator:pilotage" || optPanel_ == "orchestrator:economie")) {
             orch_->settings.localModes.mode = claude::EconomyMode::UltraLow;  // capture : panneau rempli
             if (optPanel_ == "orchestrator:pilotage") {
@@ -229,7 +241,7 @@ int App::run(int argc, char** argv) {
         }
         if (orch_ && !optOrchestrate_.empty()) {
             orch_->settings.objective = optOrchestrate_;
-            orch_->settings.maxCycles = std::min(orch_->settings.maxCycles, 4);
+            if (optEconomy_.empty()) orch_->settings.maxCycles = std::min(orch_->settings.maxCycles, 4);  // captures : court
             orchestratorStart();
         }
     }
@@ -826,12 +838,12 @@ void App::frame() {
                 oc->session->permissions.empty())
                 waiting = true;
         if (orch_ && orch_->running() && orch_->state != claude::OrchState::UsagePause) waiting = true;
-        if (!syntheses_.empty() || (optPanel_ == "synthesis" && !jobs_.empty())) waiting = true;
+        if (!syntheses_.empty() || ((optPanel_ == "synthesis" || optPanel_ == "usage:mesure") && !jobs_.empty())) waiting = true;
         if (designerBusy()) waiting = true;
         // Une seconde après la fin du travail : les cartes à hauteur automatique ont pris leur taille.
         static double lastWaiting = 0;
         if (waiting) lastWaiting = now_;
-        if (now_ > optAfter_ && (optNoWait_ || (!waiting && now_ > lastWaiting + 1.0) || now_ > optAfter_ + 120)) {
+        if (now_ > optAfter_ && (optNoWait_ || (!waiting && now_ > lastWaiting + 1.0) || now_ > optAfter_ + optMaxWait_)) {
             if (SDL_Surface* surf = SDL_RenderReadPixels(renderer_, nullptr)) {
                 SDL_SaveBMP(surf, optScreenshot_.c_str());
                 SDL_DestroySurface(surf);
