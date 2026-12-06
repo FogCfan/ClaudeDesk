@@ -307,4 +307,44 @@ bool TerminalProcess::running() const { return false; }
 
 bool TerminalProcess::tracked() const { return false; }
 
+bool launchDetached(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
+                    std::string* error) {
+    std::vector<std::string> argvStore;
+    argvStore.push_back(exe);
+    for (auto& a : args) argvStore.push_back(a);
+    std::vector<char*> argv;
+    for (auto& a : argvStore) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    // Double fork : le petit-enfant est rattaché à init (pas de zombie), dans sa propre session, sans nos descripteurs.
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        if (error) *error = std::string("fork a échoué : ") + std::strerror(errno);
+        return false;
+    }
+    if (pid == 0) {
+        ::setsid();
+        pid_t grand = ::fork();
+        if (grand != 0) ::_exit(grand < 0 ? 127 : 0);
+        int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            ::dup2(devnull, 0);
+            ::dup2(devnull, 1);
+            ::dup2(devnull, 2);
+        }
+        long maxFd = ::sysconf(_SC_OPEN_MAX);
+        if (maxFd <= 0 || maxFd > 65536) maxFd = 65536;  // macOS peut annoncer une limite énorme
+        for (long fd = 3; fd < maxFd; ++fd) ::close((int)fd);
+        if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) ::_exit(126);
+        ::execvp(argv[0], argv.data());
+        ::_exit(127);
+    }
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        if (error) *error = "lancement impossible : " + exe;
+        return false;
+    }
+    return true;
+}
+
 }  // namespace claude

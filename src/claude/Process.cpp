@@ -217,4 +217,22 @@ bool TerminalProcess::running() const {
 
 bool TerminalProcess::tracked() const { return process_ != nullptr; }
 
+bool launchDetached(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
+                    std::string* error) {
+    std::wstring cmd = util::widen(buildCommandLine(exe, args));
+    std::wstring wcwd = util::widen(cwd);
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    // bInheritHandles = FALSE : le programme lancé (et ses enfants) ne reçoit aucun handle de ClaudeDesk.
+    BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+                             nullptr, wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+    if (!ok) {
+        if (error) *error = "lancement impossible (erreur " + std::to_string(GetLastError()) + ") : " + exe;
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 }  // namespace claude
