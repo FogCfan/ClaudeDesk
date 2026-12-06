@@ -21,6 +21,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "claude/LocalModes.h"
 #include "claude/Transcript.h"
 
 namespace claude {
@@ -280,6 +281,10 @@ struct OrchestratorSettings {
     // Garde-fous par tâche (0 = désactivé) : au-delà, ClaudeDesk interrompt l'agent et demande de redécouper
     int maxCallsPerTask = 150;         // appels API pendant une seule tâche
     int64_t taskContextLimit = 250000; // contexte atteint pendant une tâche
+
+    // Modes d'économie (standard, slow, ultra_low) : voie locale, vérification, escalade, pilotage du quota.
+    // « standard » (défaut) = comportement historique, rien ne change (docs/local-modes/01-plan.md).
+    LocalModesSettings localModes;
 };
 
 // Raison de repartir d'une conversation neuve avant d'envoyer un message ("" = inutile).

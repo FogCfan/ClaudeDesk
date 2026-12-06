@@ -89,6 +89,7 @@ void Settings::load(const std::string& path) {
     injectContext = j.value("injectContext", injectContext);
     autoRecap = j.value("autoRecap", autoRecap);
     recapModel = j.value("recapModel", recapModel);
+    if (j.contains("localLlm")) localLlm.fromJson(j["localLlm"]);
     autosaveSeconds = j.value("autosaveSeconds", autosaveSeconds);
     recentCwds = j.value("recentCwds", recentCwds);
     promptHistory = j.value("promptHistory", promptHistory);
@@ -117,7 +118,8 @@ std::string Settings::dump() const {
               {"glowEffects", glowEffects}, {"highQuality", highQuality}, {"fontRenderer", fontRenderer},
               {"renderDriver", renderDriver}, {"backgroundFps", backgroundFps}, {"energyMode", energyMode},
               {"energyOnAc", energyOnAc}, {"energyOnBattery", energyOnBattery},
-              {"uiFont", uiFont}, {"monoFont", monoFont}, {"fontWeight", fontWeight}, {"fontsVersion", fontsVersion}, {"modelAccess", modelAccess.toJson()}};
+              {"uiFont", uiFont}, {"monoFont", monoFont}, {"fontWeight", fontWeight}, {"fontsVersion", fontsVersion}, {"modelAccess", modelAccess.toJson()},
+              {"localLlm", localLlm.toJson()}};
     return j.dump(2, ' ', false, json::error_handler_t::replace);
 }
 

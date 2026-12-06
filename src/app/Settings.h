@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "claude/ApiBudget.h"
+#include "claude/LocalModes.h"
 #include "claude/Models.h"
 #include "claude/SessionConfig.h"
 
@@ -91,6 +92,8 @@ struct Settings {
     bool injectContext = true;          // contexte du dossier dans les nouvelles sessions
     bool autoRecap = false;             // récap automatique à la fermeture d'une conversation
     std::string recapModel = "haiku";
+    // Serveur local (llama-server) des modes d'économie de l'orchestrateur, commun à tous les projets.
+    claude::LocalLlmSettings localLlm;
     // Accès aux modèles observé pour ce compte (Fable hors abonnement Pro…), cf. claude/Models.h
     claude::ModelAccessBook modelAccess;
     int autosaveSeconds = 5;

@@ -2523,7 +2523,8 @@ json Orchestrator::toJson() const {
               {"defaultWorkerModel", s.defaultWorkerModel},
               {"defaultWorkerEffort", s.defaultWorkerEffort},
               {"brainModel", s.brainModel},
-              {"brainEffort", s.brainEffort}}},
+              {"brainEffort", s.brainEffort},
+              {"localModes", s.localModes.toJson()}}},
             {"state", stateKey(state)},
             {"resumeState", stateKey(resumeState_)},
             {"pauseReason", pauseReason},
@@ -2614,6 +2615,7 @@ void Orchestrator::fromJson(const json& j) {
     st.defaultWorkerEffort = s.value("defaultWorkerEffort", st.defaultWorkerEffort);
     st.brainModel = s.value("brainModel", st.brainModel);
     st.brainEffort = s.value("brainEffort", st.brainEffort);
+    if (s.contains("localModes")) st.localModes.fromJson(s["localModes"]);
 
     state = stateFromKey(j.value("state", std::string("idle")));
     resumeState_ = stateFromKey(j.value("resumeState", std::string("idle")));
