@@ -71,6 +71,10 @@ public:
     bool has(const std::string& id) const { return jobs_.count(id) > 0; }
     std::string status(const std::string& id) const;  // « en file (2e) », « tentative 1/2 : écrit src/a.cpp »…
     int active() const { return (int)jobs_.size(); }
+    const LocalScheduler& scheduler() const { return *d_.scheduler; }
+    const LocalServer& server() const { return *d_.server; }
+    RoutingStats* stats() const { return d_.stats; }
+    const LocalLlmSettings& llm() const { return llm_; }
 
 private:
     enum class Phase { Queued, Working, Hidden, Review, Done };

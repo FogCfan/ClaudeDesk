@@ -304,3 +304,137 @@ TEST_CASE("mode slow : éligibilité") {
     t.type = "fix_bug";
     CHECK(slowEligibility(t, listed, llm, in).local);
 }
+
+// --- Mode slow dans l'orchestrateur -------------------------------------------------------------------------------
+#include "claude/Orchestrator.h"
+
+namespace {
+
+struct SlowHost : OrchestratorHost {
+    Bench& b;
+    std::map<std::string, ParticipantStatus> st;
+    std::map<std::string, std::vector<std::string>> received;
+    explicit SlowHost(Bench& bench) : b(bench) {}
+    std::vector<AgentInfo> agents() override { return {{"01 Tests", ""}, {"02 Code", ""}}; }
+    std::string openBrain(const std::string&, const std::string&, const std::vector<std::string>&) override {
+        st["brain"].exists = true;
+        return "brain";
+    }
+    std::string openAgent(const std::string& a, const std::string&) override {
+        st["conv:" + a].exists = true;
+        return "conv:" + a;
+    }
+    bool ensureOpen(const std::string& id) override { return st.count(id) > 0; }
+    bool send(const std::string& id, const std::string& text, const SendOptions&) override {
+        received[id].push_back(text);
+        st[id].busy = true;
+        return true;
+    }
+    ParticipantStatus status(const std::string& id) override { return st.count(id) ? st[id] : ParticipantStatus{}; }
+    double utilization(const std::string&) override { return 0.2; }
+    int64_t resetsAt(const std::string&) override { return 0; }
+    bool isSubscription() override { return false; }
+    int64_t now() override { return b.t; }
+    std::string projectDir() override { return b.repo.str(); }
+    LocalLane* localLane() override { return b.lane.get(); }
+    void answer(const std::string& id, const std::string& text) {
+        st[id].busy = false;
+        st[id].turns++;
+        st[id].lastText = text;
+    }
+};
+
+const char* kImplTask =
+    "@@TACHE_LOCALE\n{\"id\":\"twice\",\"type\":\"fix_bug\",\"agent\":\"02 Code\",\"goal\":\"twice(x) = 2x\","
+    "\"write\":[\"src/twice.cpp\"],\"criterion\":\"tests verts\"}\n@@FIN\n";
+
+void runOrch(Orchestrator& o, SlowHost& h, int ticks) {
+    for (int i = 0; i < ticks; ++i) {
+        ++h.b.t;
+        h.b.lane->tick(h.b.t);
+        o.tick(h);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("mode slow : tâche réussie en local, compte rendu JSON au cerveau") {
+    Bench b;
+    b.stats.setPrior("local", "fix_bug", {0.9, 60, 5});
+    b.stats.setPrior("claude:sonnet", "fix_bug", {1.0, 60, 5});
+    b.chat = {writeAndCheck("int twice(int x) { return 2 * x; }\n"), done("Corrigé.")};
+    b.caller.answers = {approve()};
+    SlowHost h(b);
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::Slow;
+    REQUIRE(o.start(h));
+    h.answer("brain", kImplTask);  // des tests figés existent déjà : pas de write_tests préalable
+    runOrch(o, h, 1);
+    REQUIRE(o.tasks.size() == 1);
+    CHECK(o.tasks[0].viaLocal);
+    CHECK(o.tasks[0].localRouting.find("réussite 90 %") != std::string::npos);
+    CHECK(h.received.count("conv:02 Code") == 0);
+    runOrch(o, h, 60);
+    CHECK(o.tasks[0].done);
+    CHECK_FALSE(o.tasks[0].failed);
+    CHECK(o.localTaskDone["twice"]);
+    CHECK(o.tasks[0].report.find("\"status\": \"success\"") != std::string::npos);
+    CHECK(h.received.count("conv:02 Code") == 0);  // Claude n'a jamais travaillé
+    // Le compte rendu est parti au cerveau.
+    bool reported = false;
+    for (auto& m : h.received["brain"])
+        if (m.find("voie locale") != std::string::npos) reported = true;
+    CHECK(reported);
+    std::string rep = o.economyReport(h);
+    CHECK(rep.find("| local | 1 | 1 |") != std::string::npos);
+    CHECK(rep.find("dont 1 en local (100 %)") != std::string::npos);
+    CHECK(rep.find("- twice : local : réussite 90 %") != std::string::npos);
+}
+
+TEST_CASE("mode slow : échecs locaux, retour à Claude avec le résumé ; taux trop bas : Claude d'emblée") {
+    SUBCASE("deux échecs") {
+        Bench b;
+        b.stats.setPrior("local", "fix_bug", {0.9, 60, 5});
+        b.stats.setPrior("claude:sonnet", "fix_bug", {1.0, 60, 5});
+        b.hiddenAnswer = [](const std::string&) { return CommandResult{8, kHiddenKo, "", 0}; };
+        b.chat = {writeAndCheck("int twice(int x) { return x + x; }\n"), done("Fait."),
+                  writeAndCheck("int twice(int x) { return x * 2; }\n"), done("Fait.")};
+        SlowHost h(b);
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.localModes.mode = EconomyMode::Slow;
+        REQUIRE(o.start(h));
+        h.answer("brain", kImplTask);
+        runOrch(o, h, 80);
+        REQUIRE(o.tasks.size() == 1);
+        CHECK_FALSE(o.tasks[0].viaLocal);
+        CHECK(o.tasks[0].localAttempts == 2);
+        REQUIRE(h.received["conv:02 Code"].size() == 1);
+        const std::string& msg = h.received["conv:02 Code"][0];
+        CHECK(msg.find("Tentative précédente (modèle local) en échec") != std::string::npos);
+        CHECK(msg.find("H02") != std::string::npos);
+        h.answer("conv:02 Code", "Fait : corrigé.");
+        runOrch(o, h, 2);
+        CHECK(o.localTaskDone["twice"]);
+        // Journal : 2 tentatives locales + 1 tentative Claude.
+        REQUIRE(b.stats.records().size() == 3);
+        CHECK(b.stats.records()[2].executor.rfind("claude:", 0) == 0);
+        CHECK(b.stats.records()[2].attempt == 3);
+    }
+    SUBCASE("taux local insuffisant") {
+        Bench b;
+        b.stats.setPrior("local", "fix_bug", {0.3, 60, 5});
+        b.stats.setPrior("claude:sonnet", "fix_bug", {1.0, 60, 5});
+        SlowHost h(b);
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.localModes.mode = EconomyMode::Slow;
+        REQUIRE(o.start(h));
+        h.answer("brain", kImplTask);
+        runOrch(o, h, 1);
+        REQUIRE(h.received["conv:02 Code"].size() == 1);
+        CHECK(o.tasks[0].localRouting.find("30 % < 70 %") != std::string::npos);
+        CHECK(b.http.requests.empty());  // le serveur local n'a même pas été sollicité
+    }
+}

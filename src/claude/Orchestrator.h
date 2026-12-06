@@ -27,6 +27,8 @@
 
 namespace claude {
 
+class LocalLane;
+
 // --- Directives émises par le cerveau à la fin de chaque réponse ---------------
 struct Delegation {
     std::string agent;
@@ -36,6 +38,7 @@ struct Delegation {
     // Tâche typée (@@TACHE_LOCALE) : son id et son type ; `rejected` = refusée par la validation (motif).
     std::string localId, localType, rejected;
     std::vector<std::string> localDeps;  // tâches typées préalables (depends_on)
+    nlohmann::json localSpec;            // la tâche typée complète (voie locale)
 };
 
 struct HumanQuestion {
@@ -204,6 +207,9 @@ public:
     }
     // Dossier racine du projet (dépôt) : tests figés, voie locale. "" = inconnu.
     virtual std::string projectDir() { return {}; }
+    // Voie locale (modèle local + vérification + relecture), nullptr si indisponible : les modes d'économie routent
+    // alors tout vers Claude.
+    virtual LocalLane* localLane() { return nullptr; }
 };
 
 // Nom d'agent proposé par le cerveau, nettoyé (décorations Markdown, caractères interdits dans un nom de dossier,
@@ -344,6 +350,11 @@ struct OrchTask {
     std::string guardNote;      // garde-fou déclenché (tâche interrompue) : pourquoi
     std::string localId, localType;  // tâche typée (@@TACHE_LOCALE), vide sinon
     std::vector<std::string> localDeps;  // envoyée seulement quand ces tâches typées ont réussi
+    nlohmann::json localSpec;            // tâche typée complète (LocalTask::toJson)
+    bool viaLocal = false;               // en cours dans la voie locale (modèle local)
+    bool localTried = false;             // routage local déjà décidé (une seule fois par tâche)
+    int localAttempts = 0;               // tentatives locales faites
+    std::string localRouting;            // décision de routage et son motif (journal, bilan)
     std::vector<FileEdit> files;  // fichiers modifiés pendant la tâche (relevés par ClaudeDesk)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
     bool sent = false, done = false, failed = false, notifiedHuman = false;
@@ -369,6 +380,7 @@ public:
     OrchState state = OrchState::Idle;
     std::string pauseReason;
     int cycle = 0;
+    int64_t runStartedAt = 0;      // départ de l'orchestration (bilan des modes d'économie)
     double spentUsd = 0;           // coût cumulé rapporté par Claude Code (équivalent API sous abonnement)
     double usageSpent = 0;         // part de fenêtre de 5 h consommée depuis le départ, toutes sessions confondues
     // Abonnement : budget de la session de 5 h en cours
@@ -455,6 +467,8 @@ public:
     static std::string systemPrompt(bool brainReadOnly = true, bool canCreateAgents = false, bool visualChecks = false,
                                     const std::string& projectKind = "software");
     std::string brainPrompt() const;  // systemPrompt(…) + agents équipés du navigateur
+    // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
+    std::string economyReport(OrchestratorHost& h) const;
     bool isBrowserAgent(const std::string& agent) const;
     // Outils du cerveau selon les réglages (vide = tous).
     std::vector<std::string> brainTools() const;
@@ -506,7 +520,13 @@ private:
     void delegate(OrchestratorHost& h, const std::vector<Delegation>& dels, bool reportFailures);
     // Tâches typées (@@TACHE_LOCALE) : validées puis converties en délégations (refusées : motif au cerveau).
     void absorbLocalTasks(OrchestratorHost& h, Directives& d);
+    // Mode slow : la tâche typée part-elle dans la voie locale ? (true = soumise)
+    bool routeLocal(OrchestratorHost& h, OrchTask& t);
+    void collectLocal(OrchestratorHost& h, OrchTask& t);
+    double cloudSecondsFor(const std::string& type) const;
+    void recordClaudeAttempt(OrchestratorHost& h, const OrchTask& t);
     void recapTeam(OrchestratorHost& h, const std::string& why);  // fin de phase (voir recapOnPhaseEnd)
+    std::map<std::string, std::pair<double, int>> cloudDurations_;  // type → (somme des durées, nombre) des tâches d'agents
     std::vector<std::string> teamNotes_;  // propositions refusées d'office, pas encore transmises au cerveau
     void addLog(OrchestratorHost* h, const std::string& text, bool important = false);
     void pauseFrom(OrchState from, const std::string& reason, OrchestratorHost* h);

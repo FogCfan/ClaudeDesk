@@ -1,5 +1,7 @@
 #include "claude/Orchestrator.h"
 
+#include "claude/LocalLane.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1054,6 +1056,19 @@ std::string Orchestrator::brainPrompt() const {
     return p;
 }
 
+std::string Orchestrator::economyReport(OrchestratorHost& h) const {
+    if (!settings.localModes.active()) return {};
+    std::string s = std::string("## Bilan — mode ") + economyModeLabel(settings.localModes.mode) + "\n\n";
+    LocalLane* lane = h.localLane();
+    if (lane && lane->stats()) s += summarize(lane->stats()->since(runStartedAt)).markdown();
+    else s += "Voie locale indisponible : tout est passé par Claude.\n";
+    std::string routes;
+    for (auto& t : tasks)
+        if (!t.localId.empty() && !t.localRouting.empty()) routes += "- " + t.localId + " : " + t.localRouting + "\n";
+    if (!routes.empty()) s += "\nRoutage :\n" + routes;
+    return s;
+}
+
 bool Orchestrator::isBrowserAgent(const std::string& agent) const {
     return std::find(settings.browserAgents.begin(), settings.browserAgents.end(), agent) != settings.browserAgents.end();
 }
@@ -1477,6 +1492,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
         return false;
     }
     cycle = 0;
+    runStartedAt = h.now();
     spentUsd = 0;
     costBaseline_ = 0;
     usageSpent = 0;
@@ -1782,7 +1798,7 @@ void Orchestrator::resume(OrchestratorHost& h) {
 // rouvertes ; une tâche dont le tour n'a pas abouti (processus disparu) repart via dispatch.
 void Orchestrator::reviveTasks(OrchestratorHost& h) {
     for (auto& t : tasks) {
-        if (!t.sent || t.done) continue;
+        if (!t.sent || t.done || t.viaLocal) continue;
         h.ensureOpen(t.convId);
         ParticipantStatus st = h.status(t.convId);
         if (!st.busy && st.turns <= t.turnsAtSend) t.sent = false;
@@ -2045,6 +2061,15 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
             brainCostAtSend_ = st.costUsd;
         }
         addLog(&h, "Objectif atteint : " + util::firstLine(d.summary, 150), true);
+        if (LocalLane* lane = h.localLane(); lane && lane->stats() && settings.localModes.active()) {
+            RunSummary rs = summarize(lane->stats()->since(runStartedAt));
+            if (rs.tasksSucceeded > 0)
+                addLog(&h, "Bilan " + std::string(economyModeLabel(settings.localModes.mode)) + " : " +
+                               std::to_string(rs.tasksSucceeded) + " tâche(s) typée(s) réussie(s), dont " +
+                               std::to_string(rs.tasksSucceededLocally) + " en local (" +
+                               std::to_string((int)(rs.localShare() * 100 + 0.5)) + " %).",
+                       true);
+        }
         if (int n = tasksInFlight(); n > 0)
             addLog(&h, std::to_string(n) + " tâche(s) encore en cours ou en file : celles déjà lancées se terminent dans "
                        "leur conversation.");
@@ -2092,6 +2117,143 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     delegate(h, d.delegations, true);
 }
 
+double Orchestrator::cloudSecondsFor(const std::string& type) const {
+    // Référence de max_slowdown : la durée réelle des tâches d'agents (même type d'abord, sinon toutes).
+    auto it = cloudDurations_.find(type);
+    if (it != cloudDurations_.end() && it->second.second > 0) return it->second.first / it->second.second;
+    double sum = 0;
+    int n = 0;
+    for (auto& [k, v] : cloudDurations_) sum += v.first, n += v.second;
+    return n > 0 ? sum / n : -1;
+}
+
+void Orchestrator::recordClaudeAttempt(OrchestratorHost& h, const OrchTask& t) {
+    if (t.sentAt <= 0 || t.doneAt < t.sentAt) return;
+    if (!t.failed) {
+        auto& d = cloudDurations_[t.localType];
+        d.first += (double)(t.doneAt - t.sentAt);
+        d.second += 1;
+    }
+    LocalLane* lane = h.localLane();
+    if (!lane || !lane->stats() || !settings.localModes.active()) return;
+    AttemptRecord r;
+    r.time = t.doneAt;
+    r.mode = economyModeId(settings.localModes.mode);
+    r.taskId = t.localId;
+    r.taskType = t.localType;
+    r.executor = "claude:" + (t.model.empty() ? std::string("défaut") : t.model);
+    r.attempt = t.localAttempts + 1;
+    r.success = !t.failed;
+    r.seconds = (double)(t.doneAt - t.sentAt);
+    r.inTokens = t.cacheRead + t.cacheWrite;
+    r.outTokens = t.output;
+    r.costUsd = t.cost;
+    lane->stats()->append(r);
+}
+
+bool Orchestrator::routeLocal(OrchestratorHost& h, OrchTask& t) {
+    t.localTried = true;
+    changed = true;
+    const LocalModesSettings& lm = settings.localModes;
+    if (lm.mode != EconomyMode::Slow) return false;  // ultra low : escalade (lot B10)
+    LocalTask spec = LocalTask::fromJson(t.localSpec);
+    LocalLane* lane = h.localLane();
+    const std::string dir = h.projectDir();
+    if (!lane || dir.empty()) {
+        t.localRouting = "Claude (voie locale indisponible)";
+        return false;
+    }
+    SlowInputs in;
+    RoutingStats* stats = lane->stats();
+    in.localRate = stats ? stats->successRate("local", spec.type) : -1;
+    in.localSeconds = stats ? stats->typicalSeconds("local", spec.type) : -1;
+    if (in.localSeconds < 0) in.localSeconds = lane->scheduler().estimatedDuration(spec.type);
+    in.queueWaitSeconds = lane->scheduler().estimatedWait(h.now());
+    in.cloudSeconds = cloudSecondsFor(spec.type);
+    if (in.cloudSeconds <= 0 && stats) {  // aucune tâche d'agent mesurée : a priori du benchmark (Claude)
+        for (const char* m : {"claude:sonnet", "claude:haiku"})
+            if (double s = stats->typicalSeconds(m, spec.type); s > 0) {
+                in.cloudSeconds = s;
+                break;
+            }
+    }
+    LocalTaskSpec packet;
+    packet.id = spec.id;
+    packet.type = spec.type;
+    packet.goal = spec.goal;
+    packet.interfaceText = spec.interfaceText;
+    packet.projectDir = dir;
+    packet.writable = spec.write;
+    packet.readable = spec.read;
+    packet.frozen = spec.frozen;
+    packet.hiddenDir = lm.verification.hiddenTestsDir;
+    in.packetTokens = estimateTokens(buildTaskPacket(packet, 1 << 30));
+    for (auto& o : tasks)
+        if (&o != &t && !o.done && std::find(o.localDeps.begin(), o.localDeps.end(), t.localId) != o.localDeps.end())
+            in.criticalPath = true;
+    in.serverDown = lane->server().down();
+    SlowDecision dec = slowEligibility(spec, lm.slow, lane->llm(), in);
+    if (!dec.local) {
+        t.localRouting = "Claude : " + dec.reason;
+        addLog(&h, "Tâche « " + t.localId + " » → Claude (" + dec.reason + ").");
+        return false;
+    }
+    LaneTask lt;
+    lt.spec = spec;
+    lt.projectDir = dir;
+    lt.mode = "slow";
+    lt.maxAttempts = std::max(1, lm.slow.localAttempts);
+    lt.reviewer = lm.slow.reviewer;
+    lane->submit(t.localId, lt, h.now());
+    t.viaLocal = true;
+    t.sent = true;
+    t.sentAt = h.now();
+    t.model = lane->llm().model;
+    t.localRouting = dec.reason;
+    lastActiveAt_ = (double)h.now();
+    addLog(&h, "⚙ Tâche « " + t.localId + " » → modèle local (" + dec.reason + ").");
+    return true;
+}
+
+void Orchestrator::collectLocal(OrchestratorHost& h, OrchTask& t) {
+    LocalLane* lane = h.localLane();
+    if (!lane || !lane->has(t.localId)) {
+        // Voie perdue (ClaudeDesk relancé) : la tâche repasse par le routage habituel.
+        t.viaLocal = false;
+        t.sent = false;
+        t.localRouting = "Claude (voie locale interrompue)";
+        changed = true;
+        return;
+    }
+    LaneOutcome o;
+    if (!lane->poll(t.localId, o)) return;
+    changed = true;
+    t.localAttempts += o.attempts;
+    spentUsd += o.reviewCostUsd;
+    t.cost += o.reviewCostUsd;
+    if (o.success) {
+        t.viaLocal = false;
+        t.done = true;
+        t.doneAt = h.now();
+        for (auto& c : o.changes) t.files.push_back({c.path, h.now()});
+        t.report = "Compte rendu de la voie locale (vérifié : compilation, tests figés et cachés, relecture) :\n```json\n" +
+                   o.report.toJson().dump(2) + "\n```";
+        localTaskDone[t.localId] = true;
+        addLog(&h, "✓ Tâche « " + t.localId + " » réussie en local (" + std::to_string(o.attempts) + " tentative(s)).");
+        return;
+    }
+    // Mode slow : retour au routage habituel, avec le résumé de l'échec.
+    t.viaLocal = false;
+    t.sent = false;
+    t.model.clear();
+    std::string why = o.serverDown ? localDownFallback(settings.localModes, o.failure).warning
+                                   : std::to_string(o.attempts) + " tentative(s) locale(s) en échec";
+    t.localRouting = "Claude après la voie locale : " + why;
+    t.task += "\n\n**Tentative précédente (modèle local) en échec** — les fichiers peuvent contenir son travail partiel ; "
+              "repars de l'état actuel :\n" + util::truncateUtf8(o.failure, 3000);
+    addLog(&h, "↩ Tâche « " + t.localId + " » rendue à Claude : " + why + ".", o.serverDown);
+}
+
 void Orchestrator::absorbLocalTasks(OrchestratorHost& h, Directives& d) {
     if (d.localTasks.empty() && d.localTaskErrors.empty()) return;
     LocalTaskContext ctx;
@@ -2119,6 +2281,7 @@ void Orchestrator::absorbLocalTasks(OrchestratorHost& h, Directives& d) {
         if (del.agent.empty() && !ctx.agents.empty()) del.agent = ctx.agents.front();
         del.task = localTaskAgentMessage(t, settings.localModes);
         del.localDeps = t.dependsOn;
+        del.localSpec = t.toJson();
         ctx.taskTypes[t.id] = t.type;  // une tâche du même bloc peut dépendre d'une tâche précédente
         localTaskTypes[t.id] = t.type;
         d.delegations.push_back(del);
@@ -2151,6 +2314,7 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         t.localId = del.localId;
         t.localType = del.localType;
         t.localDeps = del.localDeps;
+        t.localSpec = del.localSpec;
         int idx = matchAgent(del.agent, names);
         if (!del.rejected.empty()) {
             t.agent = del.agent.empty() ? "(tâche " + del.localId + ")" : del.agent;
@@ -2221,6 +2385,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             }
             if (waiting) continue;
         }
+        if (!t.localTried && !t.localSpec.is_null() && routeLocal(h, t)) continue;
         bool agentBusy = false;
         for (auto& o : tasks)
             if (&o != &t && o.agent == t.agent && o.sent && !o.done) agentBusy = true;
@@ -2291,6 +2456,10 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
 void Orchestrator::collectTasks(OrchestratorHost& h) {
     for (auto& t : tasks) {
         if (!t.sent || t.done) continue;
+        if (t.viaLocal) {
+            collectLocal(h, t);
+            continue;
+        }
         ParticipantStatus st = h.status(t.convId);
         if (!st.exists) {
             t.done = t.failed = true;
@@ -2361,7 +2530,10 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             t.report = "(le processus de l'agent s'est arrêté avant la fin du tour)";
             addLog(&h, t.agent + " : processus arrêté.", true);
         }
-        if (!t.localId.empty()) localTaskDone[t.localId] = !t.failed;
+        if (!t.localId.empty()) {
+            localTaskDone[t.localId] = !t.failed;
+            recordClaudeAttempt(h, t);
+        }
     }
 }
 
@@ -2557,7 +2729,8 @@ json Orchestrator::toJson() const {
                       {"cacheWrite", t.cacheWrite}, {"output", t.output}, {"contextEnd", t.contextEnd}, {"cost", t.cost},
                       {"guardNote", t.guardNote}, {"followedUp", t.followedUp},
                       {"localId", t.localId}, {"localType", t.localType},
-                      {"localDeps", t.localDeps}});
+                      {"localDeps", t.localDeps}, {"localSpec", t.localSpec}, {"viaLocal", t.viaLocal},
+                      {"localTried", t.localTried}, {"localAttempts", t.localAttempts}, {"localRouting", t.localRouting}});
         json jf = json::array();
         for (auto& f : t.files) jf.push_back({f.path, f.time});
         if (!jf.empty()) jt.back()["files"] = jf;
@@ -2616,6 +2789,7 @@ json Orchestrator::toJson() const {
             {"resumeState", stateKey(resumeState_)},
             {"pauseReason", pauseReason},
             {"cycle", cycle},
+            {"runStartedAt", runStartedAt},
             {"spentUsd", spentUsd},
             {"usageSpent", usageSpent},
             {"windowBase", windowBase},
@@ -2712,6 +2886,7 @@ void Orchestrator::fromJson(const json& j) {
     cycle = j.value("cycle", 0);
     spentUsd = j.value("spentUsd", 0.0);
     usageSpent = j.value("usageSpent", 0.0);
+    runStartedAt = j.value("runStartedAt", (int64_t)0);
     windowBase = j.value("windowBase", -1.0);
     windowSpent = j.value("windowSpent", 0.0);
     subscription = j.value("subscription", false);
@@ -2756,6 +2931,11 @@ void Orchestrator::fromJson(const json& j) {
         t.localType = jt.value("localType", std::string());
         for (auto& dep : jt.value("localDeps", json::array()))
             if (dep.is_string()) t.localDeps.push_back(dep.get<std::string>());
+        if (jt.contains("localSpec") && jt["localSpec"].is_object()) t.localSpec = jt["localSpec"];
+        t.viaLocal = jt.value("viaLocal", false);
+        t.localTried = jt.value("localTried", false);
+        t.localAttempts = jt.value("localAttempts", 0);
+        t.localRouting = jt.value("localRouting", std::string());
         t.followedUp = jt.value("followedUp", false);
         for (auto& f : jt.value("files", json::array()))
             if (f.is_array() && f.size() == 2 && f[0].is_string() && f[1].is_number_integer())
