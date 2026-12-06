@@ -30,7 +30,7 @@ LocalTask moduleTask(const std::string& m) {
     t.id = m;
     t.type = "impl_module";
     t.read = {"spec.md", "src/embkit.hpp"};
-    t.tests = m;
+    t.tests = "_" + m;  // « ring » seul attraperait H10_fixed_to_string
     t.criterion = "test_" + m + " vert (ctest), compilation sans avertissement (-Wall -Wextra, avertissements = erreurs)";
     if (m == "ring") {
         t.goal = "Implémente RingBuffer selon la section 1 de spec.md dans src/ring_buffer.hpp (actuellement une coquille "

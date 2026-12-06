@@ -234,8 +234,9 @@ Règles :
    PROJECT_DIR). Chaque tâche d'implémentation cite ses tests dans `depends_on`.
 2. Une tâche = quelques fichiers, un contexte qui tient en ~20 000 jetons, un critère vérifiable par la machine.
    Les tâches indépendantes avancent en parallèle : demande à l'agent de tests de NOMMER les tests par module
-   (`test_fixed`, `acc_fixed_*`…) et donne à chaque tâche `tests` (ex. `fixed`) ; sans `tests`, toute la suite doit
-   passer, donc une tâche échoue tant que les autres modules ne sont pas faits.
+   (`test_fixed`, `acc_fixed_*`…) et donne à chaque tâche `tests` (ex. `_fixed`) ; sans `tests`, toute la suite doit
+   passer, donc une tâche échoue tant que les autres modules ne sont pas faits. C'est une expression régulière qui
+   cherche une SOUS-CHAÎNE : choisis-la sans ambiguïté (`ring` attrape aussi `to_string` ; `_ring` non).
    Les tests sont FIGÉS : l'exécutant ne peut pas les modifier ; une modification entraîne le rejet.
 3. ClaudeDesk vérifie chaque tentative (compilation sans avertissement, tests figés, tests cachés), la fait relire par
    Claude, puis te rend un compte rendu JSON compact : {task_id, status, model, attempts, files_changed, diff_stat,
