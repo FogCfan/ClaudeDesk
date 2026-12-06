@@ -519,6 +519,9 @@ private:
     // Arrêt ferme : cible + tolérance. Entre les deux, on termine proprement ce qui est en cours.
     bool exhausted() const { double f = budgetFraction(); return f >= 1.0 + std::max(0.0, settings.budgetTolerance); }
     bool usageOk(OrchestratorHost& h);
+    // Plafond qui met l'orchestration en pause (et qu'il faut repasser pour reprendre) : fenêtre de 5 h = plafond
+    // visé moins la marge en ultra low, sinon usagePause ; semaine = weeklyPause. 0 = aucun.
+    double pauseLimit(const std::string& window) const;
     std::string budgetNotes() const;
     // Comptes rendus non encore transmis + agents toujours au travail ; `partial` : d'autres agents travaillent encore.
     std::string buildReport(bool partial, int64_t now) const;

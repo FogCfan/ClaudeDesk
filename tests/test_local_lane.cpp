@@ -619,3 +619,23 @@ TEST_CASE("LocalRuntime : assemblage de la voie locale de l'application") {
     }
     if (!rt.toolsDir.empty()) CHECK(rt.lane->verifyTemplate.cmake.find("cmake") != std::string::npos);
 }
+
+TEST_CASE("ultra low : pause au plafond sans boucle pause / reprise (démo B14)") {
+    Bench b;
+    SlowHost h(b);
+    h.five = 0.78;  // entre le plafond des tâches (80 - 3 = 77 %) et usagePause (80 %)
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    o.settings.localModes.ultraLow.pacing.targetUsagePct = 80;
+    o.settings.usagePause = 0.80;
+    REQUIRE(o.start(h));
+    runOrch(o, h, 30);
+    CHECK(o.state == OrchState::UsagePause);
+    CHECK(countLog(o, "Pause :") == 1);
+    CHECK(countLog(o, "Limite d'usage levée") == 0);
+    h.five = 0.50;
+    runOrch(o, h, 3);
+    CHECK(o.state != OrchState::UsagePause);
+    CHECK(countLog(o, "Limite d'usage levée") == 1);
+}

@@ -1813,11 +1813,16 @@ void Orchestrator::reviveTasks(OrchestratorHost& h) {
     }
 }
 
+double Orchestrator::pauseLimit(const std::string& window) const {
+    if (window == "seven_day") return settings.weeklyPause;
+    if (settings.localModes.mode == EconomyMode::UltraLow)
+        return (settings.localModes.ultraLow.pacing.targetUsagePct - settings.localModes.ultraLow.pacing.safetyMarginPct) / 100.0;
+    return settings.usagePause;
+}
+
 bool Orchestrator::usageOk(OrchestratorHost& h) {
-    const std::pair<const char*, double> limits[] = {{"five_hour", settings.usagePause}, {"seven_day", settings.weeklyPause}};
-    for (auto [win, limit] : limits) {
-        if (std::string(win) == "five_hour" && settings.localModes.mode == EconomyMode::UltraLow)
-            limit = (settings.localModes.ultraLow.pacing.targetUsagePct - settings.localModes.ultraLow.pacing.safetyMarginPct) / 100.0;
+    for (const char* win : {"five_hour", "seven_day"}) {
+        double limit = pauseLimit(win);
         if (limit <= 0) continue;
         int64_t r = h.resetsAt(win);
         if (r > 0 && h.now() > r) continue;  // mesure périmée : la fenêtre a été réinitialisée
@@ -1966,7 +1971,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
                 resume(h);
                 break;
             }
-            double limit = win == "seven_day" ? settings.weeklyPause : settings.usagePause;
+            double limit = pauseLimit(win);
             double u = h.utilization(win);
             int64_t r = h.resetsAt(win);
             if (limit <= 0 || u < limit || (r > 0 && h.now() > r + 30)) {
