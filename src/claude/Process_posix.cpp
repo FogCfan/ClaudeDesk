@@ -27,8 +27,9 @@ struct ChildEnvp {
     std::vector<char*> ptrs;
     bool active() const { return !ptrs.empty(); }
 };
-void prepareChildEnv(ChildEnvp& out) {
+void prepareChildEnv(ChildEnvp& out, const std::vector<EnvOverride>& extra = {}) {
     std::vector<EnvOverride> ov = childEnvironment();
+    ov.insert(ov.end(), extra.begin(), extra.end());
     if (ov.empty()) return;
     std::vector<std::string> env;
     for (char** e = environ; e && *e; ++e) env.emplace_back(*e);
@@ -90,7 +91,7 @@ bool Process::start(const std::string& exe, const std::vector<std::string>& args
     argv.push_back(nullptr);
     const char* dir = cwd.empty() ? nullptr : cwd.c_str();
     ChildEnvp envp;
-    prepareChildEnv(envp);
+    prepareChildEnv(envp, extraEnv);
 
     pid_t pid = ::fork();
     if (pid < 0) {

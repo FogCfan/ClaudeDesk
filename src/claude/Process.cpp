@@ -12,8 +12,9 @@ namespace claude {
 namespace {
 // Bloc d'environnement Unicode pour CreateProcessW : celui de ClaudeDesk + childEnvironment() (facturation…).
 // Vide = aucune modification (l'enfant hérite tel quel : lpEnvironment = nullptr).
-std::wstring childEnvironmentBlock() {
+std::wstring childEnvironmentBlock(const std::vector<EnvOverride>& extra = {}) {
     std::vector<EnvOverride> ov = childEnvironment();
+    ov.insert(ov.end(), extra.begin(), extra.end());
     if (ov.empty()) return {};
     std::vector<std::string> env;
     if (wchar_t* block = GetEnvironmentStringsW()) {
@@ -58,7 +59,7 @@ bool Process::start(const std::string& exe, const std::vector<std::string>& args
 
     std::wstring cmd = util::widen(buildCommandLine(exe, args));
     std::wstring wcwd = util::widen(cwd);
-    std::wstring envBlock = childEnvironmentBlock();
+    std::wstring envBlock = childEnvironmentBlock(extraEnv);
     BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, envBlock.empty() ? nullptr : envBlock.data(),
                              wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);

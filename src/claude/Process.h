@@ -11,6 +11,8 @@
 #include <thread>
 #include <vector>
 
+#include "claude/ChildEnv.h"
+
 namespace claude {
 
 struct ProcessLine {
@@ -24,6 +26,10 @@ public:
     ~Process();
     Process(const Process&) = delete;
     Process& operator=(const Process&) = delete;
+
+    // Modifications d'environnement propres à CE processus, appliquées après childEnvironment() (ex. PATH de la chaîne
+    // de compilation pour la vérification des modes locaux). À régler avant start().
+    std::vector<EnvOverride> extraEnv;
 
     // `exe` : chemin de l'exécutable, `args` : arguments (sans argv[0]).
     // `cwd` vide = répertoire courant. Retourne false (et remplit error()) si échec.
