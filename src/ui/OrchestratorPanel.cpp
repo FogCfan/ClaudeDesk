@@ -115,6 +115,16 @@ public:
         return nullptr;
     }
 
+    // Une conversation que l'orchestrateur ouvre lui-même travaille en arrière-plan, sans onglet dans le cockpit :
+    // elle n'apparaît que si l'utilisateur la demande (« Ouvrir » sur la carte de l'agent → focusConversation).
+    void background(OpenConversation* oc) {
+        if (!oc) return;
+        oc->hiddenTab = true;
+        int i = app.indexOfConversation(oc->session->localId);
+        if (app.selectTab_ == i) app.selectTab_ = -1;
+        if (app.active_ == i) app.active_ = app.firstVisibleTab();
+    }
+
     std::vector<claude::AgentInfo> agents() override {
         std::vector<claude::AgentInfo> v;
         if (ws::Folder* p = app.orchProjectFolder())
@@ -160,11 +170,17 @@ public:
         const ws::ConversationMeta* best = nullptr;
         for (auto& m : f->conversations)
             if (!best || (m.pinned && !best->pinned) || (m.pinned == best->pinned && m.updated > best->updated)) best = &m;
-        if (best)
-            if (OpenConversation* oc = app.openConversation(best->id, false)) return oc->session->localId;
+        if (best) {
+            bool wasOpen = find(best->id) != nullptr;
+            if (OpenConversation* oc = app.openConversation(best->id, false)) {
+                if (!wasOpen) background(oc);
+                return oc->session->localId;
+            }
+        }
         OpenConversation* oc = app.newConversation(f, {}, false);
         if (!oc) return {};
         oc->session->title = "Tâches de l'orchestrateur";
+        background(oc);
         return oc->session->localId;
     }
 
@@ -186,7 +202,10 @@ public:
 
     bool ensureOpen(const std::string& id) override {
         if (id.empty()) return false;
-        return find(id) || app.openConversation(id, false);
+        if (find(id)) return true;
+        OpenConversation* oc = app.openConversation(id, false);
+        if (oc && !app.isOrchBrain(id)) background(oc);  // rouverte par l'orchestrateur : sans onglet
+        return oc != nullptr;
     }
 
     bool send(const std::string& id, const std::string& text, const claude::SendOptions& opt) override {
@@ -300,8 +319,11 @@ public:
         if (!agent.empty())
             for (auto& ch : p->children)
                 if (ch->name == agent) folder = ch.get();
+        OpenConversation* prev = find(convId);
+        bool shown = prev && !prev->hiddenTab;  // la nouvelle session garde l'onglet de l'ancienne, s'il était affiché
         OpenConversation* oc =
             app.replaceConversation(convId, folder, agent.empty() ? "Orchestrateur" : "Tâches de l'orchestrateur");
+        if (oc && !shown && !agent.empty()) background(oc);
         return oc ? oc->session->localId : std::string();
     }
 

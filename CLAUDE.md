@@ -60,6 +60,9 @@ Code, commentaires et textes d'interface en **français**.
   de la vue — `flash`, `flashColor`, `tickAttention` ; test `--panel attention`).
   Fermer l'onglet d'un agent suivi par l'orchestrateur ne coupe PAS sa tâche : `OpenConversation::hiddenTab`
   (`orchKeepsAlive`, libéré par `releaseHiddenTabs`) ; les autres processus s'arrêtent en arrière-plan (`stop(false)`).
+  Les conversations que l'orchestrateur ouvre lui-même (`openAgent`, `ensureOpen`, rotation) démarrent SANS onglet
+  (`AppOrchHost::background`) : elles n'apparaissent dans le cockpit que sur « Ouvrir » (→ `focusConversation`) —
+  demande de l'utilisateur, fermer les onglets un à un l'agaçait. Une décision attendue fait clignoter la page Orchestrateur.
   `DesignerPanel` (page 3 « Designer », Ctrl+4 : Décrire → Clarifier → Ajuster → Créer ; brouillon `designer.json`).
 - **Modes d'économie slow / ultra low** (branche `feature/local-modes`, docs `docs/local-modes/` : 00 architecture,
   01 plan, 02 utilisation, 03 démo et banc) : modèle local Qwen via llama-server (`C:\llm`, 127.0.0.1 seulement).

@@ -114,6 +114,10 @@ void App::tickAttention() {
             } else if (prev.busy && !busy && s.permissions.empty()) {
                 flash(key, pal.ok, false);  // réponse arrivée
             }
+        } else if (oc.hiddenTab && s.permissions.size() > prev.perms && page_ != 2) {
+            // Agent sans onglet (ouvert en arrière-plan par l'orchestrateur) qui attend une décision : sa carte
+            // l'indique sur la page Orchestrateur.
+            flash("page2", pal.warn, true);
         }
         if (s.permissions.empty() && flashes_.count(key) && flashes_[key].color.x == pal.warn.x)
             clearFlash(key);  // décision prise ailleurs (tableau de bord)
