@@ -7,6 +7,7 @@
 #include <filesystem>
 
 #include "claude/LocalLane.h"
+#include "claude/LocalRuntime.h"
 #include "fake_local.h"
 #include "util/Paths.h"
 
@@ -601,4 +602,20 @@ TEST_CASE("ultra low : sauvegarde de l'escalade et du pilote") {
     CHECK(back.tasks[0].frozenAtSend["tests/t.cpp"] == "abc");
     CHECK(back.pacer.active());
     CHECK(back.pacer.estimatedCost("haiku") == doctest::Approx(0.3));
+}
+
+TEST_CASE("LocalRuntime : assemblage de la voie locale de l'application") {
+    LocalLlmSettings llm;
+    llm.benchResults = "C:/llm/bench/results.json";  // calibration réelle si le benchmark est présent (partie A)
+    VerificationSettings v;
+    LocalRuntime rt(llm, v, "claude", "");
+    REQUIRE(rt.lane);
+    CHECK(rt.idle());
+    CHECK(rt.lane->llm().baseUrl == llm.baseUrl);
+    std::error_code ec;
+    if (std::filesystem::exists("C:/llm/bench/results.json", ec)) {
+        CHECK(rt.calibrated >= 8);
+        CHECK(rt.stats->successRate("local", "impl_function") >= 0);
+    }
+    if (!rt.toolsDir.empty()) CHECK(rt.lane->verifyTemplate.cmake.find("cmake") != std::string::npos);
 }

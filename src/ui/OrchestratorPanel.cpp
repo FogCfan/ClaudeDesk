@@ -269,6 +269,14 @@ public:
     }
     std::string planName() override { return app.usage_.subscription; }
     int64_t now() override { return util::nowUnix(); }
+    // Modes d'économie : dossier de travail du projet, voie locale, mesure d'usage (UsageTracker, /usage).
+    std::string projectDir() override {
+        ws::Folder* f = app.orchProjectFolder();
+        return f ? f->effectiveCwd() : std::string();
+    }
+    claude::LocalLane* localLane() override { return app.localLane(); }
+    int64_t usageMeasuredAt() override { return app.usage_.lastUpdate; }
+    void refreshUsage() override { app.refreshUsage(true); }
 
     // Rotation de contexte : récap (Haiku) de la conversation, puis nouvelle conversation dans le même dossier ;
     // la mémoire cowork (notes, synthèse, récaps dont celui-ci) y est injectée au démarrage.
@@ -445,6 +453,24 @@ bool App::orchestratorAnswer(const std::string& answer) {
     return true;
 }
 
+std::string App::economyReportText() {
+    if (!orch_) return {};
+    AppOrchHost h(*this);
+    return orch_->economyReport(h);
+}
+
+claude::LocalLane* App::localLane() {
+    if (!orch_ || !orch_->settings.localModes.active()) return nullptr;
+    const claude::VerificationSettings& v = orch_->settings.localModes.verification;
+    // Réglages changés (vérification du projet, serveur local) : nouvelle voie, seulement quand elle est vide.
+    if (localRt_ && localRt_->idle() &&
+        (localRt_->verification.frozenPaths != v.frozenPaths || localRt_->verification.hiddenTestsDir != v.hiddenTestsDir ||
+         localRt_->verification.checks != v.checks || localRt_->llm.toJson() != settings_.localLlm.toJson()))
+        localRt_.reset();
+    if (!localRt_) localRt_ = std::make_unique<claude::LocalRuntime>(settings_.localLlm, v, claudeExe_, dataDir_);
+    return localRt_->lane.get();
+}
+
 void App::tickOrchestrator() {
     if (!orch_) return;
     if (!orchProjectFolder()) {
@@ -473,6 +499,7 @@ void App::tickOrchestrator() {
             saveOrchestrator();
         }
     }
+    if (localRt_) localRt_->tick(util::nowUnix());
     orch_->tick(h);
     flushHeldBrainChat();  // message direct retenu le temps du récap du cerveau
     // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
@@ -1397,6 +1424,8 @@ void App::drawOrchestratorSettings() {
                                     pctText(o.settings.budgetTolerance).c_str());
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
+            drawLocalModesChoice();
+            ImGui::Spacing();
             if (ImGui::Button("Réglages avancés ▸")) orchAdvanced_ = true;
             ImGui::SameLine();
             ImGui::TextDisabled("budget détaillé, modèles, parallélisme, modes de permission");
@@ -1774,6 +1803,10 @@ void App::drawOrchestratorSettings() {
                            "l'orchestration attend votre décision.");
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Économie", nullptr, tabFlags(4))) {
+            drawLocalModesSettings();
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
         }
         if (orchSettingsTab_ == 0) orchSettingsTab_ = -1;
@@ -2119,6 +2152,8 @@ void App::drawOrchestratorPage() {
     orchShowDiscussion_ = false;
     bool showBilan = orchShowBilan_;
     orchShowBilan_ = false;
+    bool showPilotage = orchShowPilotage_;
+    orchShowPilotage_ = false;
     auto tabFlags = [&](bool sel) { return sel ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; };
     bool wantSettings = orchSettingsTab_ >= 0;
     auto leftTabs = [&](bool withDiscussion) {
@@ -2128,6 +2163,13 @@ void App::drawOrchestratorPage() {
             ImGui::BeginChild("##bilanscroll");
             ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
             ui::renderMarkdown(ui::parseMarkdown(orch_->finalSummary), md, 889000);
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if (orch_->settings.localModes.active() &&
+            ImGui::BeginTabItem("Pilotage", nullptr, tabFlags(showPilotage))) {
+            ImGui::BeginChild("##pilotscroll");
+            drawPilotage();
             ImGui::EndChild();
             ImGui::EndTabItem();
         }

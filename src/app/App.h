@@ -19,6 +19,7 @@
 #include "claude/ClaudeSession.h"
 #include "claude/Designer.h"
 #include "claude/History.h"
+#include "claude/LocalRuntime.h"
 #include "claude/OneShot.h"
 #include "claude/Orchestrator.h"
 #include "claude/ProjectKind.h"
@@ -243,6 +244,12 @@ private:
     void drawOrchestratorQuestion();
     void drawOrchestratorPauseNote();  // pause décidée par l'orchestrateur (@@PAUSE)
     void drawOrchestratorSettings();
+    // Modes d'économie (LocalModesPanel.cpp) : choix du mode, carte « Pilotage », réglages ; bilan de l'orchestration.
+    void drawLocalModesChoice(bool settingsLink = true);
+    void drawPilotage();
+    void drawPilotageBody(int64_t now);
+    void drawLocalModesSettings();
+    std::string economyReportText();
     void drawOrchestratorLog();
     void drawOrchestratorTeam(bool compact);
     void drawOrchestratorDiscussion();
@@ -357,6 +364,8 @@ private:
     void openOrchestratorPage(bool discussion = false);
     void autoLoadOrchestrator();
     void tickOrchestrator();
+    // Voie locale des modes d'économie (créée à la demande, pour le projet orchestré) ; nullptr en mode standard.
+    claude::LocalLane* localLane();
     bool loadOrchestrator(ws::Folder* project);
     void saveOrchestrator();
     bool orchestratorStart();
@@ -517,6 +526,9 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     bool running_ = true;
     std::string optDataDir_, optWorkspace_, optSend_, optScreenshot_, optCwd_;
+    std::string optEconomy_, optHorizon_;  // --mode slow|ultra_low, --horizon 4h (orchestration de démonstration)
+    double optTarget_ = 0;                // --target 90 : plafond visé (ultra low)
+    bool orchShowPilotage_ = false;       // page Orchestrateur : sélectionner l'onglet « Pilotage »
     double optAfter_ = 3.0;
     std::string optPanel_;
     std::string optDesign_;        // --design "<description>" : lance le Designer (tests)
@@ -587,6 +599,8 @@ private:
 
     // Orchestrateur : une seule orchestration à la fois
     std::unique_ptr<claude::Orchestrator> orch_;
+    std::unique_ptr<claude::LocalRuntime> localRt_;  // modes slow / ultra low : serveur local, vérification, statistiques
+    std::string dataDir_;          // dossier de données (settings.json, usage.json, local-modes/)
     std::string orchProject_;      // chemin UTF-8 du projet piloté
     bool orchShowDiscussion_ = false;
     bool orchShowBilan_ = false;             // page Orchestrateur : sélectionner l'onglet « Bilan »        // page Orchestrateur : afficher la discussion (onglet)

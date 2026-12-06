@@ -59,6 +59,9 @@ int App::run(int argc, char** argv) {
         else if (a == "--nowait") optNoWait_ = true;
         else if (a == "--orchestrate") optOrchestrate_ = next();
         else if (a == "--design") optDesign_ = next();
+        else if (a == "--mode") optEconomy_ = next();
+        else if (a == "--target") optTarget_ = std::atof(next().c_str());
+        else if (a == "--horizon") optHorizon_ = next();
         else if (a == "--size") std::sscanf(next().c_str(), "%dx%d", &optW, &optH);
     }
     if (!init()) return 1;
@@ -196,6 +199,8 @@ int App::run(int argc, char** argv) {
         if (optPanel_ == "orchestrator:budget") orchSettingsTab_ = 1;
         if (optPanel_ == "orchestrator:modeles") orchSettingsTab_ = 2;
         if (optPanel_ == "orchestrator:execution") orchSettingsTab_ = 3;
+        if (optPanel_ == "orchestrator:economie") orchSettingsTab_ = 4;
+        if (optPanel_ == "orchestrator:pilotage") orchShowPilotage_ = true;
         page_ = 2;
         if (!orch_)
             for (auto& p : workspace_.projects())
@@ -203,6 +208,25 @@ int App::run(int argc, char** argv) {
                     loadOrchestrator(p.get());
                     break;
                 }
+        // --mode slow|ultra_low [--target 90] [--horizon 4h] : mode d'économie de l'orchestration.
+        if (orch_ && !optEconomy_.empty()) {
+            auto& lm = orch_->settings.localModes;
+            lm.mode = claude::economyModeFromId(optEconomy_);
+            if (optTarget_ > 0) lm.ultraLow.pacing.targetUsagePct = optTarget_;
+            if (!optHorizon_.empty()) lm.ultraLow.pacing.horizon = optHorizon_;
+        } else if (orch_ && (optPanel_ == "orchestrator:pilotage" || optPanel_ == "orchestrator:economie")) {
+            orch_->settings.localModes.mode = claude::EconomyMode::UltraLow;  // capture : panneau rempli
+            if (optPanel_ == "orchestrator:pilotage") {
+                // Pilote démarré il y a 40 min à 30 %, mesure de 55 % il y a 2 min : courbe et état visibles.
+                int64_t t = util::nowUnix();
+                auto& pc = orch_->pacer;
+                pc.settings = orch_->settings.localModes.ultraLow.pacing;
+                pc.settings.horizon = "2h";
+                pc.activate({0.30, t - 2400, t + 3 * 3600, 0.20}, t - 2400);
+                pc.observe({0.55, t - 120, t + 3 * 3600, 0.22});
+                orch_->lastPacer = pc.decide(t);
+            }
+        }
         if (orch_ && !optOrchestrate_.empty()) {
             orch_->settings.objective = optOrchestrate_;
             orch_->settings.maxCycles = std::min(orch_->settings.maxCycles, 4);
@@ -315,6 +339,7 @@ bool App::init() {
         std::error_code ec;
         fs::create_directories(dataDir, ec);
     }
+    dataDir_ = util::pathToUtf8(dataDir);
     settingsPath_ = util::pathToUtf8(dataDir / "settings.json");
     usagePath_ = util::pathToUtf8(dataDir / "usage.json");
     iniPath_ = util::pathToUtf8(dataDir / "layout.ini");

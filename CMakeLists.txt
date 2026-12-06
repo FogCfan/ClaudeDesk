@@ -87,6 +87,7 @@ add_library(desk_core STATIC
     src/claude/RoutingStats.cpp
     src/claude/LocalLane.cpp
     src/claude/QuotaPacer.cpp
+    src/claude/LocalRuntime.cpp
     src/workspace/Workspace.cpp
     src/app/Settings.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
@@ -117,6 +118,7 @@ add_executable(ClaudeDesk
     src/ui/Dashboard.cpp
     src/ui/Attention.cpp
     src/ui/OrchestratorPanel.cpp
+    src/ui/LocalModesPanel.cpp
     src/ui/DesignerPanel.cpp
     src/ui/Tutorial.cpp
     src/ui/LoginPanel.cpp
