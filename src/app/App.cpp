@@ -67,6 +67,8 @@ int App::run(int argc, char** argv) {
         else if (a == "--horizon") optHorizon_ = next();
         else if (a == "--budget") optBudget_ = next();
         else if (a == "--max-wait") optMaxWait_ = std::atof(next().c_str());
+        else if (a == "--margin") optMargin_ = std::atof(next().c_str());
+        else if (a == "--reserve") optReserve_ = std::atof(next().c_str());
         else if (a == "--size") std::sscanf(next().c_str(), "%dx%d", &optW, &optH);
     }
     if (!init()) return 1;
@@ -220,6 +222,8 @@ int App::run(int argc, char** argv) {
             auto& lm = orch_->settings.localModes;
             lm.mode = claude::economyModeFromId(optEconomy_);
             if (!optHorizon_.empty()) lm.ultraLow.pacing.horizon = optHorizon_;
+            if (optMargin_ >= 0) lm.ultraLow.pacing.safetyMarginPct = optMargin_;
+            if (optReserve_ >= 0) lm.ultraLow.pacing.orchestratorReservePct = optReserve_;
         }
         if (orch_ && optTarget_ > 0) {
             // Plafond de la démonstration : visé par le pilote (ultra low) ET plafond dur de la fenêtre de 5 h.

@@ -530,6 +530,7 @@ private:
     double optTarget_ = 0;                // --target 90 : plafond visé (ultra low) et plafond de 5 h de l'orchestration
     std::string optBudget_;               // --budget low|medium|high|max : niveau de budget de l'orchestration
     double optMaxWait_ = 120;             // --max-wait <s> : attente maximale de la capture après --after
+    double optMargin_ = -1, optReserve_ = -1;  // --margin, --reserve : marge et réserve du pilote (points)
     bool orchShowPilotage_ = false;       // page Orchestrateur : sélectionner l'onglet « Pilotage »
     double optAfter_ = 3.0;
     std::string optPanel_;
