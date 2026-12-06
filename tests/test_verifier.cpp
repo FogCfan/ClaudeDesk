@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 
+#include "claude/Designer.h"
 #include "claude/Verifier.h"
 #include "util/Paths.h"
 
@@ -298,5 +299,47 @@ TEST_CASE("vérification : vrai projet CMake" * doctest::skip(std::getenv("CLAUD
         while (!v.done()) v.tick();
         CHECK_FALSE(v.result().success());
         MESSAGE(v.result().summary);
+    }
+}
+
+// Gabarit d'acceptation du Designer (modes d'économie) compilé pour de vrai contre les sources d'un projet.
+TEST_CASE("vérification : tests cachés du gabarit Designer" * doctest::skip(std::getenv("CLAUDEDESK_REAL_BUILD") == nullptr)) {
+    TempDir d;
+    ProjectDesign design = demoDesign(ProjectKind::Software);
+    design.economyMode = "ultra_low";
+    for (auto& f : scaffoldFiles(design, false, false, false)) d.write(f.path, f.content);
+    d.write("CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.20)\nproject(p CXX)\nenable_testing()\nadd_library(lib src/lib.cpp)\n"
+            "add_executable(app src/main.cpp)\ntarget_link_libraries(app lib)\n"
+            "add_executable(t tests/t.cpp)\ntarget_link_libraries(t lib)\nadd_test(NAME t COMMAND t)\n");
+    d.write("tests/t.cpp", "int twice(int);\nint main() { return twice(2) == 4 ? 0 : 1; }\n");
+    d.write("src/lib.h", "int twice(int x);\n");
+    d.write("src/lib.cpp", "#include \"lib.h\"\nint twice(int x) { return 2 * x; }\n");
+    d.write("src/main.cpp", "#include \"lib.h\"\nint main() { return twice(0); }\n");  // exclu des tests cachés
+    d.write(".claudedesk/acceptance/acc_twice.cpp", "#include \"lib.h\"\nint main() { return twice(21) == 42 ? 0 : 1; }\n");
+    d.write(".claudedesk/acceptance/acc_neg.cpp", "#include \"lib.h\"\nint main() { return twice(-3) == -6 ? 0 : 1; }\n");
+    VerifyRequest req;
+    req.projectDir = d.str();
+    req.frozenPaths = {"tests/"};
+    req.frozenBefore = hashFrozen(d.str(), req.frozenPaths);
+    req.hiddenTestsDir = ".claudedesk/acceptance/";
+    req.runHidden = true;
+    ProcessRunner run;
+    {
+        Verifier v(run, req);
+        while (!v.done()) v.tick();
+        MESSAGE(v.result().summary);
+        CHECK(v.result().success());
+        CHECK(v.result().hiddenTotal == 2);
+        CHECK(v.result().hiddenPassed == 2);
+    }
+    d.write("src/lib.cpp", "#include \"lib.h\"\nint twice(int x) { return x < 0 ? x : 2 * x; }\n");
+    {
+        Verifier v(run, req);
+        while (!v.done()) v.tick();
+        CHECK_FALSE(v.result().success());
+        CHECK(v.result().hiddenPassed == 1);
+        CHECK(v.result().summary.find("acc_neg") != std::string::npos);
+        CHECK(v.result().summary.find("twice(-3)") == std::string::npos);  // le contenu du test ne fuit pas
     }
 }

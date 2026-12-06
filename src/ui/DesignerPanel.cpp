@@ -255,6 +255,8 @@ void App::designerRun(bool refine) {
             claude::ProjectKind asked = claude::projectKindFromId(d.req.kind);
             if (asked != claude::ProjectKind::Auto && asked != claude::ProjectKind::Question) r.design.kind = d.req.kind;
             else if (refine && !d.design.kind.empty() && r.design.kind.empty()) r.design.kind = d.design.kind;
+            // Mode d'économie : choix de l'humain (la réponse de Claude ne le porte pas).
+            r.design.economyMode = refine && !d.design.empty() ? d.design.economyMode : d.req.economyMode;
             if (!d.design.empty()) {
                 d.history.push_back(d.design);
                 if (d.history.size() > 10) d.history.erase(d.history.begin());
@@ -453,6 +455,7 @@ void App::designerReset() {
     fresh.effort = designer_.effort;
     fresh.permissionMode = designer_.permissionMode;
     fresh.req.budget = designer_.req.budget;
+    fresh.req.economyMode = designer_.req.economyMode;
     fresh.req.kind = designer_.req.kind;
     fresh.req.allowQuestions = designer_.req.allowQuestions;
     fresh.openOrchestrator = designer_.openOrchestrator;
@@ -715,6 +718,18 @@ void App::drawDesignerPage() {
                 }
                 if (ui::segmented("##reqbudget", &cur, lbls, 4)) d.req.budget = kBudgets[cur].value, designerDirty_ = true;
                 dimWrapped(claude::budgetPresetSummary(claude::budgetPresetFromName(d.req.budget), subNow));
+            }
+            if (code || claude::projectKindFromId(d.req.kind) == claude::ProjectKind::Auto) {
+                ImGui::TextUnformatted("Économie de forfait");
+                ImGui::SameLine();
+                ui::helpMarker("Slow / Ultra low : une partie de l'implémentation est confiée au modèle LOCAL (serveur\n"
+                               "llama.cpp de C:\\llm). Le designer prévoit alors un agent qui écrit interfaces et tests\n"
+                               "d'abord, des modules courts, CTest, et les dossiers tests/ (figés) et\n"
+                               ".claudedesk/acceptance/ (tests cachés). Projets logiciels seulement ; défaut : Standard.");
+                const char* ids[] = {"standard", "slow", "ultra_low"};
+                const char* lbls[] = {"Standard", "Slow", "Ultra low"};
+                int cur = d.req.economyMode == "slow" ? 1 : d.req.economyMode == "ultra_low" ? 2 : 0;
+                if (ui::segmented("##reqeconomy", &cur, lbls, 3)) d.req.economyMode = ids[cur], designerDirty_ = true;
             }
             dirtyIf(ui::checkboxWrapped("Claude peut d'abord poser des questions", &d.req.allowQuestions,
                                         "S'il manque une information qui change vraiment la conception (plateforme, langage,\n"

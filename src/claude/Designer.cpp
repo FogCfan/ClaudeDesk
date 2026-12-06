@@ -135,6 +135,31 @@ std::string DesignQuestion::answer() const {
     return {};
 }
 
+std::string economyDesignRules(const std::string& economyMode) {
+    EconomyMode m = economyModeFromId(economyMode);
+    if (m == EconomyMode::Standard) return {};
+    std::string p = std::string("## Mode d'économie : ") + economyModeLabel(m) + "\n";
+    p += m == EconomyMode::UltraLow
+             ? "- L'implémentation sera faite surtout par un modèle LOCAL (Qwen, sur la machine de l'humain) ; Claude "
+               "n'intervient qu'en escalade, quand le modèle local échoue, et selon une courbe de consommation du forfait.\n"
+             : "- Une partie de l'implémentation ira à un modèle LOCAL (Qwen, sur la machine de l'humain) quand c'est "
+               "rentable ; le reste et les échecs reviennent aux agents Claude.\n";
+    p += R"RULES(- Le modèle local ne voit que les fichiers de sa tâche : il implémente une fonction ou un module derrière une
+  interface DÉJÀ écrite, compile et lance les tests. Il ne conçoit pas d'architecture et ne touche jamais aux tests.
+- Prévois un agent « Tests » (ex. « 01 Interfaces et tests », sonnet) qui écrit AVANT l'implémentation les en-têtes
+  (interfaces) et les tests : tests unitaires dans `tests/` (figés : personne d'autre ne les modifie) et tests
+  d'acceptation cachés dans `.claudedesk/acceptance/` (un fichier .cpp par test, avec main(), compilé contre
+  `src/` par le CMakeLists.txt fourni). Les autres agents possèdent les modules et reprennent ce que le local rate.
+- Le projet doit être vérifiable automatiquement : CMake + CTest, `enable_testing()`, avertissements = erreurs
+  acceptés, sources dans `src/`, en-têtes dans `src/` ou `include/`, un `main.cpp` séparé de la logique.
+- Découpe en petits modules aux interfaces nettes (quelques centaines de lignes par fichier, entrées et sorties
+  simples) : c'est ce qui permet au modèle local de réussir. Évite les dépendances lourdes et le code d'interface
+  graphique dans les modules à confier au local.
+- conventions : la commande de build et de tests ; objective et milestones : « tests qui passent » à chaque jalon.
+)RULES";
+    return p;
+}
+
 std::string designPrompt(const DesignRequest& r) {
     std::string p = "# Rôle : DESIGNER DE PROJET (ClaudeDesk)\n"
                     "Tu conçois un projet ET l'équipe d'agents Claude Code qui va le réaliser, pilotée par l'orchestrateur "
@@ -163,6 +188,7 @@ std::string designPrompt(const DesignRequest& r) {
     p += kSchema;
     p += "\n\n";
     p += kTeamRules;
+    if (std::string e = economyDesignRules(r.economyMode); !e.empty()) p += "\n\n" + e;
     return p;
 }
 
@@ -187,6 +213,8 @@ std::string refinePrompt(const DesignRequest& r, const ProjectDesign& current, c
     p += kSchema;
     p += "\n\n";
     p += kTeamRules;
+    if (std::string e = economyDesignRules(current.economyMode != "standard" ? current.economyMode : r.economyMode); !e.empty())
+        p += "\n\n" + e;
     return p;
 }
 
@@ -293,6 +321,7 @@ ProjectDesign designFromJson(const json& d) {
     std::string b = lower(str(d, "budget"));
     if (b == "low" || b == "medium" || b == "high" || b == "max") out.budget = b;
     out.visualChecks = d.value("visualChecks", true);
+    out.economyMode = economyModeId(economyModeFromId(str(d, "economyMode")));
     if (d.contains("agents") && d["agents"].is_array())
         for (auto& a : d["agents"]) {
             DesignAgent ag = agentFromJson(a);
@@ -444,6 +473,39 @@ std::vector<ScaffoldFile> scaffoldFiles(const ProjectDesign& d, bool claudeMd, b
     if (agentDocs)
         for (auto& a : d.agents)
             v.push_back({"docs/agents/" + slugFile(a.name) + ".md", "# " + a.name + "\n\n" + agentNotes(a)});
+    // Modes d'économie (logiciel) : emplacements des tests figés et cachés, vérifiés par ClaudeDesk (Verifier).
+    if (economyModeFromId(d.economyMode) != EconomyMode::Standard && kind == ProjectKind::Software) {
+        v.push_back({"tests/README.md", R"MD(# Tests
+
+Tests unitaires du projet, lancés par `ctest`. **Figés** : seul l'agent chargé des tests les écrit ; aucun autre
+exécutant (agents Claude, modèle local) ne peut les modifier — ClaudeDesk compare leurs empreintes avant et après
+chaque tentative, et rejette toute modification.
+)MD"});
+        v.push_back({".claudedesk/acceptance/CMakeLists.txt", R"CM(# Tests d'acceptation cachés (ClaudeDesk, modes slow / ultra low).
+# Un fichier .cpp par test, avec main() (code de retour non nul = échec), compilé contre les sources du projet.
+# ClaudeDesk configure ce dossier avec -DPROJECT_DIR=<dossier du projet> ; les exécutants ne voient que le nom
+# des tests en échec, jamais leur contenu.
+cmake_minimum_required(VERSION 3.20)
+project(acceptance CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT DEFINED PROJECT_DIR)
+    message(FATAL_ERROR "PROJECT_DIR manquant : -DPROJECT_DIR=<dossier du projet>")
+endif()
+file(TO_CMAKE_PATH "${PROJECT_DIR}" PROJECT_DIR)  # C:\x\y -> C:/x/y (glob et filtre ci-dessous)
+enable_testing()
+file(GLOB_RECURSE ACC_SOURCES CONFIGURE_DEPENDS "${PROJECT_DIR}/src/*.cpp")
+list(FILTER ACC_SOURCES EXCLUDE REGEX "/main\\.cpp$")
+file(GLOB ACC_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
+foreach(t ${ACC_TESTS})
+    get_filename_component(n ${t} NAME_WE)
+    add_executable(${n} ${t} ${ACC_SOURCES})
+    target_include_directories(${n} PRIVATE "${PROJECT_DIR}/src" "${PROJECT_DIR}/include")
+    add_test(NAME ${n} COMMAND ${n})
+endforeach()
+)CM"});
+        v.push_back({".gitignore", "build/\n.claudedesk/build/\n_captures/\n"});
+    }
     return v;
 }
 
@@ -476,6 +538,8 @@ void applyDesign(const ProjectDesign& d, OrchestratorSettings& s) {
     s.browserAgents.clear();
     for (auto& a : d.agents)
         if (a.browser) s.browserAgents.push_back(a.name);
+    // Mode d'économie choisi dans le Designer ; vérification par défaut (tests/ figés, .claudedesk/acceptance/ cachés).
+    s.localModes.mode = economyModeFromId(d.economyMode);
 }
 
 json toJson(const ProjectDesign& d) {
@@ -485,7 +549,7 @@ json toJson(const ProjectDesign& d) {
                           {"model", a.model}, {"effort", a.effort},   {"browser", a.browser}});
     return {{"kind", d.kind},       {"name", d.name},               {"summary", d.summary},         {"stack", d.stack},
             {"objective", d.objective}, {"milestones", d.milestones}, {"conventions", d.conventions},
-            {"budget", d.budget},   {"visualChecks", d.visualChecks}, {"agents", agents}};
+            {"budget", d.budget},   {"visualChecks", d.visualChecks}, {"economyMode", d.economyMode}, {"agents", agents}};
 }
 
 json toJson(const DesignQuestion& q) {
@@ -514,7 +578,7 @@ json DesignerDraft::toJson() const {
             {"request",
              {{"kind", req.kind}, {"description", req.description}, {"folder", req.folder}, {"analyzeFolder", req.analyzeFolder},
               {"tech", req.tech}, {"constraints", req.constraints}, {"teamSize", req.teamSize}, {"budget", req.budget},
-              {"allowQuestions", req.allowQuestions}, {"answered", ans}, {"clarifications", req.clarifications}}},
+              {"economyMode", req.economyMode}, {"allowQuestions", req.allowQuestions}, {"answered", ans}, {"clarifications", req.clarifications}}},
             {"questions", qs},
             {"design", claude::toJson(design)},
             {"history", hist},
@@ -546,6 +610,7 @@ void DesignerDraft::fromJson(const json& j) {
         req.constraints = r.value("constraints", "");
         req.teamSize = std::clamp(r.value("teamSize", 0), 0, 3);
         req.budget = r.value("budget", "medium");
+        req.economyMode = economyModeId(economyModeFromId(r.value("economyMode", "standard")));
         req.allowQuestions = r.value("allowQuestions", true);
         req.answered.clear();
         for (auto& q : r.value("answered", json::array())) req.answered.push_back(questionFromJson(q));

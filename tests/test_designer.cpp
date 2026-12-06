@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include "claude/Designer.h"
 
 using namespace claude;
@@ -157,4 +159,60 @@ TEST_CASE("designer : précisions dans le prompt et le brouillon") {
     DesignerDraft e;
     e.fromJson(d.toJson());
     CHECK(e.req.clarifications == "Pas de service en ligne.");
+}
+
+TEST_CASE("designer : mode d'économie (slow / ultra low)") {
+    DesignRequest r;
+    r.description = "Une bibliothèque de géométrie";
+    CHECK(designPrompt(r).find("Mode d'économie") == std::string::npos);  // standard : prompt inchangé
+    CHECK(economyDesignRules("standard").empty());
+    r.economyMode = "ultra_low";
+    std::string p = designPrompt(r);
+    CHECK(p.find("Mode d'économie") != std::string::npos);
+    CHECK(p.find(".claudedesk/acceptance/") != std::string::npos);
+    CHECK(p.find("agent « Tests »") != std::string::npos);
+    CHECK(economyDesignRules("slow").find("quand c'est rentable") != std::string::npos);
+
+    ProjectDesign d = demoDesign(ProjectKind::Software);
+    auto paths = [](const std::vector<ScaffoldFile>& v) {
+        std::vector<std::string> out;
+        for (auto& f : v) out.push_back(f.path);
+        return out;
+    };
+    auto has = [&](const std::vector<ScaffoldFile>& v, const std::string& p) {
+        auto ps = paths(v);
+        return std::find(ps.begin(), ps.end(), p) != ps.end();
+    };
+    CHECK_FALSE(has(scaffoldFiles(d, true, true, true), ".claudedesk/acceptance/CMakeLists.txt"));  // standard
+    d.economyMode = "slow";
+    auto files = scaffoldFiles(d, false, false, false);
+    CHECK(has(files, "tests/README.md"));
+    CHECK(has(files, ".claudedesk/acceptance/CMakeLists.txt"));
+    CHECK(has(files, ".gitignore"));
+    for (auto& f : files)
+        if (f.path == ".claudedesk/acceptance/CMakeLists.txt") {
+            CHECK(f.content.find("PROJECT_DIR") != std::string::npos);
+            CHECK(f.content.find("\"/main\\\\.cpp$\"") != std::string::npos);  // CMake : \\. dans une chaîne
+        }
+    ProjectDesign doc = demoDesign(ProjectKind::Document);
+    doc.economyMode = "ultra_low";
+    CHECK_FALSE(has(scaffoldFiles(doc, false, false, false), ".gitignore"));  // logiciel seulement
+
+    OrchestratorSettings s;
+    applyDesign(d, s);
+    CHECK(s.localModes.mode == EconomyMode::Slow);
+    CHECK(s.localModes.verification.hiddenTestsDir == ".claudedesk/acceptance/");
+    d.economyMode = "standard";
+    applyDesign(d, s);
+    CHECK(s.localModes.mode == EconomyMode::Standard);
+
+    // Persistance (conception et brouillon)
+    d.economyMode = "ultra_low";
+    CHECK(designFromJson(toJson(d)).economyMode == "ultra_low");
+    CHECK(designFromJson(nlohmann::json{{"name", "x"}}).economyMode == "standard");
+    DesignerDraft dr;
+    dr.req.economyMode = "slow";
+    DesignerDraft back;
+    back.fromJson(dr.toJson());
+    CHECK(back.req.economyMode == "slow");
 }

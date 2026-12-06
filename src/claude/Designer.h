@@ -37,6 +37,7 @@ struct ProjectDesign {
     std::vector<DesignAgent> agents;
     std::string budget = "medium";  // low | medium | high | max
     bool visualChecks = true;
+    std::string economyMode = "standard";  // standard | slow | ultra_low (choix de l'humain, recopié de la demande)
 
     bool empty() const { return name.empty() && agents.empty() && objective.empty(); }
 };
@@ -60,6 +61,7 @@ struct DesignRequest {
     std::string constraints;
     int teamSize = 0;          // 0 auto, 1 petite (2–3), 2 moyenne (4–6), 3 grande (7–10)
     std::string budget = "medium";
+    std::string economyMode = "standard";  // standard | slow | ultra_low : voie locale (docs/local-modes)
     bool allowQuestions = true;
     std::vector<DesignQuestion> answered;  // questions de clarification déjà répondues
     std::string clarifications;            // « Précisions » libres ajoutées à l'étape Clarifier
@@ -75,6 +77,9 @@ struct DesignResponse {
 };
 
 std::string designPrompt(const DesignRequest& req);
+// Consignes de conception d'un mode d'économie (slow / ultra low) : agent de tests, modules courts, CTest, tests
+// figés et cachés. Vide en mode standard.
+std::string economyDesignRules(const std::string& economyMode);
 std::string refinePrompt(const DesignRequest& req, const ProjectDesign& current, const std::string& feedback);
 DesignResponse parseDesignResponse(const std::string& text);
 
@@ -90,7 +95,8 @@ struct DesignCheck {
 DesignCheck checkDesign(const ProjectDesign& d);
 // (noms nettoyés par cleanAgentName, de l'orchestrateur)
 
-// Fichiers de départ du dépôt (chemins relatifs) : CLAUDE.md, docs/PLAN.md, docs/agents/<agent>.md.
+// Fichiers de départ du dépôt (chemins relatifs) : CLAUDE.md, docs/PLAN.md, docs/agents/<agent>.md ; en mode slow /
+// ultra low (logiciel) : tests/README.md, .claudedesk/acceptance/CMakeLists.txt, .gitignore.
 struct ScaffoldFile {
     std::string path;
     std::string content;
