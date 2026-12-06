@@ -208,6 +208,8 @@ struct FakeHost : OrchestratorHost {
         return nid;
     }
     int64_t now() override { return t; }
+    std::string projDir;
+    std::string projectDir() override { return projDir; }
     void interrupt(const std::string& id) override { interrupted.push_back(id); }
     std::map<std::string, std::vector<FileEdit>> edits;
     std::vector<FileEdit> editsSince(const std::string& id, int64_t since) override {
@@ -2050,4 +2052,73 @@ TEST_CASE("orchestrateur : compte rendu = message final, et fichiers modifiés p
     o.tick(h);
     for (auto& t : o.tasks)
         if (t.agent == "03 Check") CHECK(o.toJson()["tasks"][0]["files"][0][0] == "build/pytest.txt");
+}
+
+TEST_CASE("orchestrateur : tâches typées (@@TACHE_LOCALE), tests d'abord") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "Parser";
+    o.settings.maxParallel = 3;
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("@@TACHE_LOCALE") != std::string::npos);
+
+    h.answer("brain",
+             "@@TACHE_LOCALE\n{\"id\":\"tests_p\",\"type\":\"write_tests\",\"agent\":\"03 Check\",\"goal\":\"Tests du parser\","
+             "\"write\":[\"tests/test_p.cpp\"],\"criterion\":\"compile\"}\n@@FIN\n"
+             "@@TACHE_LOCALE\n{\"id\":\"impl_p\",\"type\":\"impl_function\",\"agent\":\"02 Build\",\"goal\":\"parse()\","
+             "\"write\":[\"src/p.cpp\"],\"criterion\":\"tests verts\",\"depends_on\":[\"tests_p\"]}\n@@FIN\n"
+             "@@TACHE_LOCALE\n{\"id\":\"vague\",\"type\":\"impl_module\",\"agent\":\"01\",\"goal\":\"tout\",\"write\":[\"a.cpp\"]}\n@@FIN\n");
+    o.tick(h);
+    CHECK(o.state == OrchState::Working);
+    REQUIRE(o.tasks.size() == 3);
+    // Les tests partent ; l'implémentation attend ; la tâche sans critère est refusée.
+    REQUIRE(h.convs["conv:03 Check"].received.size() == 1);
+    CHECK(h.convs["conv:03 Check"].received[0].find("CACHÉS") != std::string::npos);
+    CHECK(h.convs.count("conv:02 Build") == 0);
+    CHECK(o.tasks[2].failed);
+    CHECK(o.tasks[2].report.find("critère de fin OBJECTIF") != std::string::npos);
+    CHECK(o.localTaskTypes.size() == 2);
+
+    // Sauvegarde / reprise en plein travail : les tâches typées et leurs dépendances survivent.
+    Orchestrator copy;
+    copy.fromJson(o.toJson());
+    CHECK(copy.localTaskTypes == o.localTaskTypes);
+    REQUIRE(copy.tasks.size() == 3);
+    CHECK(copy.tasks[1].localId == "impl_p");
+    CHECK(copy.tasks[1].localDeps == std::vector<std::string>{"tests_p"});
+
+    h.answer("conv:03 Check", "Fait : tests écrits.");
+    o.tick(h);
+    CHECK(o.localTaskDone["tests_p"]);
+    REQUIRE(h.convs["conv:02 Build"].received.size() == 1);
+    const std::string& msg = h.convs["conv:02 Build"].received[0];
+    CHECK(msg.find("**Tâche impl_p**") != std::string::npos);
+    CHECK(msg.find("Tests figés") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : tâche typée dont les tests ont échoué, mode standard inchangé") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.localModes.mode = EconomyMode::Slow;
+    REQUIRE(o.start(h));
+    h.answer("brain",
+             "@@TACHE_LOCALE\n{\"id\":\"t\",\"type\":\"write_tests\",\"agent\":\"03\",\"goal\":\"g\",\"write\":[\"tests/a.cpp\"],"
+             "\"criterion\":\"c\"}\n@@FIN\n@@TACHE_LOCALE\n{\"id\":\"i\",\"type\":\"fix_bug\",\"agent\":\"02\",\"goal\":\"g\","
+             "\"write\":[\"src/a.cpp\"],\"criterion\":\"c\",\"depends_on\":[\"t\"]}\n@@FIN\n");
+    o.tick(h);
+    h.convs["conv:03 Check"].st.busy = false;  // processus arrêté sans tour terminé : échec
+    o.tick(h);
+    CHECK_FALSE(o.localTaskDone["t"]);
+    REQUIRE(o.tasks.size() == 2);
+    CHECK(o.tasks[1].failed);
+    CHECK(o.tasks[1].report.find("« t » a échoué") != std::string::npos);
+    CHECK(h.convs.count("conv:02 Build") == 0);
+
+    FakeHost h2;
+    Orchestrator s;
+    s.settings.objective = "x";
+    REQUIRE(s.start(h2));
+    CHECK(h2.brainPrompt.find("@@TACHE_LOCALE") == std::string::npos);
 }

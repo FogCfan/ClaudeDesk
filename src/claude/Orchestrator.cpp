@@ -136,7 +136,8 @@ int indentOf(const std::string& line) {
 
 // Une réponse du cerveau qui change la suite (sinon : simple discussion avec l'humain).
 bool hasDirectives(const Directives& d) {
-    return !d.delegations.empty() || !d.newAgents.empty() || d.needHuman || d.finished || d.pause;
+    return !d.delegations.empty() || !d.newAgents.empty() || !d.localTasks.empty() || !d.localTaskErrors.empty() ||
+           d.needHuman || d.finished || d.pause;
 }
 
 // « - [ ] x », « - [x] x », « [ ] x » : choix explicite.
@@ -293,6 +294,13 @@ std::vector<HumanQuestion> splitQuestions(const std::string& body) {
 namespace {
 // « @@NOUVEL_AGENT », « @@NOUVEL AGENT », « @@CRÉER_AGENT »…
 bool newAgentKey(const std::string& k) { return util::startsWith(k, "@@nouvel") || util::startsWith(k, "@@creer"); }
+// « @@TACHE_LOCALE », « @@TÂCHE LOCALE », « @@LOCAL_TASK ».
+bool localTaskKey(const std::string& k) {
+    std::string s = k;
+    util::replaceAll(s, "Â", "a");  // toLower ne touche pas aux lettres accentuées
+    util::replaceAll(s, "â", "a");
+    return util::startsWith(s, "@@tache") || util::startsWith(s, "@@local");
+}
 // Nom après le mot-clé ; « @@NOUVEL AGENT 09 Interface » laisse « AGENT 09 Interface » : on retire « agent ».
 std::string newAgentName(const std::string& line) {
     std::string n = afterKeyword(line);
@@ -323,7 +331,7 @@ std::string cleanAgentName(const std::string& name) {
 
 Directives parseDirectives(const std::string& text) {
     Directives d;
-    enum class Mode { None, Delegate, Human, Done, Wait, Pause, NewAgent } mode = Mode::None;
+    enum class Mode { None, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask } mode = Mode::None;
     Delegation cur;
     std::string newName;
     std::string body;
@@ -358,6 +366,13 @@ Directives parseDirectives(const std::string& text) {
                 d.summary += (d.summary.empty() ? "" : "\n\n") + b;
                 break;
             case Mode::Wait: d.wait = true; break;
+            case Mode::LocalTask: {
+                LocalTask t;
+                std::string err;
+                if (parseLocalTask(b, t, err)) d.localTasks.push_back(std::move(t));
+                else d.localTaskErrors.push_back(err + (b.empty() ? "" : " : " + util::firstLine(b, 120)));
+                break;
+            }
             case Mode::None: break;
         }
         mode = Mode::None;
@@ -385,6 +400,12 @@ Directives parseDirectives(const std::string& text) {
                 flush();
                 mode = Mode::NewAgent;
                 newName = newAgentName(t);
+                continue;
+            }
+            if (localTaskKey(k)) {
+                flush();
+                mode = Mode::LocalTask;
+                body = afterKeyword(t) + "\n";
                 continue;
             }
             if (util::startsWith(k, "@@humain")) {
@@ -594,6 +615,7 @@ std::vector<TextSegment> splitDirectiveSegments(const std::string& text) {
             }
             if (util::startsWith(k, "@@deleguer")) kind = TextSegment::Delegate;
             else if (newAgentKey(k)) kind = TextSegment::NewAgent;
+            else if (localTaskKey(k)) kind = TextSegment::LocalTask;
             else if (util::startsWith(k, "@@humain")) kind = TextSegment::Human;
             else if (util::startsWith(k, "@@termine")) kind = TextSegment::Done;
             else if (util::startsWith(k, "@@attendre")) kind = TextSegment::Wait;
@@ -1028,6 +1050,7 @@ std::string Orchestrator::brainPrompt() const {
         for (auto& a : settings.browserAgents) p += "- " + a + "\n";
         p += "Eux seuls peuvent ouvrir une page web dans Chrome (rendu, clics, console, captures).";
     }
+    p += localModesBrainRules(settings.localModes);
     return p;
 }
 
@@ -1977,7 +2000,7 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     if (!st.exists || st.busy || st.turns <= brainTurnsAtSend_) return;
     spentUsd += std::max(0.0, st.costUsd - brainCostAtSend_);
     Directives d = parseDirectives(st.lastText);
-    if (!d.needHuman && d.delegations.empty()) {
+    if (!d.needHuman && d.delegations.empty() && d.localTasks.empty() && d.localTaskErrors.empty()) {
         brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
         brainCostAtSend_ = st.costUsd;
         if (d.finished && !util::trim(d.summary).empty()) finalSummary = d.summary;
@@ -1993,6 +2016,7 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
 void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& text) {
     Directives d = parseDirectives(text);
     changed = true;
+    absorbLocalTasks(h, d);
     brainSeenTurns_ = h.status(brainConvId).turns;
     // Propositions restées sans décision par le formulaire (l'humain a répondu dans la conversation) : caduques.
     for (auto& a : pendingAgents)
@@ -2068,6 +2092,41 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     delegate(h, d.delegations, true);
 }
 
+void Orchestrator::absorbLocalTasks(OrchestratorHost& h, Directives& d) {
+    if (d.localTasks.empty() && d.localTaskErrors.empty()) return;
+    LocalTaskContext ctx;
+    ctx.taskTypes = localTaskTypes;
+    ctx.taskDone = localTaskDone;
+    for (auto& a : h.agents()) ctx.agents.push_back(a.name);
+    ctx.frozenTestsExist = frozenTestsExist(h.projectDir(), settings.localModes.verification.frozenPaths);
+    for (auto& err : d.localTaskErrors) {
+        Delegation del;
+        del.localId = "?";
+        del.rejected = "- " + err + "\nRéécris le bloc : un objet JSON valide entre @@TACHE_LOCALE et @@FIN.";
+        d.delegations.push_back(del);
+    }
+    for (LocalTask& t : d.localTasks) {
+        Delegation del;
+        del.localId = t.id.empty() ? "?" : t.id;
+        del.localType = t.type;
+        del.agent = t.agent;
+        std::vector<std::string> errs = validateLocalTask(t, settings.localModes, ctx);
+        if (!errs.empty()) {
+            for (auto& e : errs) del.rejected += "- " + e + "\n";
+            d.delegations.push_back(del);
+            continue;
+        }
+        if (del.agent.empty() && !ctx.agents.empty()) del.agent = ctx.agents.front();
+        del.task = localTaskAgentMessage(t, settings.localModes);
+        del.localDeps = t.dependsOn;
+        ctx.taskTypes[t.id] = t.type;  // une tâche du même bloc peut dépendre d'une tâche précédente
+        localTaskTypes[t.id] = t.type;
+        d.delegations.push_back(del);
+    }
+    d.localTasks.clear();
+    d.localTaskErrors.clear();
+}
+
 void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& dels, bool reportFailures) {
     std::vector<AgentInfo> ag = h.agents();
     std::vector<std::string> names;
@@ -2089,8 +2148,16 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         t.model = del.model;
         t.effort = del.effort;
         t.modelChosen = !del.model.empty();
+        t.localId = del.localId;
+        t.localType = del.localType;
+        t.localDeps = del.localDeps;
         int idx = matchAgent(del.agent, names);
-        if (idx < 0) {
+        if (!del.rejected.empty()) {
+            t.agent = del.agent.empty() ? "(tâche " + del.localId + ")" : del.agent;
+            t.done = t.failed = true;
+            t.report = "Tâche « " + del.localId + " » refusée :\n" + del.rejected;
+            addLog(&h, "Tâche « " + del.localId + " » refusée : " + util::firstLine(del.rejected, 120), true);
+        } else if (idx < 0) {
             t.agent = del.agent;
             t.done = t.failed = true;
             if (int p = matchAgent(del.agent, proposed); p >= 0) {
@@ -2137,6 +2204,23 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             return;
         }
         if (active >= std::max(1, settings.maxParallel)) break;
+        if (!t.localDeps.empty()) {  // tâche typée : ses tâches préalables (les tests) d'abord
+            bool waiting = false;
+            std::string failedDep;
+            for (auto& dep : t.localDeps) {
+                auto it = localTaskDone.find(dep);
+                if (it == localTaskDone.end()) waiting = true;
+                else if (!it->second) failedDep = dep;
+            }
+            if (!failedDep.empty()) {
+                t.done = t.failed = true;
+                t.report = "Non envoyée : la tâche préalable « " + failedDep + " » a échoué.";
+                localTaskDone[t.localId] = false;
+                changed = true;
+                continue;
+            }
+            if (waiting) continue;
+        }
         bool agentBusy = false;
         for (auto& o : tasks)
             if (&o != &t && o.agent == t.agent && o.sent && !o.done) agentBusy = true;
@@ -2277,6 +2361,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             t.report = "(le processus de l'agent s'est arrêté avant la fin du tour)";
             addLog(&h, t.agent + " : processus arrêté.", true);
         }
+        if (!t.localId.empty()) localTaskDone[t.localId] = !t.failed;
     }
 }
 
@@ -2470,7 +2555,9 @@ json Orchestrator::toJson() const {
                       {"callsAtSend", t.callsAtSend}, {"readAtSend", t.readAtSend}, {"writeAtSend", t.writeAtSend},
                       {"outAtSend", t.outAtSend}, {"calls", t.calls}, {"cacheRead", t.cacheRead},
                       {"cacheWrite", t.cacheWrite}, {"output", t.output}, {"contextEnd", t.contextEnd}, {"cost", t.cost},
-                      {"guardNote", t.guardNote}, {"followedUp", t.followedUp}});
+                      {"guardNote", t.guardNote}, {"followedUp", t.followedUp},
+                      {"localId", t.localId}, {"localType", t.localType},
+                      {"localDeps", t.localDeps}});
         json jf = json::array();
         for (auto& f : t.files) jf.push_back({f.path, f.time});
         if (!jf.empty()) jt.back()["files"] = jf;
@@ -2552,6 +2639,8 @@ json Orchestrator::toJson() const {
             {"qaHistory", jh},
             {"pendingAgents", ja},
             {"teamNotes", teamNotes_},
+            {"localTaskTypes", localTaskTypes},
+            {"localTaskDone", localTaskDone},
             {"brainTurnsAtSend", brainTurnsAtSend_},
             {"brainSeenTurns", brainSeenTurns_},
             {"brainCostAtSend", brainCostAtSend_},
@@ -2663,6 +2752,10 @@ void Orchestrator::fromJson(const json& j) {
         t.contextEnd = jt.value("contextEnd", (int64_t)0);
         t.cost = jt.value("cost", 0.0);
         t.guardNote = jt.value("guardNote", std::string());
+        t.localId = jt.value("localId", std::string());
+        t.localType = jt.value("localType", std::string());
+        for (auto& dep : jt.value("localDeps", json::array()))
+            if (dep.is_string()) t.localDeps.push_back(dep.get<std::string>());
         t.followedUp = jt.value("followedUp", false);
         for (auto& f : jt.value("files", json::array()))
             if (f.is_array() && f.size() == 2 && f[0].is_string() && f[1].is_number_integer())
@@ -2693,6 +2786,14 @@ void Orchestrator::fromJson(const json& j) {
     teamNotes_.clear();
     for (auto& n : j.value("teamNotes", json::array()))
         if (n.is_string()) teamNotes_.push_back(n.get<std::string>());
+    localTaskTypes.clear();
+    localTaskDone.clear();
+    if (j.contains("localTaskTypes") && j["localTaskTypes"].is_object())
+        for (auto& [k, v] : j["localTaskTypes"].items())
+            if (v.is_string()) localTaskTypes[k] = v.get<std::string>();
+    if (j.contains("localTaskDone") && j["localTaskDone"].is_object())
+        for (auto& [k, v] : j["localTaskDone"].items())
+            if (v.is_boolean()) localTaskDone[k] = v.get<bool>();
     qaHistory.clear();
     for (auto& jh : j.value("qaHistory", json::array()))
         qaHistory.push_back({jh.value("t", (int64_t)0), jh.value("q", std::string()), jh.value("a", std::string())});

@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include "claude/LocalModes.h"
+#include "claude/LocalTask.h"
 #include "claude/Transcript.h"
 
 namespace claude {
@@ -32,6 +33,9 @@ struct Delegation {
     std::string task;
     std::string model;   // demandé par le cerveau (« opus »…), vide = défaut
     std::string effort;  // low … max, vide = défaut
+    // Tâche typée (@@TACHE_LOCALE) : son id et son type ; `rejected` = refusée par la validation (motif).
+    std::string localId, localType, rejected;
+    std::vector<std::string> localDeps;  // tâches typées préalables (depends_on)
 };
 
 struct HumanQuestion {
@@ -58,7 +62,12 @@ struct Directives {
     bool needHuman = false;
     std::string question;                  // @@HUMAIN : texte brut complet
     std::vector<HumanQuestion> questions;  // @@HUMAIN : une entrée par bloc, options détectées
-    bool empty() const { return delegations.empty() && newAgents.empty() && !finished && !needHuman && !pause; }
+    std::vector<LocalTask> localTasks;     // @@TACHE_LOCALE (modes d'économie)
+    std::vector<std::string> localTaskErrors;  // blocs @@TACHE_LOCALE illisibles
+    bool empty() const {
+        return delegations.empty() && newAgents.empty() && localTasks.empty() && localTaskErrors.empty() && !finished &&
+               !needHuman && !pause;
+    }
 };
 
 // Un bloc @@HUMAIN qui n'est en réalité qu'une annonce de pause (« Orchestration en pause : quota presque épuisé…
@@ -97,7 +106,7 @@ std::vector<FileEdit> fileEditsSince(const std::vector<Entry>& entries, int64_t 
 
 // Découpe une réponse du cerveau pour l'affichage : texte libre et blocs de directives.
 struct TextSegment {
-    enum Kind { Text, Delegate, Human, Done, Wait, Pause, NewAgent } kind = Text;
+    enum Kind { Text, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask } kind = Text;
     std::string header;  // après le mot-clé (« 02 Build | modele=… »)
     std::string body;
 };
@@ -193,6 +202,8 @@ public:
         error = "création d'agents non prise en charge";
         return {};
     }
+    // Dossier racine du projet (dépôt) : tests figés, voie locale. "" = inconnu.
+    virtual std::string projectDir() { return {}; }
 };
 
 // Nom d'agent proposé par le cerveau, nettoyé (décorations Markdown, caractères interdits dans un nom de dossier,
@@ -331,6 +342,8 @@ struct OrchTask {
     int64_t cacheRead = 0, cacheWrite = 0, output = 0, contextEnd = 0;
     double cost = 0;            // coût de la tâche, en équivalent API ($), pour que le cerveau compare ses choix
     std::string guardNote;      // garde-fou déclenché (tâche interrompue) : pourquoi
+    std::string localId, localType;  // tâche typée (@@TACHE_LOCALE), vide sinon
+    std::vector<std::string> localDeps;  // envoyée seulement quand ces tâches typées ont réussi
     std::vector<FileEdit> files;  // fichiers modifiés pendant la tâche (relevés par ClaudeDesk)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
     bool sent = false, done = false, failed = false, notifiedHuman = false;
@@ -384,6 +397,9 @@ public:
     std::string brainConvId;
     std::map<std::string, std::string> agentConv;  // agent -> conversation utilisée
     std::vector<OrchTask> tasks;                   // tâches en cours, en file, ou terminées pas encore traitées par le cerveau
+    // Tâches typées déjà émises (id → type) et leur issue (id → réussie) : validation des dépendances (B4).
+    std::map<std::string, std::string> localTaskTypes;
+    std::map<std::string, bool> localTaskDone;
     std::deque<OrchLogEntry> log;                  // plus récent en dernier
     std::string finalSummary;
     std::string humanQuestion;                     // texte brut de la dernière question
@@ -488,6 +504,8 @@ private:
     // Crée les tâches d'un nouveau cycle et les envoie ; `reportFailures` : si aucune n'est valable et que personne ne
     // travaille, le compte rendu des échecs part aussitôt (sinon au prochain message au cerveau).
     void delegate(OrchestratorHost& h, const std::vector<Delegation>& dels, bool reportFailures);
+    // Tâches typées (@@TACHE_LOCALE) : validées puis converties en délégations (refusées : motif au cerveau).
+    void absorbLocalTasks(OrchestratorHost& h, Directives& d);
     void recapTeam(OrchestratorHost& h, const std::string& why);  // fin de phase (voir recapOnPhaseEnd)
     std::vector<std::string> teamNotes_;  // propositions refusées d'office, pas encore transmises au cerveau
     void addLog(OrchestratorHost* h, const std::string& text, bool important = false);

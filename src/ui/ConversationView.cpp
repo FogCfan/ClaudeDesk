@@ -1159,6 +1159,39 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
                 ImGui::TextDisabled("Répondez dans la carte en haut de la page.");
             }
             card.end();
+        } else if (sg.kind == claude::TextSegment::LocalTask) {
+            // Tâche typée des modes d'économie : id, type, fichiers, critère ; le JSON brut en infobulle.
+            claude::LocalTask lt;
+            std::string err;
+            const bool okTask = claude::parseLocalTask(sg.header + "\n" + sg.body, lt, err);
+            ImGui::Dummy(ImVec2(0, 2));
+            Card card(width - 8, pal.cardBg, true, okTask ? pal.link : pal.err);
+            if (!okTask) {
+                ImGui::TextColored(pal.err, "Tâche typée illisible");
+                ImGui::TextDisabled("%s", err.c_str());
+            } else {
+                ImGui::TextColored(pal.link, lt.isTestWriting() ? "✎ Tests" : "⚙ Tâche");
+                ImGui::SameLine();
+                ImGui::PushFont(fontBold, 0.0f);
+                ImGui::TextUnformatted(lt.id.c_str());
+                ImGui::PopFont();
+                ImGui::SameLine();
+                ui::badge(lt.type.c_str(), pal.dim);
+                if (!lt.agent.empty()) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("· %s", lt.agent.c_str());
+                }
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextUnformatted(lt.goal.c_str());
+                std::string files;
+                for (auto& w : lt.write) files += (files.empty() ? "" : ", ") + w;
+                if (!files.empty()) ImGui::TextDisabled("Écrit : %s", files.c_str());
+                if (!lt.criterion.empty()) ImGui::TextDisabled("Critère : %s", lt.criterion.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", util::truncateUtf8(sg.body, 1500).c_str());
+            card.end();
         } else if (sg.kind == claude::TextSegment::Wait) {
             ImGui::Dummy(ImVec2(0, 2));
             ImGui::TextColored(pal.dim, "⏳ Attend les comptes rendus des agents encore au travail");
