@@ -317,11 +317,12 @@ struct SlowHost : OrchestratorHost {
     std::map<std::string, std::vector<std::string>> received;
     explicit SlowHost(Bench& bench) : b(bench) {}
     std::vector<AgentInfo> agents() override { return {{"01 Tests", ""}, {"02 Code", ""}}; }
-    std::string openBrain(const std::string&, const std::string&, const std::vector<std::string>&) override {
+    std::string openBrain(const std::string&, const std::string&, const std::vector<std::string>&,
+                          const std::vector<std::string>&) override {
         st["brain"].exists = true;
         return "brain";
     }
-    std::string openAgent(const std::string& a, const std::string&) override {
+    std::string openAgent(const std::string& a, const std::string&, const std::string& = {}) override {
         st["conv:" + a].exists = true;
         return "conv:" + a;
     }

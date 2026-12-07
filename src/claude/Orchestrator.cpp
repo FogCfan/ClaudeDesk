@@ -59,6 +59,16 @@ void parseDelegationHeader(const std::string& header, Delegation& d) {
     d.agent = cleanName(bar == std::string::npos ? header : header.substr(0, bar));
     if (bar == std::string::npos) return;
     std::string params = header.substr(bar + 1);
+    // tests=a,b : motifs ctest (casse conservée), virgules → alternative de regex
+    if (size_t p = util::toLower(params).find("tests="); p != std::string::npos) {
+        size_t e = params.find_first_of(" \t|;", p + 6);
+        std::string v = util::trim(params.substr(p + 6, e == std::string::npos ? std::string::npos : e - p - 6));
+        for (char& c : v)
+            if (c == ',') c = '|';
+        while (!v.empty() && v.back() == '|') v.pop_back();
+        d.tests = v;
+        params.erase(p, (e == std::string::npos ? params.size() : e) - p);
+    }
     for (char& c : params)
         if (c == ',' || c == ';' || c == '|') c = ' ';
     for (const std::string& tok : util::split(params, ' ')) {
@@ -721,6 +731,44 @@ std::string kTokens(int64_t n) {
     return buf;
 }
 
+static size_t utf8Start(const std::string& s, size_t i) {  // recule sur le début d'un caractère UTF-8
+    while (i > 0 && i < s.size() && ((unsigned char)s[i] & 0xC0) == 0x80) --i;
+    return i;
+}
+
+std::string clipReport(const std::string& rep, size_t cap) {
+    if (rep.size() <= cap) return rep;
+    const std::string mark = "\n(… omis — texte complet dans la conversation de l'agent)\n";
+    if (cap > mark.size() + 200) cap -= mark.size();  // le marqueur compte dans le plafond
+    // Section structurée demandée (« **Commit** … **Fait** … ») : gardée entière si elle laisse un peu de place au début.
+    size_t tail = std::string::npos;
+    size_t f = rep.rfind("**Fait**");
+    if (f != std::string::npos) {
+        size_t c = rep.rfind("**Commit**", f);
+        if (c != std::string::npos && f - c < 400) f = c;
+        if (rep.size() - f + 200 <= cap) tail = f;
+    }
+    size_t head;
+    if (tail != std::string::npos) {
+        head = cap - (rep.size() - tail);
+    } else {
+        head = cap / 3;
+        tail = rep.size() - (cap - head);
+    }
+    head = utf8Start(rep, head);
+    tail = utf8Start(rep, tail);
+    if (tail <= head) return rep.substr(0, utf8Start(rep, cap));
+    return rep.substr(0, head) + mark + rep.substr(tail);
+}
+
+const std::vector<std::string>& brainReadCommands() {
+    static const std::vector<std::string> v = {
+        "Bash(git status:*)",         "Bash(git log:*)",           "Bash(git diff --stat:*)",
+        "Bash(git diff --name-only:*)", "Bash(git show --stat:*)", "Bash(gh run list:*)",
+        "Bash(gh run view:*)",          "Bash(git show orch/integration:*)"};
+    return v;
+}
+
 std::string rotationReason(const OrchestratorSettings& s, const ParticipantStatus& st, int tasksInConv, bool isBrain,
                            int64_t now, int64_t ttlSeconds, const std::string& nextModel, const std::string& nextEffort) {
     if (!s.contextRotation) return {};
@@ -976,7 +1024,8 @@ std::string Orchestrator::budgetNotes() const {
         if (settings.sessionShare > 0)
             n = "Budget de cette session de 5 h : " + pct(windowSpent) + " consommés sur " + pct(sessionAllowance()) +
                 " de la fenêtre alloués à l'orchestration (" + pct(settings.sessionShare) +
-                " de ce qui restait). Le budget se renouvelle à chaque nouvelle session.";
+                " de ce qui restait). Reste avant la cible : " + pct(std::max(0.0, sessionAllowance() - windowSpent)) +
+                " de la fenêtre. Le budget se renouvelle à chaque nouvelle session.";
         else
             n = "Budget : aucune limite fixée par l'utilisateur (consommé dans cette session : " + pct(windowSpent) +
                 " de la fenêtre de 5 h).";
@@ -1036,8 +1085,21 @@ std::string Orchestrator::budgetNotes() const {
 // ---------------------------------------------------------------------------
 
 std::vector<std::string> Orchestrator::brainTools() const {
-    if (settings.brainReadOnly) return {"Read", "Glob", "Grep"};
+    if (settings.brainReadOnly) return {"Read", "Glob", "Grep", "Bash"};
     return {};
+}
+
+// Lecture seule : Bash n'est là que pour les commandes de consultation (état du dépôt, CI). En mode dontAsk, toute
+// autre commande est refusée sans question (vérifié : `git status` passe, `cmake --version` est refusé). Sans ce
+// mode, le classifieur du mode auto aurait pu laisser passer un build. Avant : l'orchestrateur de Harvest finissait
+// « à l'aveugle », sans savoir si un commit était poussé ni si la CI était verte.
+std::vector<std::string> Orchestrator::brainAllowRules() const {
+    if (settings.brainReadOnly) return brainReadCommands();
+    return {};
+}
+
+std::string Orchestrator::brainPermissionMode() const {
+    return settings.brainReadOnly ? "dontAsk" : settings.brainMode;
 }
 
 int64_t Orchestrator::cacheTtlSeconds() const {
@@ -1046,7 +1108,8 @@ int64_t Orchestrator::cacheTtlSeconds() const {
 }
 
 std::string Orchestrator::brainPrompt() const {
-    std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind);
+    std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
+                                 settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds);
     if (!settings.browserAgents.empty()) {
         p += "\n\n## Agents équipés du navigateur (🌐)\n";
         for (auto& a : settings.browserAgents) p += "- " + a + "\n";
@@ -1074,14 +1137,19 @@ bool Orchestrator::isBrowserAgent(const std::string& agent) const {
 }
 
 std::string Orchestrator::systemPrompt(bool brainReadOnly, bool canCreateAgents, bool visualChecks,
-                                      const std::string& projectKind) {
+                                      const std::string& projectKind, const std::string& agentGit, bool isolation,
+                                      int maxFixRounds) {
     const ProjectKind kind = projectKindFromId(projectKind);
     const std::string folder = projectFolderWord(kind);
     std::string role = brainReadOnly
         ? "Tu ne réalises pas le travail toi-même : tu planifies, tu délègues, tu contrôles et tu décides de la suite. Tes outils sont en "
-          "LECTURE SEULE (Read, Glob, Grep) : tu ne lances ni tests, ni build, ni commandes. Pour exécuter une vérification, "
-          "confie-la à un agent (souvent haiku, effort low : « lance X, rends le résultat en 5 lignes »), ou exige dans la "
-          "tâche elle-même la preuve (commande lancée + résultat résumé)."
+          "LECTURE SEULE (Read, Glob, Grep) : tu ne lances ni tests, ni build. Seules exceptions, des commandes de "
+          "consultation : `git status`, `git log`, `git diff --stat`, `git diff --name-only`, `git show --stat`, "
+          "`gh run list`, `gh run view` (sans --log) ; toute autre commande est refusée. Sers-t'en pour constater toi-même "
+          "l'état du dépôt (commit fait, fichiers modifiés) et de la CI, avec des sorties courtes (`-n 5`, `--oneline`, "
+          "`--short`), plutôt que de déléguer une simple vérification. Pour exécuter une vérification, confie-la à un agent "
+          "(souvent haiku, effort low : « lance X, rends le résultat en 5 lignes »), ou exige dans la tâche elle-même la "
+          "preuve (commande lancée + résultat résumé)."
         : "Tu ne réalises pas le travail toi-même : tu planifies, tu délègues, tu vérifies et tu décides de la suite. Tu peux lire le "
           "dossier et lancer des commandes de vérification (tests, build) pour contrôler le travail rapporté — avec parcimonie : "
           "tu es le modèle le plus coûteux et chaque sortie reste dans ton contexte.";
@@ -1189,6 +1257,8 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
 - Ne lance pas une longue passe de tests pendant qu'un autre agent modifie le code qu'elle couvre. ClaudeDesk signale
   sous un compte rendu les fichiers modifiés par d'autres agents pendant la tâche : ses résultats peuvent alors être
   périmés.
+@@SHARED_TREE@@- Un agent libre n'est pas une raison de lancer une tâche : en fin de budget, ce qui est lancé sans être prioritaire
+  manque ensuite pour terminer l'essentiel.
 
 ## Questions à l'humain
 Une seule question par bloc @@HUMAIN ; pour plusieurs questions, écris plusieurs blocs. ClaudeDesk les affiche dans un formulaire :
@@ -1206,9 +1276,9 @@ que du travail qui n'en dépend pas, et délègue le reste après la réponse.
 - L'agent ne voit PAS cette conversation : donne-lui tout le contexte nécessaire dans la tâche.
 @@VERIFY@@
 - Découpe en étapes de taille raisonnable : une tâche ≈ un livrable vérifiable.
-- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou externe (envoi, publication, commit, push, achat, matériel physique). Ne demande jamais de commit, de push ni d'envoi aux agents.
+@@HUMAN_RULE@@
 - @@TERMINE seulement quand l'objectif est atteint et vérifié, ou quand ClaudeDesk annonce le budget épuisé.
-- En réponse à ClaudeDesk, sans directive, l'orchestration ne peut pas avancer.)";
+- En réponse à ClaudeDesk, sans directive, l'orchestration ne peut pas avancer.@@GIT@@)";
     std::string team = canCreateAgents
         ? R"(## Faire évoluer l'équipe
 Si un besoin DURABLE apparaît qu'aucun agent ne couvre (un nouveau sous-système, une application distincte comme une
@@ -1237,6 +1307,64 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
                   "toi-même : ~1,5 k jetons par image, réserve-le aux livrables visuels importants ou douteux. Pour une page "
                   "web, confie la vérification à un agent équipé du navigateur (repéré « 🌐 navigateur » dans la liste des "
                   "agents) : il peut l'ouvrir, cliquer, lire la console et faire la capture.";
+    const bool commits = !isolation && (agentGit == "commit" || agentGit == "push");
+    const bool push = !isolation && agentGit == "push";
+    std::string humanRule =
+        isolation ? std::string("- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou "
+                                "externe (envoi, publication, achat, matériel physique). Les commits et fusions sont faits "
+                                "par ClaudeDesk : ne demande aux agents ni commit, ni changement de branche, ni push.") :
+        commits ? std::string("- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou "
+                              "externe (envoi, publication, achat, matériel physique") +
+                      (push ? "" : ", push") + ")."
+                : "- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou externe "
+                  "(envoi, publication, commit, push, achat, matériel physique). Ne demande jamais de commit, de push ni "
+                  "d'envoi aux agents.";
+    std::string git;
+    if (commits) {
+        git = std::string("\n\n## Commits (autorisés par l'humain pour ce projet)\n") +
+              "ClaudeDesk dit à chaque agent qu'il peut committer" + (push ? " et pousser" : "") +
+              " son propre travail : n'écris jamais le contraire dans une tâche.\n"
+              "- Fais committer chaque livrable dès qu'il est vérifié, par l'agent qui l'a fait : un travail testé mais "
+              "non committé n'existe pas pour les autres. Évite les chaînes « X committe après Y », surtout en fin de "
+              "budget : chacun committe seul, puis la suite.\n"
+              "- Arbre de travail partagé : chaque agent ajoute nommément SES fichiers (`git add <chemins>`, jamais "
+              "`git add -A`, `.` ni un dossier commun comme `data/`). Donne dans la tâche les chemins qu'il possède.\n"
+              "- Chaque compte rendu commence par une ligne **Commit** (hash, ou « non » et pourquoi)" +
+              (brainReadOnly ? " ; au besoin, vérifie avec `git log --oneline -n 5`." : ".") + "\n";
+        if (push)
+            git += "- Des pushes rapprochés annulent souvent les runs de CI précédents (règle de concurrence). Après une "
+                   "vague de pushes, confie le suivi de la CI à UN seul agent (haiku, effort low) et dis aux autres de ne "
+                   "pas la surveiller" +
+                   std::string(brainReadOnly ? " ; tu peux aussi la consulter toi-même (`gh run list -L 5`)." : ".") + "\n";
+        else
+            git += "- Le push reste réservé à l'humain : demande-le par @@HUMAIN quand une étape est prête.\n";
+    }
+    if (isolation)
+        git = "\n\n## Isolation des agents (worktrees git)\n"
+              "Chaque agent travaille dans son propre worktree, sur sa branche `orch/<agent>` : il ne voit pas le travail "
+              "non intégré des autres, et son build lui est propre.\n"
+              "- À la fin d'une tâche, ClaudeDesk committe le travail de l'agent, le fusionne (squash) dans "
+              "`orch/integration`, puis lance la vérification (build + tests). Le compte rendu ne t'arrive qu'APRÈS : sa "
+              "ligne **Intégration** dit si c'est fusionné et vérifié. Une tâche déléguée ensuite part de l'état intégré.\n"
+              "- Conflit ou tests rouges après fusion : ClaudeDesk renvoie lui-même la correction à l'agent (" +
+              std::to_string(std::max(0, maxFixRounds)) +
+              " fois au plus) ; tu n'interviens que si la tâche revient en échec.\n"
+              "- Tests correspondants : ajoute `tests=<noms>` à la délégation (ex. « @@DELEGUER 02 Mine | modele=haiku "
+              "effort=medium tests=mine,zones ») — noms ou motifs de tests ctest, séparés par des virgules ; sans `tests=`, "
+              "toute la suite est lancée. Si aucun test ne correspond, toute la suite l'est aussi.\n"
+              "- La branche de l'humain avance seule quand son arbre est propre ; l'état intégré le plus récent est "
+              "`orch/integration` (`git log --oneline -n 5 orch/integration`, `git show orch/integration:<fichier>`) — le "
+              "dossier que tu lis peut être en retard sur elle.\n"
+              "- Deux agents qui modifient le même fichier en parallèle finissent en conflit : découpe par fichiers quand "
+              "c'est possible, sinon enchaîne ces tâches.\n";
+    util::replaceAll(p, "@@SHARED_TREE@@",
+                     isolation ? ""
+                               : "- Les agents partagent le même arbre de travail. Deux agents qui compilent en même temps "
+                                 "dans le même dossier de build\n  se gênent (cibles des autres en échec, exécutable "
+                                 "verrouillé à l'édition de liens) : donne à chacun son dossier de\n  build (ex. "
+                                 "`build-<agent>`, ignoré par git), ou ne fais pas compiler en parallèle.\n");
+    util::replaceAll(p, "@@HUMAN_RULE@@", humanRule);
+    util::replaceAll(p, "@@GIT@@", git);
     util::replaceAll(p, "@@ROLE@@", role);
     util::replaceAll(p, "@@VERIFY@@", verify);
     util::replaceAll(p, "@@TEAM@@", team);
@@ -1272,7 +1400,11 @@ std::string Orchestrator::firstMessage(const std::vector<AgentInfo>& agents, con
     return m;
 }
 
-static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browser, ProjectKind kind) {
+static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browser, ProjectKind kind,
+                               const std::string& agentGit, const std::string& isolationBranch = {}) {
+    const bool isolated = !isolationBranch.empty();
+    const bool commits = !isolated && (agentGit == "commit" || agentGit == "push");
+    const bool push = !isolated && agentGit == "push";
     const std::string folder = projectFolderWord(kind);
     const bool code = kind == ProjectKind::Software || kind == ProjectKind::Hybrid || kind == ProjectKind::Data;
     std::string visual;
@@ -1293,7 +1425,22 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                   "fait relire toute la conversation sans cache.\n";
     return "[Tâche de l'orchestrateur — cycle " + std::to_string(t.cycle) + "]\n\n" + t.task +
            "\n\n---\nTravaille en autonomie jusqu'au bout de cette tâche (pas de question à l'humain sauf décision "
-           "irréversible ; ni commit, ni push, ni envoi).\n" +
+           "irréversible ; " +
+           std::string(isolated ? "ni commit, ni push, ni envoi). Tu travailles dans ton propre worktree git (ton dossier de "
+                                  "travail actuel), sur la branche `" + isolationBranch + "` : restes-y, ne change pas de "
+                                  "branche et ne touche pas aux dossiers des autres agents. Ne committe pas : à la fin de ta "
+                                  "tâche, ClaudeDesk committe ton travail, le fusionne avec celui des autres agents et lance "
+                                  "la vérification (build + tests). Ton worktree a son propre dossier de build : compile dans le "
+                                  "dossier habituel du projet (ex. `build/`), sans en créer d'autre.\n"
+                       : !commits ? "ni commit, ni push, ni envoi).\n"
+                       : std::string(push ? "ni envoi). " : "ni push, ni envoi). ") +
+                             "L'humain autorise pour ce projet le commit" + (push ? " et le push" : "") +
+                             " de TON travail : une fois la tâche vérifiée, ajoute tes fichiers nommément (`git add "
+                             "<chemins>`, jamais `-A`, `.` ni un dossier commun : d'autres agents travaillent dans le même "
+                             "arbre), contrôle `git diff --cached --stat`, puis committe" +
+                             (push ? " et pousse (`git pull --rebase` si le push est refusé)" : "") +
+                             ", sans ligne Co-Authored-By. Pas de commit si tes tests sont rouges" +
+                             (push ? " ; ne surveille la CI que si la tâche le demande.\n" : ".\n")) +
            std::string(code ? "Économise ton contexte (chaque appel d'outil relit toute la conversation) : limite les sorties de "
                               "commandes (`| tail -n 30`, `grep`, options silencieuses), lis les fichiers par parties utiles, "
                               "évite les boucles d'essais à l'aveugle. Pour attendre une commande longue (build, entraînement, "
@@ -1305,8 +1452,9 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                               "par parties utiles, n'ouvre que ce qui sert la tâche.") +
            " Si la tâche s'avère bien plus grosse que prévu, livre une étape propre et arrête-toi : "
            "l'orchestrateur redécoupera la suite.\n" + visual +
-           "Termine par un compte rendu de 15 lignes au plus, sans journaux ni contenu recopiés : **Fait**, **Vérifié** "
-           "(" + taskVerifyHint(kind) + "), **Fichiers**, **Reste / bloquant**.";
+           "Termine par un compte rendu de 15 lignes au plus, sans journaux ni contenu recopiés : " +
+           std::string(commits ? "**Commit** en première ligne (hash, ou « non » et pourquoi), puis " : "") +
+           "**Fait**, **Vérifié** (" + taskVerifyHint(kind) + "), **Fichiers**, **Reste / bloquant**.";
 }
 
 int Orchestrator::tasksInFlight() const {
@@ -1342,19 +1490,13 @@ std::string Orchestrator::progressSection(int64_t now) const {
         if (!t.guardNote.empty())
             r += "**⚠ Interrompue par ClaudeDesk : " + t.guardNote +
                  ".** Le travail est partiel : vérifie l'état, puis confie la suite en tâches plus petites et plus ciblées.\n";
+        if (!t.integNote.empty()) r += t.integNote + "\n";
         if (std::string c = concurrentEditsNote(t); !c.empty())
             r += "**⚠ Modifiés par d'autres agents pendant cette tâche :** " + c +
                  ". Ses tests et vérifications ont pu porter sur une version qui a changé depuis.\n";
         r += "\n";
         std::string rep = util::trim(t.report).empty() ? "(aucun texte rendu)" : t.report;
-        size_t cap = (size_t)std::max(500, settings.reportMaxChars);
-        if (rep.size() > cap) {
-            // Le compte rendu structuré est à la fin du tour : on garde la fin (UTF-8 respecté).
-            size_t cut = rep.size() - cap;
-            while (cut < rep.size() && ((unsigned char)rep[cut] & 0xC0) == 0x80) ++cut;
-            rep = "(… début omis — texte complet dans la conversation de l'agent)\n" + rep.substr(cut);
-        }
-        r += rep + "\n\n";
+        r += clipReport(rep, (size_t)std::max(500, settings.reportMaxChars)) + "\n\n";
     }
     if (!teamNotes_.empty()) {
         any = true;
@@ -1376,9 +1518,17 @@ std::string Orchestrator::progressSection(int64_t now) const {
     for (auto& t : tasks) {
         if (t.done) continue;
         running += "- **" + t.agent + "** — ";
-        if (t.sent) {
+        if (t.integrating) {
+            const AgentLane* l = integ.findLane(t.agent);
+            running += "travail fini, en intégration (" +
+                       std::string(l ? agentStageId(l->stage) : "?") + ")";
+        } else if (t.sent) {
             int64_t mins = t.sentAt > 0 && now > t.sentAt ? (now - t.sentAt) / 60 : 0;
             running += "au travail depuis " + std::to_string(mins) + " min";
+            // Ce que la tâche a déjà consommé : le cerveau estime ce qui est engagé avant de lancer autre chose.
+            if (t.calls > 0)
+                running += " (" + std::to_string(t.calls) + " appels, contexte " + kTokens(t.contextEnd) +
+                           (t.cost > 0 ? ", ≈ " + util::formatUsd(t.cost) + " jusqu'ici" : std::string()) + ")";
         } else {
             running += "en file d'attente";
         }
@@ -1389,7 +1539,10 @@ std::string Orchestrator::progressSection(int64_t now) const {
 }
 
 std::string Orchestrator::buildReport(bool partial, int64_t now) const {
+    // Plusieurs comptes rendus dans un même cycle (intermédiaires, puis final) : numérotés, sinon le même titre
+    // revenait deux fois (« cycle 11 », Harvest).
     std::string r = (partial ? "# Compte rendu intermédiaire — cycle " : "# Comptes rendus — cycle ") + std::to_string(cycle) +
+                    (reportsThisCycle_ > 0 ? ", n° " + std::to_string(reportsThisCycle_ + 1) : std::string()) +
                     "\n\n" + progressSection(now);
     r += "---\n" + budgetNotes() + "\nCycle " + std::to_string(cycle);
     if (settings.maxCycles > 0) r += " / " + std::to_string(settings.maxCycles);
@@ -1502,6 +1655,15 @@ bool Orchestrator::start(OrchestratorHost& h) {
     }
     cycle = 0;
     runStartedAt = h.now();
+    isolationPaused_ = false;
+    if (settings.isolation.enabled) {
+        if (!h.gitRunner()) {
+            addLog(&h, "Isolation des agents indisponible ici : les agents partagent le même dossier.", true);
+        } else {
+            integ.settings = settings.isolation;
+            integ.begin(h.projectDir());
+        }
+    }
     if (settings.localModes.mode == EconomyMode::UltraLow) {
         pacer = QuotaPacer{};
         pacer.settings = settings.localModes.ultraLow.pacing;
@@ -1532,7 +1694,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     subscription = resolveSubscription(settings, h.isSubscription());
     lastFiveHour_ = h.utilization("five_hour");
     if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
-    std::string id = h.openBrain(brainConvId, brainPrompt(), brainTools());
+    std::string id = h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules());
     if (id.empty()) {
         addLog(&h, "Impossible d'ouvrir la conversation de l'orchestrateur.", true);
         return false;
@@ -1557,13 +1719,13 @@ bool Orchestrator::start(OrchestratorHost& h) {
 }
 
 bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
-    SendOptions opt{settings.brainMode, clampModel(settings.brainModel, usableModels(settings.allowedModels, blockedModels)),
+    SendOptions opt{brainPermissionMode(), clampModel(settings.brainModel, usableModels(settings.allowedModels, blockedModels)),
                     clampEffort(settings.brainEffort, settings.maxEffort), settings.leanAgents};
     // Avant d'écrire au cerveau : s'il est trop chargé, ou froid (cache expiré pendant que l'équipe travaillait ou
     // pendant une pause), il repart d'une conversation neuve — le message attend la fin du récap (voir tick).
     // Réglages du cerveau (prompt, outils en lecture seule) tenus à jour : sans effet s'ils n'ont pas changé.
     if (!brainConvId.empty() && h.ensureOpen(brainConvId))
-        h.openBrain(brainConvId, brainPrompt(), brainTools());
+        h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules());
     ParticipantStatus st = h.status(brainConvId);
     if (!st.busy) {
         std::string why = rotationReasonFor(st, brainConvId, h.now(), opt.model, opt.effort);
@@ -1903,6 +2065,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
         addLog(&h, "Abonnement détecté : le budget devient une part du quota de 5 h.", true);
     }
+    if (state != OrchState::Idle) tickIsolation(h);
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
     if (state != OrchState::Idle && state != OrchState::Finished) tickPacer(h);
     else if (state == OrchState::Finished && subscription) absorbUntracked(h);  // affichage et reprise à jour
@@ -2515,6 +2678,7 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
     for (auto& a : pendingAgents) proposed.push_back(a.name);
 
     ++cycle;
+    reportsThisCycle_ = 0;
     // On garde les tâches encore en cours / en file et les comptes rendus pas encore transmis.
     tasks.erase(std::remove_if(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && t.reported; }),
                 tasks.end());
@@ -2530,6 +2694,7 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         t.localType = del.localType;
         t.localDeps = del.localDeps;
         t.localSpec = del.localSpec;
+        t.tests = del.tests;
         int idx = matchAgent(del.agent, names);
         if (!del.rejected.empty()) {
             t.agent = del.agent.empty() ? "(tâche " + del.localId + ")" : del.agent;
@@ -2566,11 +2731,33 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
     int active = 0;
     for (auto& t : tasks)
         if (t.sent && !t.done) ++active;
+    // Raison d'attente de chaque tâche en file, recalculée à chaque passage (carte de l'agent).
+    for (auto& t : tasks)
+        if (!t.sent && !t.done) t.waitReason.clear();
+    auto waitAll = [&](const std::string& why) {
+        for (auto& t : tasks)
+            if (!t.sent && !t.done && t.waitReason.empty()) t.waitReason = why;
+    };
+    struct Rest {  // en sortant : les tâches sans raison attendent une place
+        std::vector<OrchTask>& tasks;
+        int& active;
+        int max;
+        ~Rest() {
+            for (auto& t : tasks)
+                if (!t.sent && !t.done && t.waitReason.empty())
+                    t.waitReason = active >= max ? "attend une place (" + std::to_string(active) + " agents au travail)"
+                                                 : "en attente";
+        }
+    } rest{tasks, active, std::max(1, settings.maxParallel)};
+    const bool iso = isolationOn(h);
     for (auto& t : tasks) {
         if (!canDispatch()) return;
         if (t.sent || t.done) continue;
         // Plafond du compte atteint : pause jusqu'à la prochaine session (et non « budget épuisé »).
-        if (!finalRequested_ && !usageOk(h)) return;
+        if (!finalRequested_ && !usageOk(h)) {
+            waitAll("attend le quota du compte");
+            return;
+        }
         if (exhausted()) {
             if (settings.strictBudget && !finalRequested_) {
                 // Résultat dans le budget : plus de nouvelle tâche, le cerveau devra conclure.
@@ -2598,19 +2785,52 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                 changed = true;
                 continue;
             }
-            if (waiting) continue;
+            if (waiting) {
+                t.waitReason = "attend ses tâches préalables";
+                continue;
+            }
         }
         if (ultraVerifies(t)) {
             if (routeUltra(h, t)) continue;
         } else if (!t.localTried && !t.localSpec.is_null() && routeLocal(h, t)) {
             continue;
         }
-        bool agentBusy = false;
+        bool agentBusy = false, agentIntegrating = false;
         for (auto& o : tasks)
-            if (&o != &t && o.agent == t.agent && o.sent && !o.done) agentBusy = true;
-        if (agentBusy) continue;
-        if (!usageOk(h)) return;
-        std::string id = h.openAgent(t.agent, agentConv.count(t.agent) ? agentConv[t.agent] : std::string());
+            if (&o != &t && o.agent == t.agent && o.sent && !o.done) {
+                agentBusy = true;
+                agentIntegrating = agentIntegrating || o.integrating;
+            }
+        if (agentBusy) {
+            t.waitReason = agentIntegrating ? "attend l'intégration de sa tâche précédente" : "attend la fin de sa tâche précédente";
+            continue;
+        }
+        if (!usageOk(h)) {
+            waitAll("attend le quota du compte");
+            return;
+        }
+        std::string cwd;
+        if (iso) {
+            if (!integ.ready()) {
+                t.waitReason = integ.repo == Integrator::Repo::Error ? "isolation impossible : " + integ.repoError
+                                                                       : "vérifie le dépôt git (isolation)";
+                continue;
+            }
+            if (!integ.prepare(t.agent)) {
+                const AgentLane* l = integ.findLane(t.agent);
+                if (l && l->stage == AgentStage::Error) {
+                    t.done = t.failed = true;
+                    t.report = "Non envoyée : worktree de l'agent impossible — " + l->detail;
+                    integ.finish(t.agent);
+                    changed = true;
+                    continue;
+                }
+                t.waitReason = "prépare son worktree";
+                continue;
+            }
+            cwd = integ.agentWorkDir(t.agent);
+        }
+        std::string id = h.openAgent(t.agent, agentConv.count(t.agent) ? agentConv[t.agent] : std::string(), cwd);
         if (id.empty()) {
             t.done = t.failed = true;
             t.report = "Impossible d'ouvrir la conversation de l'agent.";
@@ -2619,7 +2839,10 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         }
         agentConv[t.agent] = id;
         ParticipantStatus st = h.status(id);
-        if (st.busy) continue;  // l'utilisateur s'en sert : la tâche partira au prochain passage
+        if (st.busy) {  // l'utilisateur s'en sert : la tâche partira au prochain passage
+            t.waitReason = "sa conversation est occupée";
+            continue;
+        }
         // Modèle / effort : demande du cerveau, sinon défauts, dans les limites autorisées.
         std::string wantModel = !t.model.empty() ? t.model : settings.defaultWorkerModel;
         std::string wantEffort = !t.effort.empty() ? t.effort : settings.defaultWorkerEffort;
@@ -2632,6 +2855,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         if (settings.localModes.mode == EconomyMode::UltraLow && pacer.active() && !ultraVerifies(t)) {
             lastPacer = pacer.decide(h.now());
             if (!lastPacer.cloudForWorkers) {
+                t.waitReason = "attend le quota (ultra low)";
                 if (!t.waitingQuota) {
                     t.waitingQuota = true;
                     changed = true;
@@ -2645,7 +2869,10 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         // Conversation trop chargée, froide, ou qui changerait de modèle : on repart du récap.
         if (std::string why = rotationReasonFor(st, id, h.now(), model, effort); !why.empty()) {
             std::string nid = h.rotate(t.agent, id);
-            if (nid.empty()) continue;  // récap en cours : la tâche partira au prochain passage
+            if (nid.empty()) {  // récap en cours : la tâche partira au prochain passage
+                t.waitReason = "récap de sa conversation (contexte allégé)";
+                continue;
+            }
             addLog(&h, "↻ " + t.agent + " : contexte allégé (récap + nouvelle conversation) — " + why + ".");
             agentConv[t.agent] = id = nid;
             st = h.status(id);
@@ -2670,7 +2897,8 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         t.writeAtSend = st.cacheWriteTokens;
         t.outAtSend = st.outputTokens;
         const bool browser = isBrowserAgent(t.agent);
-        std::string msg = taskMessage(t, settings.visualChecks, browser, projectKindFromId(settings.projectKind));
+        std::string msg = taskMessage(t, settings.visualChecks, browser, projectKindFromId(settings.projectKind),
+                                      settings.agentGit, iso ? integ.lane(t.agent).branch : std::string());
         // Tâche déjà envoyée une fois (limite d'usage atteinte en plein travail, processus arrêté…) : l'agent
         // reprend là où il en était au lieu de tout refaire.
         if (t.sentAt > 0)
@@ -2685,6 +2913,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             continue;
         }
         t.sent = true;
+        t.isolated = !cwd.empty();
         t.sentAt = h.now();
         convTasks_[id]++;
         lastActiveAt_ = (double)h.now();
@@ -2697,9 +2926,135 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
     }
 }
 
+// Titre du commit d'une tâche : la ligne **Fait** du compte rendu de l'agent (ce qui a été fait), sinon la première
+// ligne de la tâche qui n'est pas un « Contexte : ». Banc du 07/12 : « 03 Dates : Contexte : projet C++20/CMake/… ».
+std::string commitTitle(const std::string& report, const std::string& task) {
+    auto clean = [](std::string s) {
+        util::replaceAll(s, "**", "");
+        util::replaceAll(s, "`", "");
+        s = util::trim(s);
+        while (!s.empty() && (s[0] == ':' || s[0] == '-' || s[0] == ' ')) s.erase(0, 1);
+        return util::firstLine(s, 72);
+    };
+    std::string r = report;
+    if (size_t f = r.rfind("**Fait**"); f != std::string::npos) {
+        std::string rest = r.substr(f + 8);
+        for (auto& l : util::splitLines(rest)) {
+            std::string c = clean(l);
+            if (!c.empty()) return c;
+        }
+    }
+    for (auto& l : util::splitLines(task)) {
+        std::string c = clean(l);
+        if (c.empty() || util::startsWith(util::toLower(c), "contexte")) continue;
+        return c;
+    }
+    return clean(task);
+}
+
+// Isolation des agents : l'intégrateur avance (commits, fusions, vérifications, avance de la cible), puis ses
+// résultats deviennent des comptes rendus — ou des corrections renvoyées à l'agent, sans passer par le cerveau.
+void Orchestrator::tickIsolation(OrchestratorHost& h) {
+    if (!settings.isolation.enabled) return;
+    CommandRunner* runner = h.gitRunner();
+    if (!runner) return;
+    integ.settings = settings.isolation;
+    if (integ.repo == Integrator::Repo::Unknown) integ.begin(h.projectDir());
+    integ.tick(*runner, h.now());
+    if (!integ.events.empty()) {
+        for (auto& [text, important] : integ.events) addLog(&h, text, important);
+        integ.events.clear();
+        changed = true;
+    }
+    if (integ.repo == Integrator::Repo::Error) {
+        if (!isolationPaused_ && running() && state != OrchState::UsagePause) {
+            isolationPaused_ = true;
+            pauseFrom(state, "isolation des agents impossible : " + integ.repoError, &h);
+        }
+        return;
+    }
+    for (auto& t : tasks) {
+        if (!t.integrating) continue;
+        AgentLane& l = integ.lane(t.agent);
+        auto finishTask = [&](bool failed, const std::string& note) {
+            t.integrating = false;
+            t.done = true;
+            t.failed = t.failed || failed;
+            t.doneAt = h.now();
+            t.integNote = note;
+            integ.finish(t.agent);
+            changed = true;
+        };
+        switch (l.stage) {
+            case AgentStage::Collecting:
+            case AgentStage::Queued:
+            case AgentStage::Merging:
+            case AgentStage::Verifying: break;
+            case AgentStage::Integrated:
+                finishTask(false, "**Intégration** : fusionnée dans `" + integ.integBranch + "` (commit " + l.commit + "), " +
+                                      l.verifyNote + ".");
+                break;
+            case AgentStage::NoChange: finishTask(false, "**Intégration** : aucune modification à intégrer."); break;
+            case AgentStage::Conflict:
+            case AgentStage::TestsFailed: {
+                const bool conflict = l.stage == AgentStage::Conflict;
+                if (t.fixRounds >= settings.isolation.maxFixRounds) {
+                    finishTask(true, "**Intégration : ÉCHEC** — " +
+                                         (conflict ? "conflit de fusion (" + l.detail + ")"
+                                                   : "vérification en échec après fusion (" + l.verifyNote + ")") +
+                                         ", après " + std::to_string(t.fixRounds) +
+                                         " correction(s). Le travail n'est pas intégré ; il sera sauvegardé dans une branche "
+                                         "`orch/rejet/…` avant la prochaine tâche de cet agent.");
+                    addLog(&h, "✗ " + t.agent + " : intégration abandonnée après " + std::to_string(t.fixRounds) +
+                                   " correction(s).", true);
+                    break;
+                }
+                ParticipantStatus st = h.status(t.convId);
+                if (!st.exists || st.busy) break;  // conversation occupée : la correction partira au prochain passage
+                std::string msg =
+                    "[Correction demandée par ClaudeDesk — cycle " + std::to_string(t.cycle) + "]\n\n" +
+                    (conflict
+                         ? "Ta tâche n'a pas pu être fusionnée dans `" + integ.integBranch + "` : conflit sur " + l.detail +
+                               ". D'autres agents ont été intégrés entre-temps. Dans ton worktree, lance `git merge " +
+                               integ.integBranch + "`, résous les conflits en gardant les deux intentions, "
+                               "puis vérifie (build + tests)."
+                         : "Ta tâche a été fusionnée avec le travail intégré des autres agents, mais la vérification "
+                           "échoue (" + l.verifyNote + ") :\n```\n" + util::truncateUtf8(l.detail, 2500) +
+                               "\n```\nDans ton worktree, lance `git merge " + integ.integBranch +
+                               "` pour retrouver cet état, reproduis l'échec, corrige, puis vérifie.") +
+                    "\nNe committe pas et ne change pas de branche : ClaudeDesk conclut le merge et refait l'intégration. "
+                    "Termine par le compte rendu : **Fait**, **Vérifié**, **Fichiers**, **Reste / bloquant**.";
+                if (!h.send(t.convId, msg,
+                            SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent)})) {
+                    finishTask(true, "**Intégration : ÉCHEC** — correction impossible à envoyer à l'agent.");
+                    break;
+                }
+                ++t.fixRounds;
+                t.lastFailure = conflict ? "conflit sur " + l.detail : "tests rouges après fusion (" + l.verifyNote + ")";
+                t.integrating = false;
+                t.priorReport = t.report;
+                t.turnsAtSend = st.turns;
+                t.costAtSend = st.costUsd;  // déjà compté dans la dépense : seule la correction s'ajoutera
+                t.followedUp = false;
+                integ.reopen(t.agent);
+                addLog(&h, "↻ " + t.agent + (conflict ? " : conflit de fusion, " : " : tests rouges après fusion, ") +
+                               "correction renvoyée à l'agent (" + std::to_string(t.fixRounds) + "/" +
+                               std::to_string(settings.isolation.maxFixRounds) + ").", true);
+                changed = true;
+                break;
+            }
+            case AgentStage::Error: finishTask(true, "**Intégration : ÉCHEC** — " + l.detail); break;
+            default:
+                finishTask(true, std::string("**Intégration** : interrompue (état « ") + agentStageId(l.stage) +
+                                     " ») — vérifie l'état de `" + integ.integBranch + "`.");
+                break;
+        }
+    }
+}
+
 void Orchestrator::collectTasks(OrchestratorHost& h) {
     for (auto& t : tasks) {
-        if (!t.sent || t.done) continue;
+        if (!t.sent || t.done || t.integrating) continue;
         if (t.viaLocal) {
             collectLocal(h, t);
             continue;
@@ -2767,6 +3122,9 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
         refreshFiles(h, t);
         if (st.turns > t.turnsAtSend) {
             t.report = !util::trim(st.reportText).empty() ? st.reportText : st.lastText;
+            if (!t.priorReport.empty())
+                t.report = t.priorReport + "\n\n— Après correction demandée par ClaudeDesk (" + std::to_string(t.fixRounds) +
+                           ") —\n" + t.report;
             spentUsd += std::max(0.0, st.costUsd - t.costAtSend);
             addLog(&h, "✓ " + t.agent + " a terminé.");
         } else {
@@ -2774,6 +3132,14 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             t.report = "(le processus de l'agent s'est arrêté avant la fin du tour)";
             addLog(&h, t.agent + " : processus arrêté.", true);
         }
+        if (t.isolated && isolationOn(h) && !t.failed && integ.ready()) {
+            // Isolation : le compte rendu attend l'intégration (commit, fusion, vérification).
+            t.done = false;
+            t.integrating = true;
+            integ.submit(t.agent, commitTitle(t.report, t.task), t.tests);
+            continue;
+        }
+        if (t.isolated) integ.finish(t.agent);
         if (ultraVerifies(t)) {
             LocalLane* lane = h.localLane();
             if (!t.failed && lane && !h.projectDir().empty()) {
@@ -2876,6 +3242,7 @@ bool Orchestrator::sendReport(OrchestratorHost& h, bool partial) {
     for (auto& t : tasks)
         if (t.sent && !t.done) refreshFiles(h, t);
     std::string report = buildReport(partial, h.now());
+    ++reportsThisCycle_;
     std::string done;
     for (auto& t : tasks)
         if (t.done && !t.reported) done += (done.empty() ? "" : ", ") + t.agent;
@@ -3005,7 +3372,8 @@ json Orchestrator::toJson() const {
                       {"localTried", t.localTried}, {"localAttempts", t.localAttempts}, {"localRouting", t.localRouting},
                       {"escStep", t.escStep}, {"escAttempt", t.escAttempt}, {"extraLocalRounds", t.extraLocalRounds},
                       {"claudeAttempts", t.claudeAttempts}, {"frozenAtSend", t.frozenAtSend}, {"usageAtSend", t.usageAtSend},
-                      {"lastFailure", t.lastFailure}});
+                      {"lastFailure", t.lastFailure}, {"integrating", t.integrating}, {"fixRounds", t.fixRounds}, {"isolated", t.isolated},
+                      {"tests", t.tests}, {"integNote", t.integNote}, {"priorReport", t.priorReport}});
         json jf = json::array();
         for (auto& f : t.files) jf.push_back({f.path, f.time});
         if (!jf.empty()) jt.back()["files"] = jf;
@@ -3030,6 +3398,7 @@ json Orchestrator::toJson() const {
               {"maxAgents", s.maxAgents},
               {"visualChecks", s.visualChecks}, {"projectKind", s.projectKind},
               {"browserAgents", s.browserAgents},
+              {"agentGit", s.agentGit},
               {"workerMode", s.workerMode},
               {"brainMode", s.brainMode},
               {"budgetMode", s.budgetMode},
@@ -3059,7 +3428,9 @@ json Orchestrator::toJson() const {
               {"defaultWorkerEffort", s.defaultWorkerEffort},
               {"brainModel", s.brainModel},
               {"brainEffort", s.brainEffort},
-              {"localModes", s.localModes.toJson()}}},
+              {"localModes", s.localModes.toJson()},
+              {"isolation", isolationToJson(s.isolation)}}},
+            {"integrator", integ.toJson()},
             {"state", stateKey(state)},
             {"resumeState", stateKey(resumeState_)},
             {"pauseReason", pauseReason},
@@ -3117,6 +3488,7 @@ void Orchestrator::fromJson(const json& j) {
     if (s.contains("browserAgents") && s["browserAgents"].is_array())
         for (auto& a : s["browserAgents"])
             if (a.is_string()) st.browserAgents.push_back(a.get<std::string>());
+    st.agentGit = s.value("agentGit", st.agentGit);
     st.workerMode = s.value("workerMode", st.workerMode);
     st.brainMode = s.value("brainMode", st.brainMode);
     st.budgetMode = s.value("budgetMode", st.budgetMode);
@@ -3155,6 +3527,7 @@ void Orchestrator::fromJson(const json& j) {
     st.brainModel = s.value("brainModel", st.brainModel);
     st.brainEffort = s.value("brainEffort", st.brainEffort);
     if (s.contains("localModes")) st.localModes.fromJson(s["localModes"]);
+    if (s.contains("isolation")) st.isolation = isolationFromJson(s["isolation"]);
 
     state = stateFromKey(j.value("state", std::string("idle")));
     resumeState_ = stateFromKey(j.value("resumeState", std::string("idle")));
@@ -3171,6 +3544,7 @@ void Orchestrator::fromJson(const json& j) {
     brainConvId = j.value("brainConvId", std::string());
     brainRefresh_ = j.value("brainRefresh", false);
     agentConv.clear();
+    if (j.contains("integrator")) integ.fromJson(j["integrator"]);
     if (j.contains("agentConv") && j["agentConv"].is_object())
         for (auto& [k, v] : j["agentConv"].items())
             if (v.is_string()) agentConv[k] = v.get<std::string>();
@@ -3222,6 +3596,12 @@ void Orchestrator::fromJson(const json& j) {
         t.usageAtSend = jt.value("usageAtSend", -1.0);
         t.lastFailure = jt.value("lastFailure", std::string());
         t.followedUp = jt.value("followedUp", false);
+        t.integrating = jt.value("integrating", false);
+        t.isolated = jt.value("isolated", false);
+        t.fixRounds = jt.value("fixRounds", 0);
+        t.tests = jt.value("tests", "");
+        t.integNote = jt.value("integNote", "");
+        t.priorReport = jt.value("priorReport", "");
         for (auto& f : jt.value("files", json::array()))
             if (f.is_array() && f.size() == 2 && f[0].is_string() && f[1].is_number_integer())
                 t.files.push_back({f[0].get<std::string>(), f[1].get<int64_t>()});

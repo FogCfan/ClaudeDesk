@@ -41,7 +41,18 @@ Code, commentaires et textes d'interface en **français**.
   credits ») : `isUsageLimitText` la distingue → `ClaudeSession::usageLimited` + `onUsageLimit` (tour non compté) →
   `Orchestrator::limitReached` (pause jusqu'à `resetsAt`, tâche renvoyée avec « Reprise après interruption »),
   `Orchestrator` (moteur de l'orchestrateur, sans UI : directives `@@DELEGUER/@@HUMAIN/@@ATTENDRE/@@TERMINE/@@NOUVEL_AGENT`, comptes rendus au fil de l'eau, garde-fous ;
-  un nouvel agent n'est JAMAIS créé sans l'accord de l'humain : `pendingAgents` → question → `OrchestratorHost::createAgent`)
+  un nouvel agent n'est JAMAIS créé sans l'accord de l'humain : `pendingAgents` → question → `OrchestratorHost::createAgent` ;
+  `OrchestratorSettings::agentGit` ("" | "commit" | "push", réglage « Git des agents ») règle À LA FOIS le prompt du
+  cerveau et la consigne de fin des tâches — ne jamais les laisser se contredire ; cerveau en lecture seule = Read/Glob/
+  Grep + Bash limité à `brainReadCommands()` (git status/log/diff --stat, gh run list/view) en mode `dontAsk` ;
+  comptes rendus coupés au milieu par `clipReport`),
+  `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans
+  `<dépôt>.agents/<agent>` (branche `orch/<agent>`), fusion squash + vérification (commande du projet, sinon `Verifier`
+  CMake, filtre `tests=` des délégations) dans `<dépôt>.agents/_integration` (branche `orch/integration`), avance
+  rapide de la branche de l'humain seulement si son arbre est propre. Une tâche isolée n'est « done » qu'après
+  l'intégration (`OrchTask::integrating`) ; conflit / tests rouges renvoyés à l'agent (`tickIsolation`). États sur les
+  cartes : `App::agentView` (`detail`, `since`), ligne `drawIntegrationLine`. Spec `docs/worktrees/00-spec.md`, banc
+  `docs/worktrees/banc/creer_banc.py` (+ `--orchestrate -` : objectif et réglages enregistrés))
 - `src/ui` — panneaux ImGui : `ConversationView`, `PromptEditor`, `ConfigPanel`,
   `WorkspacePanel` (panneau « Projets » — l'ancien « Espace de travail » / « mode cowork », renommé : ne plus écrire
   « cowork » dans l'interface ; arbre à icônes, explorateur du dossier de travail, fichiers de référence

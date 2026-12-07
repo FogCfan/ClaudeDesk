@@ -1,8 +1,13 @@
 #include <doctest/doctest.h>
 
+#include <chrono>
+#include <filesystem>
 #include <map>
+#include <thread>
 
 #include "claude/Orchestrator.h"
+#include "util/Paths.h"
+#include "util/Strings.h"
 
 using namespace claude;
 
@@ -169,14 +174,19 @@ struct FakeHost : OrchestratorHost {
     std::vector<AgentInfo> agents() override { return agentList; }
     std::vector<std::string> brainTools;
     std::vector<std::string> interrupted;
-    std::string openBrain(const std::string& hint, const std::string& sp, const std::vector<std::string>& tools) override {
+    std::vector<std::string> brainRules;
+    std::string openBrain(const std::string& hint, const std::string& sp, const std::vector<std::string>& tools,
+                          const std::vector<std::string>& rules) override {
         brainPrompt = sp;
         brainTools = tools;
+        brainRules = rules;
         std::string id = hint.empty() ? "brain" : hint;
         convs[id].st.exists = true;
         return id;
     }
-    std::string openAgent(const std::string& agent, const std::string& hint) override {
+    std::string lastAgentCwd;
+    std::string openAgent(const std::string& agent, const std::string& hint, const std::string& cwd = {}) override {
+        lastAgentCwd = cwd;
         std::string id = hint.empty() ? "conv:" + agent : hint;
         convs[id].st.exists = true;
         return id;
@@ -210,6 +220,8 @@ struct FakeHost : OrchestratorHost {
     int64_t now() override { return t; }
     std::string projDir;
     std::string projectDir() override { return projDir; }
+    CommandRunner* git = nullptr;
+    CommandRunner* gitRunner() override { return git; }
     void interrupt(const std::string& id) override { interrupted.push_back(id); }
     std::map<std::string, std::vector<FileEdit>> edits;
     std::vector<FileEdit> editsSince(const std::string& id, int64_t since) override {
@@ -242,7 +254,7 @@ TEST_CASE("orchestrateur : cycle complet jusqu'à @@TERMINE") {
     CHECK(h.brainPrompt.find("@@DELEGUER") != std::string::npos);
     REQUIRE(h.convs["brain"].received.size() == 1);
     CHECK(h.convs["brain"].received[0].find("02 Build") != std::string::npos);
-    CHECK(h.convs["brain"].last.permissionMode == "auto");
+    CHECK(h.convs["brain"].last.permissionMode == "dontAsk");  // lecture seule par défaut
 
     o.tick(h);  // le cerveau réfléchit encore
     CHECK(o.state == OrchState::Thinking);
@@ -1550,8 +1562,11 @@ TEST_CASE("économie : orchestrateur en lecture seule, et son contexte froid rep
     Orchestrator o;
     o.settings.objective = "Construire E7 Twin";
     REQUIRE(o.start(h));
-    CHECK(h.brainTools == std::vector<std::string>{"Read", "Glob", "Grep"});
+    CHECK(h.brainTools == std::vector<std::string>{"Read", "Glob", "Grep", "Bash"});
+    CHECK(h.brainRules == brainReadCommands());  // Bash limité aux commandes de consultation…
+    CHECK(h.convs["brain"].last.permissionMode == "dontAsk");  // …tout le reste refusé sans question
     CHECK(h.brainPrompt.find("LECTURE SEULE") != std::string::npos);
+    CHECK(h.brainPrompt.find("`git status`") != std::string::npos);
     CHECK(h.brainPrompt.find("@@ROLE@@") == std::string::npos);
     CHECK(h.brainPrompt.find("@@VERIFY@@") == std::string::npos);
 
@@ -1576,6 +1591,8 @@ TEST_CASE("économie : orchestrateur en lecture seule, et son contexte froid rep
     full.settings.brainReadOnly = false;
     REQUIRE(full.start(h2));
     CHECK(h2.brainTools.empty());
+    CHECK(h2.brainRules.empty());
+    CHECK(h2.convs["brain"].last.permissionMode == "auto");
     CHECK(h2.brainPrompt.find("LECTURE SEULE") == std::string::npos);
 }
 
@@ -1654,7 +1671,8 @@ TEST_CASE("économie : garde-fou d'une tâche qui s'emballe, mesures et compte r
     CHECK(rep.find("≈ 0,5000 $ équiv. API") != std::string::npos);  // le cerveau voit ce que la tâche a coûté
     CHECK(rep.find("contexte final 210 k") != std::string::npos);
     CHECK(rep.find("FIN-DU-COMPTE-RENDU") != std::string::npos);  // la fin (le compte rendu) est gardée
-    CHECK(rep.find("début omis") != std::string::npos);
+    CHECK(rep.find("omis —") != std::string::npos);
+    CHECK(rep.find("Long travail") != std::string::npos);  // le début aussi
     CHECK(rep.size() < 3000);
 }
 
@@ -2174,4 +2192,262 @@ TEST_CASE("orchestrateur : tâche typée dont les tests ont échoué, mode stand
     s.settings.objective = "x";
     REQUIRE(s.start(h2));
     CHECK(h2.brainPrompt.find("@@TACHE_LOCALE") == std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// Audit de Harvest (07/12) : commit, lecture de l'état, comptes rendus
+// ---------------------------------------------------------------------------
+
+TEST_CASE("orchestrateur : compte rendu tronqué au milieu, début et section structurée gardés") {
+    std::string preface = "COMMIT-FAIT abc123. " + std::string(4000, 'x');
+    std::string section = "**Commit** : abc123\n**Fait** : zones\n**Vérifié** : 12/12\n**Fichiers** : a\n**Reste** : rien";
+    std::string out = clipReport(preface + "\n" + section, 1000);
+    CHECK(out.size() <= 1000);
+    CHECK(out.find("COMMIT-FAIT") == 0);           // le début reste
+    CHECK(out.find(section) != std::string::npos);  // la section structurée entière
+    CHECK(out.find("omis") != std::string::npos);
+    // Sans section structurée : un tiers au début, le reste à la fin.
+    std::string plain = "DEBUT" + std::string(5000, 'y') + "FIN";
+    std::string o2 = clipReport(plain, 900);
+    CHECK(o2.find("DEBUT") == 0);
+    CHECK(o2.find("FIN") != std::string::npos);
+    // Court : inchangé. UTF-8 : jamais coupé au milieu d'un caractère.
+    CHECK(clipReport("court", 900) == "court");
+    std::string accents;
+    for (int i = 0; i < 2000; ++i) accents += "é";
+    std::string o3 = clipReport(accents, 901);
+    for (size_t i = 0; i + 1 < o3.size(); ++i)
+        if ((unsigned char)o3[i] == 0xC3) CHECK((unsigned char)o3[i + 1] == 0xA9);
+}
+
+TEST_CASE("orchestrateur : git des agents, consignes du cerveau et des tâches cohérentes") {
+    // Par défaut : ni commit ni push, des deux côtés.
+    {
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        CHECK(h.brainPrompt.find("Ne demande jamais de commit") != std::string::npos);
+        CHECK(h.brainPrompt.find("## Commits") == std::string::npos);
+        h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+        o.tick(h);
+        const std::string& task = h.convs["conv:01 Modèle"].received.at(0);
+        CHECK(task.find("ni commit, ni push") != std::string::npos);
+        CHECK(task.find("**Commit**") == std::string::npos);
+    }
+    // Commit autorisé : plus d'interdiction nulle part, ajout nommé des fichiers, ligne **Commit** en tête.
+    {
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.agentGit = "commit";
+        REQUIRE(o.start(h));
+        CHECK(h.brainPrompt.find("Ne demande jamais de commit") == std::string::npos);
+        CHECK(h.brainPrompt.find("## Commits") != std::string::npos);
+        CHECK(h.brainPrompt.find("Le push reste réservé à l'humain") != std::string::npos);
+        h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+        o.tick(h);
+        const std::string& task = h.convs["conv:01 Modèle"].received.at(0);
+        CHECK(task.find("ni commit") == std::string::npos);
+        CHECK(task.find("ni push, ni envoi") != std::string::npos);
+        CHECK(task.find("git add <chemins>") != std::string::npos);
+        CHECK(task.find("Co-Authored-By") != std::string::npos);
+        CHECK(task.find("**Commit** en première ligne") != std::string::npos);
+    }
+    // Commit + push : la CI est suivie par un seul agent.
+    {
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.agentGit = "push";
+        REQUIRE(o.start(h));
+        CHECK(h.brainPrompt.find("UN seul agent") != std::string::npos);
+        CHECK(h.brainPrompt.find("gh run list") != std::string::npos);
+        h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+        o.tick(h);
+        const std::string& task = h.convs["conv:01 Modèle"].received.at(0);
+        CHECK(task.find("ni push") == std::string::npos);
+        CHECK(task.find("et pousse") != std::string::npos);
+        // Réglage enregistré avec l'orchestration.
+        Orchestrator back;
+        back.fromJson(o.toJson());
+        CHECK(back.settings.agentGit == "push");
+    }
+}
+
+TEST_CASE("orchestrateur : comptes rendus numérotés dans un cycle, consommation des tâches en cours") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN");
+    o.tick(h);
+    h.convs["conv:02 Build"].st.apiCalls = 23;
+    h.convs["conv:02 Build"].st.contextTokens = 64000;
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    const std::string first = h.convs["brain"].received.back();
+    CHECK(first.find("# Compte rendu intermédiaire — cycle 1\n") == 0);
+    CHECK(first.find("(23 appels, contexte 64 k") != std::string::npos);  // ce que 02 a déjà consommé
+    h.answer("brain", "@@ATTENDRE\n02 doit finir.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:02 Build", "Fait : B.");
+    o.tick(h);
+    const std::string second = h.convs["brain"].received.back();
+    CHECK(second.find("# Comptes rendus — cycle 1, n° 2") == 0);  // plus deux fois le même titre
+    CHECK(orchestratorMessageTitle(second) == "Comptes rendus de l'équipe — cycle 1, n° 2");
+}
+
+TEST_CASE("orchestrateur : le reste du budget de session est donné en clair") {
+    FakeHost h;
+    h.sub = true;
+    h.usage = 0.10;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.sessionShare = 0.5;
+    REQUIRE(o.start(h));
+    CHECK(h.convs["brain"].received.at(0).find("Reste avant la cible :") != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// Isolation des agents (worktrees) : orchestrateur + vrai dépôt git
+// ---------------------------------------------------------------------------
+
+namespace {
+struct IsoRepo {
+    ProcessRunner runner;
+    std::filesystem::path base, dir;
+    IsoRepo() {
+        base = std::filesystem::temp_directory_path() / ("cd_orchwt_" + util::newUuid().substr(0, 8));
+        dir = base / "depot";
+        std::filesystem::create_directories(dir);
+        for (auto args : std::vector<std::vector<std::string>>{{"init", "-q", "-b", "main"},
+                                                               {"config", "user.name", "Test"},
+                                                               {"config", "user.email", "test@example.invalid"},
+                                                               {"config", "core.autocrlf", "false"}})
+            git(args);
+        util::writeFileAtomic(dir / "a.txt", "1\n2\n3\n");
+        git({"add", "-A"});
+        git({"commit", "-q", "-m", "départ"});
+    }
+    ~IsoRepo() {
+        std::error_code ec;
+        std::filesystem::remove_all(base, ec);
+    }
+    CommandResult git(const std::vector<std::string>& args) {
+        int id = runner.start("git", args, util::pathToUtf8(dir), 60);
+        CommandResult out;
+        while (!runner.poll(id, out)) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return out;
+    }
+};
+
+template <class F>
+bool spin(Orchestrator& o, FakeHost& h, F cond) {
+    auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(30)) {
+        h.t += 1;
+        o.tick(h);
+        if (cond()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+}  // namespace
+
+TEST_CASE("isolation : l'agent travaille dans son worktree, le compte rendu arrive après l'intégration vérifiée") {
+    IsoRepo repo;
+    FakeHost h;
+    h.projDir = util::pathToUtf8(repo.dir);
+    h.git = &repo.runner;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("## Isolation des agents") != std::string::npos);
+    CHECK(h.brainPrompt.find("Ne demande jamais de commit") == std::string::npos);
+    h.answer("brain", "@@DELEGUER 01 Modèle | modele=haiku tests=Zones,mine\nfaire A\n@@FIN");
+    REQUIRE(spin(o, h, [&] { return h.convs["conv:01 Modèle"].received.size() == 1; }));
+    CHECK(o.tasks[0].tests == "Zones|mine");  // casse gardée, virgules → alternative
+    CHECK(h.lastAgentCwd.find("depot.agents/01-modele") != std::string::npos);
+    const std::string& task = h.convs["conv:01 Modèle"].received[0];
+    CHECK(task.find("orch/01-modele") != std::string::npos);
+    CHECK(task.find("Ne committe pas") != std::string::npos);
+
+    // L'agent écrit dans son worktree puis termine : la tâche n'est pas « done » avant l'intégration.
+    util::writeFileAtomic(util::pathFromUtf8(h.lastAgentCwd) / "zones.txt", "zones\n");
+    h.answer("conv:01 Modèle", "**Fait** : zones");
+    o.tick(h);
+    CHECK(o.tasks[0].integrating);
+    CHECK_FALSE(o.tasks[0].done);
+    REQUIRE(spin(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    const std::string rep = h.convs["brain"].received[1];
+    CHECK(rep.find("**Intégration** : fusionnée dans `orch/integration`") != std::string::npos);
+    CHECK(rep.find("**Fait** : zones") != std::string::npos);
+    // main avance (arbre propre)
+    REQUIRE(spin(o, h, [&] { return std::filesystem::exists(repo.dir / "zones.txt"); }));
+
+    // Sauvegarde : réglages et état de l'intégrateur
+    Orchestrator back;
+    back.fromJson(o.toJson());
+    CHECK(back.settings.isolation.enabled);
+    CHECK(back.settings.isolation.verifyCommand == "exit 0");
+    CHECK(back.integ.verifiedHead == o.integ.verifiedHead);
+}
+
+TEST_CASE("isolation : conflit renvoyé à l'agent, puis intégré après sa correction") {
+    IsoRepo repo;
+    FakeHost h;
+    h.projDir = util::pathToUtf8(repo.dir);
+    h.git = &repo.runner;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 2;
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN\n@@DELEGUER 02 Build\nB\n@@FIN");
+    REQUIRE(spin(o, h, [&] {
+        return h.convs["conv:01 Modèle"].received.size() == 1 && h.convs["conv:02 Build"].received.size() == 1;
+    }));
+    std::string wa = util::pathToUtf8(repo.base / "depot.agents" / "01-modele");
+    std::string wb = util::pathToUtf8(repo.base / "depot.agents" / "02-build");
+    util::writeFileAtomic(util::pathFromUtf8(wa) / "a.txt", "1\nA\n3\n");
+    util::writeFileAtomic(util::pathFromUtf8(wb) / "a.txt", "1\nB\n3\n");
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    REQUIRE(spin(o, h, [&] { return o.integ.lane("01 Modèle").stage == AgentStage::Integrated || o.tasks[0].done; }));
+    h.answer("conv:02 Build", "**Fait** : B");
+    // 02 en conflit : ClaudeDesk lui renvoie la correction, sans passer par le cerveau.
+    REQUIRE(spin(o, h, [&] { return h.convs["conv:02 Build"].received.size() == 2; }));
+    CHECK(h.convs["conv:02 Build"].received[1].find("conflit sur a.txt") != std::string::npos);
+    CHECK(h.convs["conv:02 Build"].received[1].find("git merge orch/integration") != std::string::npos);
+    // Le compte rendu intermédiaire de 01 est parti au cerveau, qui attend 02.
+    REQUIRE(spin(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    h.answer("brain", "@@ATTENDRE\n02 doit finir.\n@@FIN");
+    // L'agent résout dans son worktree.
+    {
+        int id = repo.runner.start("git", {"merge", "-q", "orch/integration"}, wb, 60);
+        CommandResult r;
+        while (!repo.runner.poll(id, r)) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    util::writeFileAtomic(util::pathFromUtf8(wb) / "a.txt", "1\nA+B\n3\n");
+    h.answer("conv:02 Build", "**Fait** : conflit résolu");
+    REQUIRE(spin(o, h, [&] {
+        for (auto& m : h.convs["brain"].received)
+            if (m.find("conflit résolu") != std::string::npos) return true;
+        return false;
+    }));
+    const std::string& last = h.convs["brain"].received.back();
+    CHECK(last.find("**Fait** : B") != std::string::npos);  // compte rendu initial gardé
+    CHECK(last.find("Après correction demandée par ClaudeDesk (1)") != std::string::npos);
+    CHECK(last.find("**Intégration** : fusionnée") != std::string::npos);
+}
+
+TEST_CASE("isolation : titre du commit tiré du compte rendu") {
+    CHECK(commitTitle("Bla.\n**Fait** : module dates et 4 tests\n**Vérifié** : ok", "Contexte : x\nFaire dates") ==
+          "module dates et 4 tests");
+    CHECK(commitTitle("**Fait**\n- `dates.cpp` écrit", "t") == "dates.cpp écrit");
+    CHECK(commitTitle("rien", "Contexte : projet C++\n\nImplémente le module dates.") == "Implémente le module dates.");
 }

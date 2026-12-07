@@ -353,6 +353,8 @@ private:
     friend class AppOrchHost;
     struct AgentView {                       // un agent de l'équipe, vu depuis l'interface
         std::string name, convId, label;
+        std::string detail;                  // deuxième ligne : raison d'attente, file de fusion, vérification…
+        int64_t since = 0;                   // début de l'état affiché (durée), 0 = sans durée
         const char* icon = "·";
         ImVec4 color{0.5f, 0.5f, 0.5f, 1};
         bool working = false, attention = false;
@@ -360,6 +362,7 @@ private:
         claude::ParticipantStatus status;
     };
     AgentView agentView(const std::string& name);
+    void drawIntegrationLine();               // isolation des agents : file de fusion, vérification, branche cible
     bool isOrchBrain(const std::string& convId) const;
     void openOrchestratorPage(bool discussion = false);
     void autoLoadOrchestrator();
@@ -602,7 +605,10 @@ private:
 
     // Orchestrateur : une seule orchestration à la fois
     std::unique_ptr<claude::Orchestrator> orch_;
-    std::unique_ptr<claude::LocalRuntime> localRt_;  // modes slow / ultra low : serveur local, vérification, statistiques
+    std::unique_ptr<claude::LocalRuntime> localRt_;
+    // Isolation des agents (worktrees) : commandes git et de vérification, avec la chaîne de build dans le PATH.
+    std::unique_ptr<claude::ProcessRunner> gitRunner_;
+    claude::CommandRunner* gitRunner();  // modes slow / ultra low : serveur local, vérification, statistiques
     std::string dataDir_;          // dossier de données (settings.json, usage.json, local-modes/)
     std::string orchProject_;      // chemin UTF-8 du projet piloté
     bool orchShowDiscussion_ = false;

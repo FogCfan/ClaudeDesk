@@ -81,6 +81,7 @@ add_library(desk_core STATIC
     src/claude/LocalHttp.cpp
     src/claude/LocalScheduler.cpp
     src/claude/Verifier.cpp
+    src/claude/Worktrees.cpp
     src/claude/LocalWorker.cpp
     src/claude/Reviewer.cpp
     src/claude/LocalTask.cpp
@@ -168,6 +169,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_local_http.cpp
         tests/test_local_scheduler.cpp
         tests/test_verifier.cpp
+        tests/test_worktrees.cpp
         tests/test_local_worker.cpp
         tests/test_reviewer.cpp
         tests/test_local_task.cpp

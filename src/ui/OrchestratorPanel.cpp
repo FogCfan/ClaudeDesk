@@ -92,6 +92,21 @@ std::string pctText(double f) { return std::to_string((int)std::lround(f * 100))
 int pctInt(double f) { return (int)std::lround(f * 100 + 1e-6); }
 std::string pctOf(int v) { return std::to_string(v) + " %"; }
 
+// Même dossier ? (barres obliques, casse sous Windows, chemins relatifs)
+bool samePath(const std::string& a, const std::string& b) {
+    std::error_code ec;
+    auto norm = [&](const std::string& s) {
+        std::string n = util::pathToUtf8(std::filesystem::weakly_canonical(util::pathFromUtf8(s), ec));
+        std::replace(n.begin(), n.end(), '\\', '/');
+        while (n.size() > 1 && n.back() == '/') n.pop_back();
+#ifdef _WIN32
+        n = util::toLower(n);
+#endif
+        return n;
+    };
+    return norm(a) == norm(b);
+}
+
 struct Alias {
     const char* value;
     const char* label;
@@ -133,7 +148,7 @@ public:
     }
 
     std::string openBrain(const std::string& hint, const std::string& systemPrompt,
-                          const std::vector<std::string>& tools) override {
+                          const std::vector<std::string>& tools, const std::vector<std::string>& allowRules) override {
         OpenConversation* oc = nullptr;
         if (!hint.empty() && ensureOpen(hint)) oc = find(hint);
         if (!oc) {
@@ -146,20 +161,32 @@ public:
             oc->meta.status = "active";
         }
         auto& s = *oc->session;
+        // Règles de consultation du cerveau : retirées puis remises selon le réglage (lecture seule ou non), sans
+        // toucher aux règles que l'utilisateur aurait ajoutées lui-même.
+        std::vector<std::string> allowed;
+        for (auto& r : s.config.allowedTools)
+            if (std::find(claude::brainReadCommands().begin(), claude::brainReadCommands().end(), r) ==
+                claude::brainReadCommands().end())
+                allowed.push_back(r);
+        allowed.insert(allowed.end(), allowRules.begin(), allowRules.end());
         if (s.config.systemPrompt != systemPrompt || s.config.systemPromptMode != claude::SystemPromptMode::Append ||
-            s.config.enabledTools != tools) {
+            s.config.enabledTools != tools || s.config.allowedTools != allowed) {
             claude::SessionConfig cfg = s.config;
             cfg.systemPromptMode = claude::SystemPromptMode::Append;
             cfg.systemPrompt = systemPrompt;
             cfg.enabledTools = tools;  // lecture seule : ni tests ni build sur le modèle le plus cher
+            cfg.allowedTools = allowed;
             if (s.processRunning()) s.applyConfig(cfg);
             else s.config = cfg;
         }
         return s.localId;
     }
 
-    std::string openAgent(const std::string& agent, const std::string& hint) override {
-        if (!hint.empty() && ensureOpen(hint)) return hint;
+    std::string openAgent(const std::string& agent, const std::string& hint, const std::string& cwd = {}) override {
+        // Isolation : la conversation doit travailler dans le worktree de l'agent ; une conversation qui travaille
+        // ailleurs (avant l'isolation) est laissée telle quelle et une neuve est créée (mémoire du thème injectée).
+        auto fits = [&](OpenConversation* oc) { return oc && (cwd.empty() || samePath(oc->session->cwd, cwd)); };
+        if (!hint.empty() && ensureOpen(hint) && fits(find(hint))) return hint;
         ws::Folder* p = app.orchProjectFolder();
         if (!p) return {};
         ws::Folder* f = nullptr;
@@ -174,10 +201,10 @@ public:
             bool wasOpen = find(best->id) != nullptr;
             if (OpenConversation* oc = app.openConversation(best->id, false)) {
                 if (!wasOpen) background(oc);
-                return oc->session->localId;
+                if (fits(oc)) return oc->session->localId;
             }
         }
-        OpenConversation* oc = app.newConversation(f, {}, false);
+        OpenConversation* oc = app.newConversation(f, cwd, false);
         if (!oc) return {};
         oc->session->title = "Tâches de l'orchestrateur";
         background(oc);
@@ -296,6 +323,7 @@ public:
     claude::LocalLane* localLane() override { return app.localLane(); }
     int64_t usageMeasuredAt() override { return app.usage_.lastUpdate; }
     void refreshUsage() override { app.refreshUsage(true); }
+    claude::CommandRunner* gitRunner() override { return app.gitRunner(); }
 
     // Rotation de contexte : récap (Haiku) de la conversation, puis nouvelle conversation dans le même dossier ;
     // la mémoire cowork (notes, synthèse, récaps dont celui-ci) y est injectée au démarrage.
@@ -417,11 +445,30 @@ void App::orchestratorLimitReached(const std::string& win) {
     saveOrchestrator();
 }
 
+claude::CommandRunner* App::gitRunner() {
+    if (!gitRunner_) {
+        gitRunner_ = std::make_unique<claude::ProcessRunner>();
+        // Vérification CMake : cmake et ninja de la chaîne (MSYS2…) devant le PATH, comme la voie locale.
+        std::string tools = claude::findBuildToolsDir();
+        if (!tools.empty()) {
+#ifdef _WIN32
+            const wchar_t* p = _wgetenv(L"PATH");
+            std::string cur = p ? util::narrow(p) : std::string();
+            gitRunner_->env.push_back({"PATH", tools + ";" + cur});
+#else
+            const char* p = std::getenv("PATH");
+            gitRunner_->env.push_back({"PATH", tools + ":" + std::string(p ? p : "")});
+#endif
+        }
+    }
+    return gitRunner_.get();
+}
+
 void App::orchestratorRefreshBrain() {
     if (!orch_ || orch_->brainConvId.empty()) return;
     AppOrchHost h(*this);
     // Sans effet si rien n'a changé ; sinon la session repart (--resume, historique gardé) au prochain message.
-    h.openBrain(orch_->brainConvId, orch_->brainPrompt(), orch_->brainTools());
+    h.openBrain(orch_->brainConvId, orch_->brainPrompt(), orch_->brainTools(), orch_->brainAllowRules());
 }
 
 bool App::orchestratorHoldChat(OpenConversation& oc, const std::string& text,
@@ -1076,6 +1123,7 @@ void App::drawOrchestratorStatus() {
         if (done) team += " · " + std::to_string(done) + " terminé(s)";
         if (failed) team += " · " + std::to_string(failed) + " échec(s)";
         ImGui::TextDisabled("Équipe : %s", team.c_str());
+        if (o.settings.isolation.enabled && o.state != claude::OrchState::Idle) drawIntegrationLine();
         if (!o.log.empty()) {
             std::string ev = o.log.back().text;
             // Place réelle après l'étiquette : le texte ne déborde plus de la carte
@@ -1797,7 +1845,9 @@ void App::drawOrchestratorSettings() {
             ImGui::SameLine();
             ui::helpMarker("L'orchestrateur est le modèle le plus cher et son contexte vit toute l'orchestration :\n"
                            "en lecture seule, il ne lance ni tests ni build lui-même et délègue les vérifications à un\n"
-                           "agent économique. S'applique à son prochain message.");
+                           "agent économique. Il garde quelques commandes de consultation (git status, git log,\n"
+                           "git diff --stat, gh run list/view) pour voir lui-même l'état du dépôt et de la CI ; toute\n"
+                           "autre commande est refusée (mode « Ne pas demander »). S'applique à son prochain message.");
             ImGui::SetNextItemWidth(w);
             if (ImGui::SliderInt("Compte rendu transmis (max)", &o.settings.reportMaxChars, 1000, 8000, "%d caractères"))
                 o.changed = true;
@@ -1816,13 +1866,73 @@ void App::drawOrchestratorSettings() {
                     o.changed = true;
                 }
             }
+            ImGui::SeparatorText("Isolation des agents");
+            changedIf(ImGui::Checkbox("Un worktree git par agent", &o.settings.isolation.enabled));
+            ImGui::SameLine();
+            ui::helpMarker("Chaque agent travaille dans sa propre copie du dépôt (worktree git, à côté du dépôt :\n"
+                           "<dépôt>.agents/<agent>), sur sa branche : il ne voit pas le travail inachevé des autres et\n"
+                           "son build lui est propre. À la fin de chaque tâche, ClaudeDesk committe son travail, le\n"
+                           "fusionne dans orch/integration et lance la vérification (build + tests) ; un conflit ou des\n"
+                           "tests rouges sont renvoyés à l'agent. Votre branche avance seule quand votre arbre est propre.\n"
+                           "Projets git seulement. S'applique aux tâches suivantes.");
+            if (o.settings.isolation.enabled) {
+                ImGui::Indent();
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+                if (ImGui::InputTextWithHint("Vérification après fusion", "vide = CMake (build + ctest) si CMakeLists.txt",
+                                             &o.settings.isolation.verifyCommand))
+                    o.changed = true;
+                ImGui::SameLine();
+                ui::helpMarker("Commande lancée dans le worktree d'intégration après chaque fusion (shell ; code 0 =\n"
+                               "réussite), ex. « npm test » ou « python -m pytest -q ». Vide : un projet CMake est\n"
+                               "configuré, compilé et testé (ctest) ; le cerveau peut ne lancer que les tests de la tâche\n"
+                               "(tests=… dans la délégation). Sans commande ni CMake, la fusion est acceptée « non vérifiée ».");
+                ImGui::SetNextItemWidth(w);
+                if (ImGui::SliderInt("Corrections renvoyées à l'agent", &o.settings.isolation.maxFixRounds, 0, 5))
+                    o.changed = true;
+                changedIf(ImGui::Checkbox("Résoudre les conflits simples (fusion union, vérifiée)", &o.settings.isolation.autoResolve));
+                ImGui::SameLine();
+                ui::helpMarker("Deux agents qui ajoutent des lignes au même endroit (liste, table, README) : ClaudeDesk\n"
+                               "garde les lignes des deux côtés, puis lance la vérification. Si elle échoue, le conflit\n"
+                               "est renvoyé à l'agent comme d'habitude.");
+                changedIf(ImGui::Checkbox("Pousser la branche après chaque avance (git push)", &o.settings.isolation.pushTarget));
+                ImGui::Unindent();
+            }
             ImGui::SeparatorText("Permissions");
             modeCombo("Mode des agents", o.settings.workerMode);
-            modeCombo("Mode de l'orchestrateur", o.settings.brainMode);
+            if (o.settings.brainReadOnly) {  // mode réellement appliqué (brainPermissionMode), réglage conservé
+                std::string forced = "dontAsk";
+                ImGui::BeginDisabled();
+                modeCombo("Mode de l'orchestrateur", forced);
+                ImGui::EndDisabled();
+            } else {
+                modeCombo("Mode de l'orchestrateur", o.settings.brainMode);
+            }
             ImGui::SameLine();
             ui::helpMarker("« Auto » : Claude exécute seul ce qui est sûr et ne demande que pour le reste.\n"
                            "Les demandes restantes apparaissent dans la conversation concernée et le tableau de bord ;\n"
-                           "l'orchestration attend votre décision.");
+                           "l'orchestration attend votre décision.\n"
+                           "Orchestrateur en lecture seule : toujours « Ne pas demander » (seules ses commandes de\n"
+                           "consultation passent).");
+            {
+                static const char* const kGit[] = {"Ni commit ni push", "Commit", "Commit + push"};
+                int g = o.settings.agentGit == "push" ? 2 : o.settings.agentGit == "commit" ? 1 : 0;
+                ImGui::TextUnformatted("Git des agents");
+                ImGui::SameLine();
+                ui::helpMarker("Ce que les agents peuvent faire de leur propre travail dans ce projet. Les consignes de\n"
+                               "l'orchestrateur et celles de chaque tâche suivent ce réglage : jamais de contradiction\n"
+                               "entre les deux (un agent suit toujours la plus restrictive).\n"
+                               "Commit : chaque agent committe ses fichiers, ajoutés nommément (jamais git add -A),\n"
+                               "sans ligne Co-Authored-By. Commit + push : il pousse aussi ; un seul agent suit la CI.\n"
+                               "S'applique aux tâches suivantes.");
+                ImGui::BeginDisabled(o.settings.isolation.enabled);
+                if (ui::segmented("##agentgit", &g, kGit, 3)) {
+                    o.settings.agentGit = g == 2 ? "push" : g == 1 ? "commit" : "";
+                    o.changed = true;
+                }
+                ImGui::EndDisabled();
+                if (o.settings.isolation.enabled)
+                    ImGui::TextDisabled("Isolation active : ClaudeDesk committe et fusionne lui-même.");
+            }
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Économie", nullptr, tabFlags(4))) {
@@ -1877,6 +1987,50 @@ void App::drawOrchestratorLog() {
     ImGui::EndChild();
 }
 
+// Isolation des agents : où en est l'intégration (file, vérification) et la branche de l'humain.
+void App::drawIntegrationLine() {
+    const auto& pal = ui::palette();
+    auto& in = orch_->integ;
+    std::string tgt = in.target.empty() ? std::string("main") : in.target;
+    ImGui::TextDisabled("Intégration :");
+    ImGui::SameLine();
+    if (in.repo == claude::Integrator::Repo::Error) {
+        ImGui::TextColored(pal.err, "impossible — %s", in.repoError.c_str());
+        return;
+    }
+    if (!in.ready()) {
+        ImGui::TextDisabled("vérification du dépôt…");
+        return;
+    }
+    int merging = 0, verifying = 0;
+    for (auto& [n, l] : in.lanes) {
+        merging += l.stage == claude::AgentStage::Merging;
+        verifying += l.stage == claude::AgentStage::Verifying;
+    }
+    std::string s;
+    if (!in.queue.empty()) s += std::to_string(in.queue.size()) + " en file de fusion · ";
+    if (merging) s += "fusion en cours · ";
+    if (verifying) s += "vérification en cours · ";
+    ImGui::TextDisabled("%s", s.c_str());
+    ImGui::SameLine(0, 0);
+    if (in.pendingForTarget > 0) {
+        std::string m = "« " + tgt + " » attend " + std::to_string(in.pendingForTarget) + " intégration(s)" +
+                        (in.targetNote.empty() ? "" : " : " + in.targetNote);
+        ImGui::TextColored(in.targetBlocked ? pal.err : pal.warn, "%s", m.c_str());
+        ImGui::SameLine();
+        if (ui::chip("Réessayer", &pal.link)) in.pokeTarget();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("ClaudeDesk avance « %s » seul dès que votre arbre est propre (aucune modification\n"
+                              "suivie non committée) et que vous êtes sur cette branche ; il réessaie toutes les 15 s.",
+                              tgt.c_str());
+    } else {
+        ImGui::TextColored(pal.ok, "« %s » à jour", tgt.c_str());
+    }
+    if (ImGui::IsItemHovered() && in.pendingForTarget == 0)
+        ImGui::SetTooltip("Worktrees des agents : %s\nBranche d'intégration : %s", in.worktreeRoot().c_str(),
+                          in.integBranch.c_str());
+}
+
 // Statut d'un agent de l'équipe, d'après sa tâche du cycle et sa conversation.
 App::AgentView App::agentView(const std::string& name) {
     const auto& pal = ui::palette();
@@ -1892,15 +2046,75 @@ App::AgentView App::agentView(const std::string& name) {
         if (t.agent == name && !(v.task && v.task->sent && !v.task->done)) v.task = &t;
     claude::ParticipantStatus st = v.convId.empty() ? claude::ParticipantStatus{} : host.status(v.convId);
     v.status = st;
-    if (v.task && v.task->sent && !v.task->done) {
+    const claude::AgentLane* lane = o.settings.isolation.enabled ? o.integ.findLane(name) : nullptr;
+    const claude::OrchTask* t = v.task;
+    auto spin = [&](const char* label, ImVec4 c) {
+        v.label = label;
+        v.color = c;
+        v.working = true;
+    };
+    if (t && t->sent && !t->done && t->integrating && lane) {
+        // Travail fini : intégration (commit, file de fusion, fusion, vérification)
+        v.since = lane->since;
+        switch (lane->stage) {
+            case claude::AgentStage::Collecting: spin("Enregistre son travail (commit)", pal.link); break;
+            case claude::AgentStage::Queued: {
+                v.label = "En file de fusion", v.icon = "◌", v.color = pal.link;
+                int pos = o.integ.queuePosition(name);
+                v.detail = pos <= 1 ? "prochaine fusion" : std::to_string(pos - 1) + " fusion(s) avant la sienne";
+                break;
+            }
+            case claude::AgentStage::Merging: spin("Fusion dans orch/integration", pal.link); break;
+            case claude::AgentStage::Verifying:
+                spin("Vérification : build + tests", pal.link);
+                v.detail = lane->tests.empty() ? "toute la suite" : "tests : " + lane->tests;
+                break;
+            case claude::AgentStage::Conflict:
+                v.label = "Conflit de fusion", v.icon = "⚠", v.color = pal.warn;
+                v.detail = "correction renvoyée à l'agent — " + lane->detail;
+                break;
+            case claude::AgentStage::TestsFailed:
+                v.label = "Tests rouges après fusion", v.icon = "⚠", v.color = pal.warn;
+                v.detail = "fusion retirée, correction renvoyée à l'agent";
+                break;
+            default: v.label = "Intégration", v.icon = "◌", v.color = pal.link; break;
+        }
+    } else if (t && t->sent && !t->done) {
         if (st.needsHuman) v.label = "Vous attend", v.icon = "⚠", v.color = pal.warn, v.attention = true;
-        else if (st.busy) v.label = "Au travail", v.icon = "●", v.color = pal.accent, v.working = true;
-        else v.label = "Interrompu (repartira à la reprise)", v.icon = "⏸", v.color = pal.warn;
-    } else if (v.task && !v.task->done) {
-        v.label = "En file", v.icon = "◌", v.color = pal.link;
-    } else if (v.task && v.task->failed) {
-        v.label = "Échec", v.icon = "✗", v.color = pal.err;
-    } else if (v.task) {
+        else if (st.busy) {
+            v.label = t->fixRounds > 0 ? "Corrige après intégration" : "Au travail", v.icon = "●", v.color = pal.accent,
+            v.working = true;
+            v.since = t->sentAt;
+            if (t->fixRounds > 0)
+                v.detail = t->lastFailure + " (" + std::to_string(t->fixRounds) + "/" +
+                           std::to_string(o.settings.isolation.maxFixRounds) + ")";
+            else if (t->isolated && lane)
+                v.detail = "dans son worktree (" + lane->branch + ")";
+        } else v.label = "Interrompu (repartira à la reprise)", v.icon = "⏸", v.color = pal.warn;
+    } else if (t && !t->done) {
+        if (lane && lane->stage == claude::AgentStage::Preparing) {
+            spin("Prépare son worktree", pal.link);
+            v.since = lane->since;
+        } else {
+            v.label = "En file", v.icon = "◌", v.color = pal.link;
+        }
+        if (v.detail.empty()) v.detail = t->waitReason;
+    } else if (t && t->failed) {
+        v.label = !t->integNote.empty() ? "Échec d'intégration" : "Échec", v.icon = "✗", v.color = pal.err;
+        if (!t->integNote.empty()) v.detail = "travail non intégré (sauvegardé avant sa prochaine tâche)";
+    } else if (t && util::startsWith(t->integNote, "**Intégration** : fusionnée")) {
+        const std::string tgt = o.integ.target.empty() ? std::string("main") : o.integ.target;
+        if (o.integ.pendingForTarget > 0) {
+            v.label = "Intégré", v.icon = "✓", v.color = pal.ok;
+            v.detail = "attend « " + tgt + " »" + (o.integ.targetNote.empty() ? "" : " : " + o.integ.targetNote);
+        } else {
+            v.label = "Intégré dans « " + tgt + " »", v.icon = "✓", v.color = pal.ok;
+        }
+        if (lane && !lane->commit.empty())
+            v.detail = (v.detail.empty() ? "" : v.detail + " · ") + "commit " + lane->commit + " · " + lane->verifyNote;
+    } else if (t && util::startsWith(t->integNote, "**Intégration** : aucune")) {
+        v.label = "Terminé (aucune modification)", v.icon = "✓", v.color = pal.ok;
+    } else if (t) {
         v.label = "Terminé", v.icon = "✓", v.color = pal.ok;
     } else if (st.busy) {
         v.label = "Occupé (hors orchestration)", v.icon = "●", v.color = pal.link;
@@ -1925,7 +2139,7 @@ void App::drawOrchestratorTeam(bool compact) {
     int cols = std::max(1, (int)((avail + gap) / (minW + gap)));
     float cw = (avail - gap * (cols - 1)) / cols;
     float lh = ImGui::GetTextLineHeightWithSpacing();
-    float ch = lh * (compact ? 4.6f : 6.2f) + ImGui::GetStyle().WindowPadding.y * 2;
+    float ch = lh * (compact ? 5.4f : 7.0f) + ImGui::GetStyle().WindowPadding.y * 2;  // + ligne de détail
     // Les agents sans tâche ce cycle (au repos) ne prennent pas une carte chacun : une ligne de puces suffit.
     std::vector<ws::Folder*> idle;
     int k = 0;
@@ -1978,7 +2192,8 @@ void App::drawOrchestratorTeam(bool compact) {
             ImGui::SameLine();
         }
         std::string stl = v.label;
-        if (v.working && v.task && v.task->sentAt > 0) stl += " · " + util::humanDuration(util::nowUnix() - v.task->sentAt);
+        int64_t since = v.since > 0 ? v.since : (v.working && v.task ? v.task->sentAt : 0);
+        if (v.working && since > 0) stl += " · " + util::humanDuration(std::max<int64_t>(0, util::nowUnix() - since));
         ImGui::TextColored(v.color, "%s", stl.c_str());
         if (v.status.contextTokens > 0) {
             ImGui::SameLine();
@@ -2005,6 +2220,20 @@ void App::drawOrchestratorTeam(bool compact) {
             ImGui::SameLine();
             std::string m = (v.task->model.empty() ? std::string("défaut") : v.task->model) + (v.task->effort.empty() ? "" : " · " + v.task->effort);
             ImGui::TextDisabled("(%s)", m.c_str());
+        }
+        // Détail de l'état (raison d'attente, file de fusion, tests lancés…), sur une ligne
+        if (!v.detail.empty()) {
+            std::string d = v.detail;
+            float room = ImGui::GetContentRegionAvail().x;
+            while (d.size() > 8 && ImGui::CalcTextSize(d.c_str()).x > room) d = util::truncateUtf8(d, d.size() - 6);
+            ImGui::TextColored(pal.dim, "%s", d.c_str());
+            if (d != v.detail && ImGui::IsItemHovered()) {
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(fs * 35);
+                ImGui::TextUnformatted(v.detail.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
         }
         // Tâche du cycle
         ImGui::PushTextWrapPos(0);

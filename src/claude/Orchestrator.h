@@ -24,6 +24,7 @@
 #include "claude/LocalModes.h"
 #include "claude/LocalTask.h"
 #include "claude/QuotaPacer.h"
+#include "claude/Worktrees.h"
 #include "claude/Transcript.h"
 
 namespace claude {
@@ -34,6 +35,7 @@ class LocalLane;
 struct Delegation {
     std::string agent;
     std::string task;
+    std::string tests;   // isolation : tests à lancer après la fusion (motif ctest), vide = toute la suite
     std::string model;   // demandé par le cerveau (« opus »…), vide = défaut
     std::string effort;  // low … max, vide = défaut
     // Tâche typée (@@TACHE_LOCALE) : son id et son type ; `rejected` = refusée par la validation (motif).
@@ -173,10 +175,13 @@ public:
     virtual ~OrchestratorHost() = default;
     virtual std::vector<AgentInfo> agents() = 0;
     // Ouvre (ou crée) la conversation du cerveau / d'un agent ; renvoie son id ("" = échec).
-    // `tools` : outils autorisés au cerveau (vide = tous).
+    // `tools` : outils autorisés au cerveau (vide = tous) ; `allowRules` : règles toujours permises (--allowedTools,
+    // ex. « Bash(git status:*) ») — avec le mode dontAsk, toute autre commande est refusée.
     virtual std::string openBrain(const std::string& convHint, const std::string& systemPrompt,
-                                  const std::vector<std::string>& tools) = 0;
-    virtual std::string openAgent(const std::string& agent, const std::string& convHint) = 0;
+                                  const std::vector<std::string>& tools, const std::vector<std::string>& allowRules) = 0;
+    // `cwd` non vide : dossier de travail exigé (worktree de l'agent) — une conversation existante qui travaille
+    // ailleurs est remplacée par une neuve dans ce dossier (Claude Code range les sessions par dossier).
+    virtual std::string openAgent(const std::string& agent, const std::string& convHint, const std::string& cwd = {}) = 0;
     virtual bool ensureOpen(const std::string& convId) = 0;
     // Envoie un message (après avoir appliqué mode, modèle, effort) ; false = échec.
     virtual bool send(const std::string& convId, const std::string& text, const SendOptions& opt) = 0;
@@ -215,6 +220,8 @@ public:
     virtual int64_t usageMeasuredAt() { return utilization("five_hour") >= 0 ? now() : 0; }
     // Demande une mesure fraîche (commande locale gratuite /usage) ; le résultat arrive plus tard.
     virtual void refreshUsage() {}
+    // Commandes git et de vérification de l'isolation des agents (worktrees) ; nullptr = isolation indisponible.
+    virtual CommandRunner* gitRunner() { return nullptr; }
 };
 
 // Nom d'agent proposé par le cerveau, nettoyé (décorations Markdown, caractères interdits dans un nom de dossier,
@@ -243,6 +250,14 @@ struct OrchestratorSettings {
     // Agents équipés du navigateur (Claude in Chrome, --chrome) : ils ouvrent et inspectent les pages web (rendu,
     // console, clics). Compatible avec les conversations allégées.
     std::vector<std::string> browserAgents;
+    // Git des agents, décidé par l'humain pour ce projet : "" = ni commit ni push (défaut), "commit" = chaque agent
+    // committe son propre travail, "push" = commit et push. Les consignes du cerveau ET des agents suivent ce réglage :
+    // une tâche qui autorise le commit alors que la consigne de fin l'interdit laissait les agents bloqués (Harvest,
+    // 06/12 : trois relances juste pour committer, deux livrables testés mais jamais committés).
+    std::string agentGit;
+    // Isolation des agents : un worktree git par agent, fusion vérifiée dans orch/integration, avance de la branche
+    // de l'humain quand son arbre est propre (docs/worktrees/00-spec.md). Prime sur agentGit pour les agents.
+    IsolationSettings isolation;
     std::string workerMode = "auto";   // mode de permission des agents
     std::string brainMode = "auto";    // mode de permission du cerveau
 
@@ -291,8 +306,9 @@ struct OrchestratorSettings {
     bool rotateOnSwitch = true;
     int64_t switchRotateTokens = 60000;
 
-    // Orchestrateur en lecture seule (Read, Glob, Grep) : il ne lance ni tests ni build lui-même — c'est le
-    // modèle le plus cher, et chaque sortie de commande resterait dans son contexte. Il délègue les vérifications.
+    // Orchestrateur en lecture seule (Read, Glob, Grep + quelques commandes git/gh de consultation, mode dontAsk) : il
+    // ne lance ni tests ni build lui-même — c'est le modèle le plus cher, et chaque sortie de commande resterait dans
+    // son contexte. Il délègue les vérifications, mais voit lui-même l'état du dépôt et de la CI (brainReadCommands).
     bool brainReadOnly = true;
     // Conversations allégées : --disable-slash-commands, --disallowedTools Agent Task, --strict-mcp-config.
     // Mesuré sur E7 Twin : contexte fixe d'un agent 29,7 k -> 17,6 k jetons, payé à chaque appel et à chaque
@@ -315,6 +331,14 @@ std::string rotationReason(const OrchestratorSettings& s, const ParticipantStatu
                            int64_t now, int64_t ttlSeconds, const std::string& nextModel, const std::string& nextEffort);
 // « 120 k », « 1,2 M »
 std::string kTokens(int64_t n);
+// Compte rendu d'agent ramené à `cap` octets : la section structurée (à partir du dernier « **Fait** ») est gardée
+// entière si elle tient, avec le DÉBUT du texte dans la place restante ; sinon début + fin. Le milieu saute : le
+// début dit souvent l'essentiel (commit fait ou non), la fin porte le compte rendu demandé.
+std::string clipReport(const std::string& report, size_t cap);
+// Titre du commit d'intégration d'une tâche (ligne **Fait** du compte rendu, sinon la tâche sans son « Contexte : »).
+std::string commitTitle(const std::string& report, const std::string& task);
+// Commandes de consultation permises au cerveau en lecture seule (règles --allowedTools).
+const std::vector<std::string>& brainReadCommands();
 
 enum class OrchState {
     Idle,          // jamais lancé
@@ -370,6 +394,14 @@ struct OrchTask {
     double usageAtSend = -1;             // fenêtre de 5 h à l'envoi (coût appris)
     std::string lastFailure;             // résumé du dernier échec (étape suivante)
     std::vector<FileEdit> files;  // fichiers modifiés pendant la tâche (relevés par ClaudeDesk)
+    // Isolation : tour de l'agent fini, intégration en cours (commit, file, fusion, vérification) ; la tâche n'est
+    // « done » qu'après. `fixRounds` : renvois à l'agent (conflit, tests rouges) ; `integNote` : ligne du compte rendu.
+    bool isolated = false;      // envoyée dans le worktree de l'agent (sinon : arbre partagé, pas d'intégration)
+    bool integrating = false;
+    int fixRounds = 0;
+    std::string tests, integNote;
+    std::string priorReport;    // compte rendu d'avant le renvoi pour correction (gardé en tête du compte rendu final)
+    std::string waitReason;     // pourquoi la tâche n'est pas encore partie (affichage, non sauvegardé)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
     bool sent = false, done = false, failed = false, notifiedHuman = false;
     bool reported = false;      // compte rendu transmis au cerveau
@@ -396,6 +428,8 @@ public:
     int cycle = 0;
     int64_t runStartedAt = 0;      // départ de l'orchestration (bilan des modes d'économie)
     QuotaPacer pacer;              // ultra low : pilotage du forfait (activé au départ)
+    Integrator integ;              // isolation des agents (worktrees), si settings.isolation.enabled
+    bool isolationOn(OrchestratorHost& h) const { return settings.isolation.enabled && h.gitRunner() != nullptr; }
     PacerDecision lastPacer;       // dernière décision (affichage)
     double spentUsd = 0;           // coût cumulé rapporté par Claude Code (équivalent API sous abonnement)
     double usageSpent = 0;         // part de fenêtre de 5 h consommée depuis le départ, toutes sessions confondues
@@ -481,13 +515,17 @@ public:
     static bool resolveSubscription(const OrchestratorSettings& s, bool hostSubscription);
 
     static std::string systemPrompt(bool brainReadOnly = true, bool canCreateAgents = false, bool visualChecks = false,
-                                    const std::string& projectKind = "software");
+                                    const std::string& projectKind = "software", const std::string& agentGit = "",
+                                    bool isolation = false, int maxFixRounds = 2);
     std::string brainPrompt() const;  // systemPrompt(…) + agents équipés du navigateur
     // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
     std::string economyReport(OrchestratorHost& h) const;
     bool isBrowserAgent(const std::string& agent) const;
-    // Outils du cerveau selon les réglages (vide = tous).
+    // Outils du cerveau selon les réglages (vide = tous), règles de commandes permises et mode de permission
+    // (lecture seule : dontAsk, tout ce qui n'est pas dans brainAllowRules est refusé sans question).
     std::vector<std::string> brainTools() const;
+    std::vector<std::string> brainAllowRules() const;
+    std::string brainPermissionMode() const;
     int64_t cacheTtlSeconds() const;
     std::string firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName = {}) const;
 
@@ -504,6 +542,8 @@ private:
     // Réponse du cerveau à un message direct de l'humain (équipe au travail) : appliquée si elle contient des directives.
     bool brainChatReply(OrchestratorHost& h);
     void collectTasks(OrchestratorHost& h);   // relève les tâches terminées (quel que soit l'état du cerveau)
+    void tickIsolation(OrchestratorHost& h);  // intégrateur + résultats des intégrations (renvois, comptes rendus)
+    bool isolationPaused_ = false;
     void refreshFiles(OrchestratorHost& h, OrchTask& t);  // fichiers modifiés par la tâche jusqu'ici
     // Fichiers modifiés par d'autres agents pendant la tâche `t` ("" = aucun) : ses tests ont pu porter sur du code
     // qui changeait, ou deux agents ont touché les mêmes fichiers.
@@ -563,6 +603,7 @@ private:
 
     OrchState resumeState_ = OrchState::Idle;
     int brainTurnsAtSend_ = 0;
+    int reportsThisCycle_ = 0;  // comptes rendus déjà envoyés dans ce cycle (numérotés : « cycle 11, n° 2 »)
     // Dernier tour du cerveau déjà lu (directives appliquées ou simple discussion). -1 : à resynchroniser sans relire
     // (fichier d'une version précédente, conversation remplacée).
     int brainSeenTurns_ = -1;
