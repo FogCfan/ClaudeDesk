@@ -101,6 +101,7 @@ struct Settings {
     std::vector<std::string> recentCwds;
     std::vector<std::string> promptHistory;  // derniers messages envoyés (rappel avec Ctrl+Haut)
     std::vector<std::string> openTabs;       // conversations ouvertes à la fermeture
+    std::vector<std::string> resumeConversations;  // réponses coupées par « Sauvegarder et fermer » : reprises au lancement
     std::string activeTab;
 
     void load(const std::string& path);

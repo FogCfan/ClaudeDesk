@@ -38,7 +38,14 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Exporter la conversation (Markdown)", nullptr, false, oc != nullptr)) exportMarkdown(*oc);
         if (ImGui::MenuItem("Ouvrir le dossier des projets")) util::openInShell(util::pathToUtf8(workspace_.root()));
         ImGui::Separator();
-        if (ImGui::MenuItem("Quitter", "Alt+F4")) running_ = false;
+        {
+            WorkSummary w = workSummary();
+            if (ImGui::BeginMenu("Arrêter les agents", w.any() || w.orchRunning)) {
+                drawStopAgentsItems();
+                ImGui::EndMenu();
+            }
+        }
+        if (ImGui::MenuItem("Quitter", "Alt+F4")) requestQuit();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Session", s != nullptr)) {

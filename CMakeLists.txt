@@ -124,6 +124,7 @@ add_executable(ClaudeDesk
     src/ui/Tutorial.cpp
     src/ui/LoginPanel.cpp
     src/ui/BillingPanel.cpp
+    src/ui/StopAgents.cpp
     src/ui/Icons.cpp
     src/ui/Anim.cpp)
 target_link_libraries(ClaudeDesk PRIVATE desk_core imgui_lib SDL3::SDL3)

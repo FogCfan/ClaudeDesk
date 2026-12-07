@@ -239,8 +239,25 @@ private:
     void drawOrchestratorBudgetCard(bool subscription);
     void drawBudgetGauge(double fraction, double tolerance, float width, float height);
     // Session de 5 h du compte (0 → 100 %) : usage hors orchestration, part de l'orchestration, budget alloué, plafond.
+    // Repères déplaçables de la barre de session (carte Budget) : valeurs demandées pendant le glisser, en part de la
+    // fenêtre de 5 h (-1 : inchangée) ; released = bouton relâché (enregistrer).
+    struct SessionBarEdit {
+        double budgetEnd = -1, tolEnd = -1, ceiling = -1;  // positions sur la barre (part de la fenêtre)
+        double others = 0;                                  // usage hors orchestration affiché par la barre
+        bool released = false;
+        bool any() const { return budgetEnd >= 0 || tolEnd >= 0 || ceiling >= 0; }
+    };
     void drawSessionBar(double used, double base, double spent, double allowance, double tolerance, double ceiling,
-                        float width, float height);
+                        float width, float height, SessionBarEdit* edit = nullptr);
+    // Applique un glisser de la barre aux réglages (part de session, tolérance, plafond). roomBase : usage à partir
+    // duquel la part est calculée (windowBase en cours d'orchestration, usage actuel avant le départ).
+    void applySessionBarEdit(const SessionBarEdit& e, double roomBase, double allowance, double tolerance);
+    // Dernière barre interactive dessinée (test « --panel orchestrator:glisser:<repère>:<valeur> »)
+    struct SessionBarGeom {
+        float x0 = 0, y = 0, w = 0;
+        double budget = -1, tol = -1, ceiling = -1;
+    } sessionBarGeom_;
+    void scriptSessionBarDrag();
     void drawOrchestratorQuestion();
     void drawOrchestratorPauseNote();  // pause décidée par l'orchestrateur (@@PAUSE)
     void drawOrchestratorSettings();
@@ -367,6 +384,31 @@ private:
     void openOrchestratorPage(bool discussion = false);
     void autoLoadOrchestrator();
     void tickOrchestrator();
+    // Arrêt propre des agents (src/ui/StopAgents.cpp) : fenêtre de choix à la fermeture, menu Fichier › Arrêter les
+    // agents, commande de l'orchestrateur. Interrupt : couper ; Finish : laisser finir la tâche en cours (à la
+    // fermeture : fenêtre cachée jusqu'à la fin) ; Save : couper en gardant l'état, reprise au lancement suivant.
+    enum class AgentStop { Interrupt, Finish, Save };
+    struct WorkSummary {
+        int orchTasks = 0;       // tâches d'agents en cours (ou en intégration)
+        bool brainBusy = false;  // l'orchestrateur réfléchit
+        int convs = 0;           // autres conversations en train de répondre
+        bool orchRunning = false, draining = false;
+        bool any() const { return orchTasks > 0 || brainBusy || convs > 0; }
+    };
+    WorkSummary workSummary() const;
+    bool isOrchConversation(const std::string& id) const;
+    void requestQuit();
+    void stopAgents(AgentStop mode, bool closing);
+    void orchestratorStopAgents(AgentStop mode, bool closing);
+    void drawQuitDialog();
+    void drawStopAgentsItems();
+    void enterBackground();
+    void leaveBackground(const std::string& why);
+    void tickBackground();
+    void tickLaunchResume();
+    void tickCloseOption();
+    // Une instance cachée (agents qui finissent) tourne sur ce dossier de données : elle est réveillée.
+    static bool wakeBackgroundInstance(const std::string& dataDir);
     // Voie locale des modes d'économie (créée à la demande, pour le projet orchestré) ; nullptr en mode standard.
     claude::LocalLane* localLane();
     bool loadOrchestrator(ws::Folder* project);
@@ -528,6 +570,12 @@ private:
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
     bool running_ = true;
+    bool showQuitDialog_ = false;
+    bool backgroundQuit_ = false;   // fenêtre cachée : fermeture quand les agents ont fini
+    double lastBackgroundBeat_ = 0;
+    bool launchResumeDone_ = false;
+    bool quietExit_ = false;        // instance cachée réveillée : on ne démarre pas
+    std::string optClose_;          // test : --close interrompre|fond|sauver
     std::string optDataDir_, optWorkspace_, optSend_, optScreenshot_, optCwd_;
     std::string optEconomy_, optHorizon_;  // --mode slow|ultra_low, --horizon 4h (orchestration de démonstration)
     double optTarget_ = 0;                // --target 90 : plafond visé (ultra low) et plafond de 5 h de l'orchestration

@@ -61,6 +61,7 @@ int App::run(int argc, char** argv) {
         else if (a == "--panel") optPanel_ = next();
         else if (a == "--nowait") optNoWait_ = true;
         else if (a == "--orchestrate") optOrchestrate_ = next();
+        else if (a == "--close") optClose_ = next();
         else if (a == "--design") optDesign_ = next();
         else if (a == "--mode") optEconomy_ = next();
         else if (a == "--target") optTarget_ = std::atof(next().c_str());
@@ -71,9 +72,10 @@ int App::run(int argc, char** argv) {
         else if (a == "--reserve") optReserve_ = std::atof(next().c_str());
         else if (a == "--size") std::sscanf(next().c_str(), "%dx%d", &optW, &optH);
     }
-    if (!init()) return 1;
+    if (!init()) return quietExit_ ? 0 : 1;
     if (optW > 0 && optH > 0) SDL_SetWindowSize(window_, optW, optH);
     if (optPanel_ == "history") showHistory_ = true;
+    if (optPanel_ == "quitter") showQuitDialog_ = true;  // fenêtre de fermeture (capture)
     // Connexion : --panel login (connexion expirée) | login:attente (connexion en cours) | login:ok | login:conv (carte)
     if (optPanel_.rfind("login", 0) == 0) {
         const std::string err = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run "
@@ -290,9 +292,9 @@ int App::run(int argc, char** argv) {
                 ImGui::SetCurrentContext(mainCtx_);
             }
             switch (ev.type) {
-                case SDL_EVENT_QUIT: running_ = false; break;
+                case SDL_EVENT_QUIT: requestQuit(); break;
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-                    if (ev.window.windowID == SDL_GetWindowID(window_)) running_ = false;
+                    if (ev.window.windowID == SDL_GetWindowID(window_)) requestQuit();
                     else if (dash_ && ev.window.windowID == SDL_GetWindowID(dash_->window)) dash_->closeRequested = true;
                     break;
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: windowFocused_ = true; break;
@@ -310,6 +312,8 @@ int App::run(int argc, char** argv) {
         while (SDL_PollEvent(&ev)) handleEvent(ev);
         idleFrames = gotEvent ? 0 : idleFrames + 1;
         if (dash_ && dash_->closeRequested) closeDashboardWindow();
+        tickBackground();
+        tickCloseOption();
         if (fontReloadPending_) {
             applyFontLoader(true);
             fontReloadPending_ = false;
@@ -358,6 +362,13 @@ bool App::init() {
         fs::create_directories(dataDir, ec);
     }
     dataDir_ = util::pathToUtf8(dataDir);
+    // ClaudeDesk déjà ouvert, sans fenêtre, le temps que ses agents finissent : on rouvre sa fenêtre au lieu de
+    // démarrer une seconde instance sur les mêmes données.
+    if (wakeBackgroundInstance(dataDir_)) {
+        quietExit_ = true;
+        SDL_Quit();
+        return false;
+    }
     settingsPath_ = util::pathToUtf8(dataDir / "settings.json");
     usagePath_ = util::pathToUtf8(dataDir / "usage.json");
     iniPath_ = util::pathToUtf8(dataDir / "layout.ini");
@@ -685,6 +696,10 @@ void App::shutdown() {
     open_.clear();
     claude::ClaudeSession::joinBackgroundStops();
     jobs_.clear();
+    if (backgroundQuit_) {  // agents finis en arrière-plan : le verrou de présence disparaît
+        std::error_code ec;
+        fs::remove(util::pathFromUtf8(dataDir_) / "arriere-plan.lock", ec);
+    }
     settings_.save(settingsPath_);
     usage_.save(usagePath_);
     ImGui::SetCurrentContext(mainCtx_);
@@ -711,6 +726,7 @@ void App::frame() {
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+    if (!optScreenshot_.empty()) scriptSessionBarDrag();
     ImGui::NewFrame();
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
 
@@ -789,6 +805,7 @@ void App::frame() {
     drawNewProjectPopup();
     drawLoginWindow();
     drawApiLimitWindow();
+    drawQuitDialog();
     drawDesignerExchange();
 
     // Notifications éphémères en bas à droite.
@@ -1092,6 +1109,7 @@ void App::processAsyncResults() {
         if (s.dirty && !s.entries.empty() && now_ - oc->lastSave > std::max(1, settings_.autosaveSeconds)) saveConversation(*oc);
     }
     tickOrchestrator();
+    tickLaunchResume();
     tickAttention();
     autosaveSettings();
     // Conversations sans onglet devenues inutiles (vérifié toutes les 2 s)

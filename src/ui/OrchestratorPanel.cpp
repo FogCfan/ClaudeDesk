@@ -438,6 +438,17 @@ void App::orchestratorResume() {
     saveOrchestrator();
 }
 
+void App::orchestratorStopAgents(AgentStop mode, bool closing) {
+    if (!orch_) return;
+    AppOrchHost h(*this);
+    switch (mode) {
+        case AgentStop::Interrupt: orch_->interruptAll(h); break;
+        case AgentStop::Finish: orch_->finishThenPause(h); break;
+        case AgentStop::Save: orch_->suspend(h, closing); break;
+    }
+    saveOrchestrator();
+}
+
 void App::orchestratorLimitReached(const std::string& win) {
     if (!orch_) return;
     AppOrchHost h(*this);
@@ -653,7 +664,6 @@ void App::drawOrchestratorBudgetCard(bool sub) {
     const claude::RateWindow* five = usage_.find("five_hour");
     const claude::RateWindow* week = usage_.find("seven_day");
     int64_t nowT = util::nowUnix();
-    double tol = std::max(0.0, o.settings.budgetTolerance);
     bool idle = o.state == claude::OrchState::Idle;
 
     // Titre + relance
@@ -719,6 +729,8 @@ void App::drawOrchestratorBudgetCard(bool sub) {
         if (u >= 0) stat("Session de 5 h", pctText(u), sessionColor(u), w, last);
     };
     const double base = o.windowBase >= 0 ? o.windowBase : std::max(0.0, u - o.windowSpent);
+    // Tolérance en vigueur : repères ancrés (fins fixes dans la session) ou part du budget
+    const double tol = idle ? o.toleranceFor(std::max(0.0, u)) : o.tolerance();
 
     if (idle) {
         // Avant le départ : ce que représentera le budget
@@ -728,14 +740,25 @@ void App::drawOrchestratorBudgetCard(bool sub) {
             stat("Limite", "Aucune", pal.dim, colW, true);
             ImGui::TextDisabled(sub ? "Seuls les plafonds d'usage arrêtent l'orchestration ; elle enchaîne les sessions."
                                     : "Aucune limite de dépense.");
-            if (u >= 0) drawSessionBar(u, u, 0, 0, 0, ceil, -1, fs * 1.35f);
+            if (u >= 0) {
+                SessionBarEdit e;
+                drawSessionBar(u, u, 0, 0, 0, ceil, -1, fs * 1.35f, &e);
+                applySessionBarEdit(e, u, 0, 0);
+            }
         } else if (sub && five) {
             double room = std::max(0.0, ceil - u);
+            const double alloc = o.allowanceFor(u);
             sessionStat(colW);
-            stat("Alloué pour cette session", "≈ " + pctText(o.settings.sessionShare * room), pal.accent, colW, true);
-            drawSessionBar(u, u, 0, o.settings.sessionShare * room, tol, ceil, -1, fs * 1.35f);
-            ImGui::TextDisabled("%s de ce qui reste avant le plafond (%s) · renouvelé à chaque nouvelle session",
-                                pctText(o.settings.sessionShare).c_str(), pctText(room).c_str());
+            stat("Alloué pour cette session", "≈ " + pctText(alloc), pal.accent, colW, true);
+            SessionBarEdit e;
+            drawSessionBar(u, u, 0, alloc, tol, ceil, -1, fs * 1.35f, &e);
+            applySessionBarEdit(e, u, alloc, tol);
+            if (o.settings.budgetEnd >= 0)
+                ImGui::TextDisabled("Fin du budget fixée à %s de la session (repère déplacé à la main)",
+                                    pctText(o.settings.budgetEnd).c_str());
+            else
+                ImGui::TextDisabled("%s de ce qui reste avant le plafond (%s) · renouvelé à chaque nouvelle session",
+                                    pctText(o.settings.sessionShare).c_str(), pctText(room).c_str());
         } else if (sub) {
             stat("Alloué", pctText(o.settings.sessionShare) + " du restant", pal.accent, fs * 14, true);
             ImGui::TextDisabled("Quota mesuré au démarrage.");
@@ -750,7 +773,7 @@ void App::drawOrchestratorBudgetCard(bool sub) {
         const bool freshWindow = sub && five && five->expired(nowT);
         if (freshWindow) {
             spent = 0;
-            allowance = limited ? o.settings.sessionShare * ceil : 0;
+            allowance = limited ? o.allowanceFor(0) : 0;
             f = limited ? 0.0 : -1;
         }
         ImVec4 vc = f >= 1.0 + tol ? pal.err : f >= 1.0 ? pal.warn : f >= 0.75 ? ImVec4(0.90f, 0.72f, 0.25f, 1) : pal.ok;
@@ -774,7 +797,14 @@ void App::drawOrchestratorBudgetCard(bool sub) {
             ImGui::TextColored(pal.link, "Nouvelle session de 5 h : le budget sera recalculé dès la prochaine mesure.");
             drawSessionBar(0, 0, 0, allowance, tol, ceil, -1, fs * 1.35f);
         } else if (u >= 0) {
-            drawSessionBar(u, base, o.windowSpent, limited && !capped ? allowance : 0, tol, ceil, -1, fs * 1.35f);
+            SessionBarEdit e;
+            drawSessionBar(u, base, o.windowSpent, limited && !capped ? allowance : 0, tol, ceil, -1, fs * 1.35f, &e);
+            // Part rapportée à windowBase, comme sessionAllowance : la zone bleue suit exactement la souris.
+            applySessionBarEdit(e, o.windowBase >= 0 ? o.windowBase : std::max(0.0, u - o.windowSpent),
+                                limited && !capped ? allowance : 0, tol);
+            if (limited && !capped && o.settings.budgetEnd >= 0)
+                ImGui::TextDisabled("Fin du budget fixée à %s de la session (repère déplacé à la main)",
+                                    pctText(o.settings.budgetEnd).c_str());
         }
         if (u < 0 && limited) drawBudgetGauge(f, tol, -1, fs * 0.85f);
         if (limited) {
@@ -823,12 +853,29 @@ void App::drawOrchestratorBudgetCard(bool sub) {
 // Chaque segment porte sa valeur, centrée, s'il est assez large ; la fin du budget et le plafond sont repérés sur
 // une règle sous la barre ; l'infobulle décrit le segment survolé.
 void App::drawSessionBar(double used, double base, double spent, double allowance, double tol, double ceiling,
-                         float width, float height) {
+                         float width, float height, SessionBarEdit* edit) {
     const auto& pal = ui::palette();
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     if (width <= 0) width = ImGui::GetContentRegionAvail().x;
-    ImGui::Dummy(ImVec2(width, height));
-    const bool hovered = ImGui::IsItemHovered();
+    ImGuiID barId = 0;
+    bool hovered = false, itemActive = false, itemActivated = false, itemReleased = false;
+    if (edit) {
+        // Repères saisissables un peu au-dessus et au-dessous de la barre. L'état est lu juste après le bouton :
+        // le Dummy qui suit devient le « dernier élément ».
+        const float grab = height * 0.35f;
+        ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y - grab));
+        ImGui::InvisibleButton("##sessionbar", ImVec2(width, height + grab * 2));
+        barId = ImGui::GetItemID();
+        hovered = ImGui::IsItemHovered();
+        itemActive = ImGui::IsItemActive();
+        itemActivated = ImGui::IsItemActivated();
+        itemReleased = ImGui::IsItemDeactivated();
+        ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + height));
+        ImGui::Dummy(ImVec2(0, 0));
+    } else {
+        ImGui::Dummy(ImVec2(width, height));
+        hovered = ImGui::IsItemHovered();
+    }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + width, p0.y + height);
     const float r = height * 0.35f;
@@ -869,6 +916,61 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
     if (allowance > 0) dl->AddRect(ImVec2(X(others), p0.y + 1), ImVec2(X(zoneEnd), p1.y - 1), ui::col(planned), 2.0f, 0, 1.5f);
     if (ceiling < 1.0) dl->AddLine(ImVec2(X(ceiling), p0.y - 3), ImVec2(X(ceiling), p1.y + 3), ui::col(pal.err), 2.0f);
     dl->AddRect(p0, p1, ui::col(ImGui::GetStyleColorVec4(ImGuiCol_Border)), r);
+
+    // --- Repères déplaçables : fin du budget (bleu), fin de la tolérance (jaune), plafond (rouge) ---
+    enum Handle { HNone = 0, HBudget, HTol, HCeil };
+    int handle = HNone, hoverHandle = HNone;
+    if (edit) {
+        struct H {
+            int id;
+            double v;
+            float bias;  // repères confondus : à gauche le budget, à droite le plafond
+        };
+        std::vector<H> hs;
+        if (allowance > 0) {
+            hs.push_back({HBudget, zoneEnd, -3.0f});
+            hs.push_back({HTol, tolEnd, 0.0f});
+        }
+        hs.push_back({HCeil, ceiling, 3.0f});
+        const float mx = ImGui::GetMousePos().x;
+        float best = ImGui::GetFontSize() * 0.55f;
+        for (auto& h : hs) {
+            float d = std::fabs(mx - (X(h.v) + h.bias));
+            if (d < best) best = d, hoverHandle = h.id;
+        }
+        ImGuiStorage* st = ImGui::GetStateStorage();
+        if (itemActivated) st->SetInt(barId, hoverHandle);
+        handle = itemActive || itemReleased ? st->GetInt(barId, HNone) : HNone;
+        if (!hovered && !itemActive) hoverHandle = HNone;
+        if (handle != HNone || hoverHandle != HNone) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (itemActive && handle != HNone) {
+            double v = std::round(std::clamp((double)((mx - p0.x) / width), 0.0, 1.0) * 100.0) / 100.0;
+            edit->others = others;
+            if (handle == HBudget) {
+                // Jamais en deçà de ce qui est déjà consommé ; au plus jusqu'au plafond.
+                v = std::clamp(v, std::max(used, others + 0.01), std::max(ceiling, used));
+                edit->budgetEnd = v;
+            } else if (handle == HTol) {
+                v = std::clamp(v, std::max(zoneEnd, used), 1.0);
+                edit->tolEnd = v;
+            } else {
+                v = std::clamp(v, std::min(1.0, std::max({used, zoneEnd, 0.05})), 1.0);
+                edit->ceiling = v;
+            }
+        }
+        if (itemReleased && handle != HNone) edit->released = true;
+        sessionBarGeom_ = {p0.x, p0.y + height * 0.5f, width, allowance > 0 ? zoneEnd : -1, allowance > 0 ? tolEnd : -1, ceiling};
+        // Poignées : trait vertical qui dépasse de la barre + pastille
+        for (auto& h : hs) {
+            ImVec4 c = h.id == HBudget ? planned : h.id == HTol ? pal.warn : pal.err;
+            bool hot = handle == h.id || (handle == HNone && hoverHandle == h.id);
+            float x = X(h.v);
+            float ext = height * (hot ? 0.38f : 0.25f);
+            float hw = hot ? 3.5f : 2.5f;
+            dl->AddRectFilled(ImVec2(x - hw, p0.y - ext), ImVec2(x + hw, p1.y + ext), ui::col(c, hot ? 1.0f : 0.85f), 2.0f);
+            dl->AddRect(ImVec2(x - hw, p0.y - ext), ImVec2(x + hw, p1.y + ext), ui::col(ImVec4(0, 0, 0, 0.55f)), 2.0f);
+        }
+    }
 
     // --- Valeurs centrées dans leur segment (seulement si elles y tiennent) ---
     ImFont* font = fontBold ? fontBold : ImGui::GetFont();
@@ -948,7 +1050,7 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
             next(t3);
             chip(ui::col(planned, 0.42f), ui::col(planned), t3);
             if (tol > 0) {
-                std::string t4 = "tolérance +" + std::to_string((int)std::lround(tol * 100)) + " %";
+                std::string t4 = "tolérance jusqu'à " + pctOf(std::min(100, iTolEnd));  // position dans la session, comme les repères
                 next(t4);
                 chip(ui::col(pal.cardBg), 0, t4, true);
             }
@@ -960,8 +1062,24 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
         }
     }
 
-    // --- Infobulle : le segment survolé, puis le résumé ---
-    if (hovered) {
+    // --- Infobulle : repère glissé ou survolé ---
+    if (edit && (handle != HNone || hoverHandle != HNone)) {
+        int h = handle != HNone ? handle : hoverHandle;
+        ImGui::BeginTooltip();
+        if (h == HBudget)
+            ImGui::TextColored(planned, "Fin du budget : %s de la session (budget %s)",
+                               pctOf(iEnd).c_str(), pctOf(iBudget).c_str());
+        else if (h == HTol)
+            ImGui::TextColored(pal.warn, "Fin de la tolérance : %s de la session (+%d %% du budget)", pctOf(iTolEnd).c_str(),
+                               (int)std::lround(tol * 100));
+        else
+            ImGui::TextColored(pal.err, "Plafond du compte : %s — pause de l'orchestration au-delà", pctOf(iCeil).c_str());
+        if (handle == HNone)
+            ImGui::TextDisabled(h == HBudget ? "Glisser pour régler le budget (jamais sous ce qui est déjà consommé)."
+                                : h == HTol  ? "Glisser pour régler le dépassement toléré pour finir proprement."
+                                             : "Glisser pour régler le plafond (le budget garde sa taille).");
+        ImGui::EndTooltip();
+    } else if (hovered) {
         double v = std::clamp((double)((ImGui::GetMousePos().x - p0.x) / width), 0.0, 1.0);
         ImGui::BeginTooltip();
         if (v < others)
@@ -986,6 +1104,77 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
         ImGui::TextDisabled("Session de 5 h de votre abonnement : %s utilisés sur 100 %%.", pctOf(iUsed).c_str());
         ImGui::EndTooltip();
     }
+}
+
+// Test sans souris réelle : « --panel orchestrator:glisser:budget|tol|plafond:<0..1> » glisse le repère jusqu'à la
+// valeur (part de la session) une seconde avant la capture, par les événements d'ImGui (jamais l'écran de l'utilisateur).
+void App::scriptSessionBarDrag() {
+    const std::string pre = "orchestrator:glisser:";
+    if (optPanel_.rfind(pre, 0) != 0 || sessionBarGeom_.w <= 0) return;
+    std::string rest = optPanel_.substr(pre.size());
+    size_t c = rest.find(':');
+    if (c == std::string::npos) return;
+    std::string which = rest.substr(0, c);
+    double target = std::atof(rest.substr(c + 1).c_str());
+    const auto& g = sessionBarGeom_;
+    static double from = -2;
+    if (from < -1) from = which == "budget" ? g.budget : which == "tol" ? g.tol : g.ceiling;
+    if (from < 0) return;
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigInputTrickleEventQueue = false;
+    // Phases longues : au repos, une image toutes les 250 ms (ecoIdle).
+    double t0 = optAfter_ - 3.0, t = now_;
+    auto xOf = [&](double v) { return g.x0 + std::min(g.w - 2.0f, g.w * (float)v); };
+    if (t < t0) return;
+    // Repères confondus : comme à la main, un peu à gauche pour le budget, à droite pour le plafond.
+    const float side = which == "budget" ? -3.0f : which == "plafond" ? 3.0f : 0.0f;
+    if (t < t0 + 0.6) {
+        io.AddMousePosEvent(xOf(from) + side, g.y);
+    } else if (t < t0 + 1.2) {
+        io.AddMousePosEvent(xOf(from) + side, g.y);  // clic sur le repère
+        io.AddMouseButtonEvent(0, true);
+    } else if (t < t0 + 2.2) {
+        double k = std::min(1.0, (t - t0 - 1.2) / 0.8);
+        io.AddMousePosEvent(xOf(from + (target - from) * k), g.y);
+    } else if (t < t0 + 2.6) {
+        io.AddMousePosEvent(xOf(target), g.y);
+        io.AddMouseButtonEvent(0, false);
+    } else {
+        io.AddMousePosEvent(xOf(target), g.y);  // survol : poignée et infobulle visibles sur la capture
+    }
+}
+
+void App::applySessionBarEdit(const SessionBarEdit& e, double roomBase, double allowance, double tolerance) {
+    if (!orch_ || (!e.any() && !e.released)) return;
+    auto& s = orch_->settings;
+    // La barre place ses zones depuis son propre « hors orchestration » (others) ; le moteur depuis roomBase.
+    auto toEngine = [&](double v) { return roomBase + (v - e.others); };
+    if (e.budgetEnd >= 0 || e.tolEnd >= 0) {
+        // Repère posé à la main : fins ABSOLUES dans la session (elles ne suivent plus l'usage global).
+        if (s.budgetEnd < 0) {
+            s.budgetEnd = roomBase + allowance;
+            s.toleranceEnd = roomBase + allowance * (1.0 + std::max(0.0, tolerance));
+        }
+        if (s.toleranceEnd < 0) s.toleranceEnd = s.budgetEnd;
+        if (e.budgetEnd >= 0) {
+            double gap = std::max(0.0, s.toleranceEnd - s.budgetEnd);  // la tolérance suit la fin du budget
+            s.budgetEnd = toEngine(e.budgetEnd);
+            s.toleranceEnd = std::max(s.budgetEnd, std::min(orch_->ceiling(), s.budgetEnd + gap));  // au plus le plafond
+        }
+        if (e.tolEnd >= 0) s.toleranceEnd = std::max(s.budgetEnd, toEngine(e.tolEnd));
+        if (s.sessionShare <= 0) s.sessionShare = 0.5;  // « limité » (la part n'est plus utilisée)
+    }
+    if (e.ceiling >= 0) {
+        s.usagePause = e.ceiling;
+        if (s.budgetEnd >= 0) {
+            s.budgetEnd = std::min(s.budgetEnd, e.ceiling);
+        } else if (allowance > 0) {  // part proportionnelle : le budget garde sa taille
+            double room = e.ceiling - roomBase;
+            if (room > 1e-6) s.sessionShare = std::clamp(allowance / room, 0.01, 1.0);
+        }
+    }
+    if (e.any()) orch_->changed = true;
+    if (e.released) saveOrchestrator();
 }
 
 // Avancement + budget, côte à côte quand la place le permet.
@@ -1026,6 +1215,17 @@ void App::drawOrchestratorControls() {
             saveOrchestrator();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Arrête l'orchestration. Les tours en cours ne sont pas interrompus.");
+    }
+    // Arrêt propre de l'équipe (aussi dans Fichier › Arrêter les agents)
+    if (o.running() || o.tasksWorking() > 0) {
+        ImGui::SameLine();
+        if (ImGui::Button("Arrêter les agents ▾")) ImGui::OpenPopup("##stopagents");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Interrompre maintenant, laisser finir la tâche en cours, ou suspendre pour reprendre plus tard.");
+        if (ImGui::BeginPopup("##stopagents")) {
+            drawStopAgentsItems();
+            ImGui::EndPopup();
+        }
     }
 }
 
@@ -1469,9 +1669,9 @@ void App::drawOrchestratorSettings() {
                                     week ? pctText(week->current(nowT)).c_str() : "?");
                 bool running = o.state != claude::OrchState::Idle && o.windowBase >= 0;
                 double base = running ? o.windowBase : u5;
-                double allowance = o.settings.sessionShare > 0 ? (running ? o.sessionAllowance() : o.settings.sessionShare * rem) : 0;
-                drawSessionBar(u5, base, running ? o.windowSpent : 0, allowance, o.settings.budgetTolerance, o.ceiling(), -1,
-                               ImGui::GetFontSize() * 1.35f);
+                double allowance = o.settings.sessionShare > 0 ? (running ? o.sessionAllowance() : o.allowanceFor(u5)) : 0;
+                drawSessionBar(u5, base, running ? o.windowSpent : 0, allowance, running ? o.tolerance() : o.toleranceFor(u5),
+                               o.ceiling(), -1, ImGui::GetFontSize() * 1.35f);
                 if (rem < 0.05)
                     ImGui::TextColored(pal.warn, "Il ne reste que %s avant le plafond de %s : l'orchestration se mettra vite en "
                                                  "pause, puis reprendra seule à la réinitialisation%s.",
@@ -1546,12 +1746,25 @@ void App::drawOrchestratorSettings() {
                 ImGui::SetNextItemWidth(-1);
                 if (ImGui::SliderInt("##share", &share, 0, 100, share == 0 ? "sans limite" : "%d %% du restant")) {
                     o.settings.sessionShare = share / 100.0;
+                    o.settings.budgetEnd = o.settings.toleranceEnd = -1;  // la part remplace les repères ancrés
                     o.changed = true;
+                }
+                if (o.settings.budgetEnd >= 0) {
+                    ImGui::TextColored(ui::palette().link, "Repères posés à la main : fin du budget à %s, tolérance jusqu'à %s "
+                                                           "de la session.",
+                                       pctText(o.settings.budgetEnd).c_str(),
+                                       pctText(std::max(o.settings.budgetEnd, o.settings.toleranceEnd)).c_str());
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Revenir à la part")) {
+                        o.settings.budgetEnd = o.settings.toleranceEnd = -1;
+                        o.changed = true;
+                    }
                 }
                 auto quick = [&](const char* label, double v) {
                     std::string l = std::string(label) + (v > 0 && five ? " (≈ " + pctText(v * rem) + ")" : std::string());
                     if (ImGui::SmallButton(l.c_str())) {
                         o.settings.sessionShare = v;
+                        o.settings.budgetEnd = o.settings.toleranceEnd = -1;
                         o.changed = true;
                     }
                     ImGui::SameLine();
@@ -1623,6 +1836,7 @@ void App::drawOrchestratorSettings() {
                 ImGui::SetNextItemWidth(w);
                 if (ImGui::SliderInt("Dépassement toléré", &tolPct, 0, 50, tolPct == 0 ? "aucun" : "+%d %%")) {
                     o.settings.budgetTolerance = tolPct / 100.0;
+                    o.settings.toleranceEnd = -1;  // tolérance en part du budget (la fin du budget reste ancrée)
                     o.changed = true;
                 }
                 ImGui::SameLine();

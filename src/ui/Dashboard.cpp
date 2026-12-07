@@ -427,7 +427,7 @@ void App::drawOrchestrationHero(bool detached) {
             ImGui::SameLine();
             float y = ImGui::GetCursorPosY();
             ImGui::SetCursorPosY(y + ImGui::GetTextLineHeight() * 0.2f);
-            drawBudgetGauge(f, o.settings.budgetTolerance, barW, ImGui::GetTextLineHeight() * 0.6f);
+            drawBudgetGauge(f, o.tolerance(), barW, ImGui::GetTextLineHeight() * 0.6f);
         }
         else ImGui::TextDisabled("%s (sans limite)", label.c_str());
         if (!unit.empty()) {

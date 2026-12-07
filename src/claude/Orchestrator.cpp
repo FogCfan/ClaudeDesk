@@ -882,6 +882,7 @@ std::string budgetPresetSummary(BudgetPreset p, bool subscription, double remain
 void applyBudgetPreset(OrchestratorSettings& s, BudgetPreset p) {
     const PresetValues& v = presetValues(p);
     s.sessionShare = v.share;
+    s.budgetEnd = s.toleranceEnd = -1;  // un niveau remplace les repères posés à la main
     s.maxCostUsd = v.usd;
     s.usagePause = v.pause5h;
     s.weeklyPause = v.pauseWeek;
@@ -955,9 +956,14 @@ void Orchestrator::resetBudget(OrchestratorHost& h) {
         double keep = sessionAllowance();  // la limite actuelle est conservée…
         double u = h.utilization("five_hour");
         if (u < 0) u = std::max(0.0, windowBase) + windowSpent;
+        // Repères ancrés : ils avancent avec le compteur remis à 0 (même taille de budget et de tolérance).
+        double shift = settings.budgetEnd >= 0 ? u - std::max(0.0, windowBase) : 0.0;
         beginWindow(u);
         lastFiveHour_ = u;
-        if (settings.sessionShare > 0) {
+        if (settings.budgetEnd >= 0) {
+            settings.budgetEnd = std::min(ceiling(), settings.budgetEnd + shift);
+            if (settings.toleranceEnd >= 0) settings.toleranceEnd = std::min(1.0, settings.toleranceEnd + shift);
+        } else if (settings.sessionShare > 0) {
             allowanceOverride_ = keep;  // …dans la limite de ce qui reste (voir sessionAllowance)
             overrideShare_ = settings.sessionShare;
         }
@@ -970,12 +976,31 @@ void Orchestrator::resetBudget(OrchestratorHost& h) {
     changed = true;
 }
 
+double Orchestrator::allowanceFor(double base) const {
+    base = std::max(0.0, base);
+    double room = std::max(0.0, ceiling() - base);  // ce que la session laisse à l'orchestration
+    if (settings.budgetEnd >= 0) return std::clamp(settings.budgetEnd - base, 0.0, room);  // fin fixe dans la session
+    return settings.sessionShare * room;
+}
+
+double Orchestrator::toleranceFor(double base) const {
+    double tol = std::max(0.0, settings.budgetTolerance);
+    if (settings.budgetEnd < 0 || settings.toleranceEnd < 0) return tol;
+    double a = allowanceFor(base);
+    if (a <= 1e-6) return tol;
+    return std::max(0.0, (std::min(settings.toleranceEnd, 1.0) - std::max(0.0, base)) / a - 1.0);
+}
+
+double Orchestrator::tolerance() const {
+    return subscription && windowBase >= 0 ? toleranceFor(windowBase) : std::max(0.0, settings.budgetTolerance);
+}
+
 double Orchestrator::sessionAllowance() const {
     if (windowBase < 0) return 0;
-    double room = std::max(0.0, ceiling() - windowBase);  // ce que la session laisse à l'orchestration
-    if (allowanceOverride_ >= 0 && std::abs(overrideShare_ - settings.sessionShare) < 1e-9)
+    double room = std::max(0.0, ceiling() - windowBase);
+    if (settings.budgetEnd < 0 && allowanceOverride_ >= 0 && std::abs(overrideShare_ - settings.sessionShare) < 1e-9)
         return std::min(allowanceOverride_, room);
-    return settings.sessionShare * room;
+    return allowanceFor(windowBase);
 }
 
 // L'orchestrateur ou un agent de l'équipe travaille (ou vient de travailler : la mesure d'usage
@@ -1059,7 +1084,7 @@ std::string Orchestrator::budgetNotes() const {
         n += " (hors abonnement de l'utilisateur, ne pas demander : " + b + ")";
     }
     n += " · effort maximal : " + (settings.maxEffort.empty() ? std::string("aucun plafond") : settings.maxEffort) + ".";
-    double tol = std::max(0.0, settings.budgetTolerance);
+    double tol = tolerance();
     if (f >= 0 && tol > 0)
         n += "\nTolérance : la cible peut être dépassée de " + pct(tol) + " du budget pour terminer proprement ; ne bâcle "
              "jamais le travail pour rester pile dans la cible.";
@@ -1462,6 +1487,67 @@ int Orchestrator::tasksInFlight() const {
     for (auto& t : tasks)
         if (!t.done) ++n;
     return n;
+}
+
+int Orchestrator::tasksWorking() const {
+    int n = 0;
+    for (auto& t : tasks)
+        if (t.sent && !t.done) ++n;
+    return n;
+}
+
+void Orchestrator::interruptAll(OrchestratorHost& h) {
+    if (state == OrchState::Idle) return;
+    int n = 0;
+    for (auto& t : tasks) {
+        if (!t.sent || t.done || t.viaLocal) continue;
+        if (!t.integrating && h.status(t.convId).busy) h.interrupt(t.convId);
+        t.done = t.failed = t.reported = true;
+        t.integrating = false;
+        t.doneAt = h.now();
+        t.report = "Tâche interrompue à la demande de l'utilisateur.";
+        ++n;
+    }
+    if (!brainConvId.empty() && h.status(brainConvId).busy) h.interrupt(brainConvId);
+    draining_ = brainResend_ = resumeOnLaunch = false;
+    addLog(&h, n ? std::to_string(n) + " tâche(s) interrompue(s) à votre demande." : "Orchestration interrompue à votre demande.", true);
+    stop();
+    changed = true;
+}
+
+void Orchestrator::finishThenPause(OrchestratorHost& h) {
+    if (!running()) return;
+    pause("les agents finissent leur tâche en cours ; aucune nouvelle tâche ne partira");
+    draining_ = tasksWorking() > 0 || (!brainConvId.empty() && h.status(brainConvId).busy);
+    resumeOnLaunch = false;
+    changed = true;
+}
+
+void Orchestrator::suspend(OrchestratorHost& h, bool forLaunch) {
+    if (!running() && state != OrchState::Paused) return;
+    int n = 0;
+    for (auto& t : tasks) {
+        if (!t.sent || t.done || t.viaLocal || t.integrating) continue;  // une intégration en cours va à son terme
+        if (h.status(t.convId).busy) h.interrupt(t.convId);
+        t.sent = false;  // repartira à la reprise, précédée de « Reprise après interruption » (sentAt > 0)
+        ++n;
+    }
+    if (!brainConvId.empty() && h.status(brainConvId).busy) {
+        h.interrupt(brainConvId);
+        brainResend_ = true;
+    }
+    draining_ = false;
+    const std::string why = "état sauvegardé : " +
+                            (n ? std::to_string(n) + " tâche(s) interrompue(s) repartiront" : std::string("tout reprendra")) +
+                            (forLaunch ? " au prochain lancement" : " à la reprise");
+    if (state == OrchState::Paused) {
+        pauseReason = why;
+        addLog(&h, "Pause : " + why, true);
+    } else {
+        pause(why);
+    }
+    resumeOnLaunch = forLaunch;
+    changed = true;
 }
 
 void Orchestrator::markReported() {
@@ -1941,6 +2027,8 @@ void Orchestrator::stop() {
 void Orchestrator::resume(OrchestratorHost& h) {
     if (state != OrchState::Paused && state != OrchState::UsagePause) return;
     OrchState to = resumeState_;
+    draining_ = false;
+    resumeOnLaunch = false;
     limitUntil_ = 0;  // reprise (automatique ou à la main) : la limite sera de nouveau signalée si elle tient
     if (to != OrchState::Working && to != OrchState::WaitingHuman) to = OrchState::Thinking;
     pauseReason.clear();
@@ -1963,7 +2051,8 @@ void Orchestrator::resume(OrchestratorHost& h) {
             pauseNote.clear();
             pauseUntil = 0;
             if (!st.busy) sendBrain(h, msg);
-        } else if (!st.busy && st.turns <= brainTurnsAtSend_) {
+        } else if (!st.busy && (st.turns <= brainTurnsAtSend_ || brainResend_)) {
+            brainResend_ = false;
             // Le dernier message n'a pas obtenu de réponse (fermeture, plantage…) : on le renvoie.
             std::string msg = lastBrainMessage_.empty() ? "Reprends là où tu en étais et donne tes directives." : lastBrainMessage_;
             const std::string tag = "_(Reprise après interruption";
@@ -2069,6 +2158,16 @@ void Orchestrator::tick(OrchestratorHost& h) {
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
     if (state != OrchState::Idle && state != OrchState::Finished) tickPacer(h);
     else if (state == OrchState::Finished && subscription) absorbUntracked(h);  // affichage et reprise à jour
+    // « Laisser finir » : en pause, les tâches en cours sont relevées (et intégrées) à mesure qu'elles se terminent ;
+    // rien ne part. Leurs comptes rendus iront à l'orchestrateur à la reprise.
+    if (state == OrchState::Paused && draining_) {
+        collectTasks(h);
+        if (tasksWorking() == 0 && (brainConvId.empty() || !h.status(brainConvId).busy)) {
+            draining_ = false;
+            changed = true;
+            addLog(&h, "Les agents ont fini leur tâche : orchestration en pause (Reprendre pour continuer).", true);
+        }
+    }
     // L'équipe avance indépendamment du cerveau : on relève les tâches terminées et on envoie celles en file,
     // qu'il réfléchisse, attende une réponse humaine ou attende les agents.
     if (canDispatch()) {
@@ -3408,6 +3507,8 @@ json Orchestrator::toJson() const {
               {"weeklyPause", s.weeklyPause},
               {"strictBudget", s.strictBudget},
               {"budgetTolerance", s.budgetTolerance},
+              {"budgetEnd", s.budgetEnd},
+              {"toleranceEnd", s.toleranceEnd},
               {"contextRotation", s.contextRotation},
               {"recapOnPhaseEnd", s.recapOnPhaseEnd},
               {"rotateAtTokens", s.rotateAtTokens},
@@ -3463,6 +3564,9 @@ json Orchestrator::toJson() const {
             {"localTaskTypes", localTaskTypes},
             {"localTaskDone", localTaskDone},
             {"brainTurnsAtSend", brainTurnsAtSend_},
+            {"draining", draining_},
+            {"brainResend", brainResend_},
+            {"resumeOnLaunch", resumeOnLaunch},
             {"brainSeenTurns", brainSeenTurns_},
             {"brainCostAtSend", brainCostAtSend_},
             {"lastBrainMessage", lastBrainMessage_},
@@ -3498,6 +3602,8 @@ void Orchestrator::fromJson(const json& j) {
     st.weeklyPause = s.value("weeklyPause", st.weeklyPause);
     st.strictBudget = s.value("strictBudget", st.strictBudget);
     st.budgetTolerance = s.value("budgetTolerance", st.budgetTolerance);
+    st.budgetEnd = s.value("budgetEnd", st.budgetEnd);
+    st.toleranceEnd = s.value("toleranceEnd", st.toleranceEnd);
     st.contextRotation = s.value("contextRotation", st.contextRotation);
     st.recapOnPhaseEnd = s.value("recapOnPhaseEnd", st.recapOnPhaseEnd);
     // Ancien réglage « rotateAtContext » (part d'une fenêtre de 1 M, soit ~450 k) : ignoré, on passe au seuil en jetons.
@@ -3643,6 +3749,9 @@ void Orchestrator::fromJson(const json& j) {
     for (auto& jh : j.value("qaHistory", json::array()))
         qaHistory.push_back({jh.value("t", (int64_t)0), jh.value("q", std::string()), jh.value("a", std::string())});
     brainTurnsAtSend_ = j.value("brainTurnsAtSend", 0);
+    draining_ = j.value("draining", false);
+    brainResend_ = j.value("brainResend", false);
+    resumeOnLaunch = j.value("resumeOnLaunch", false);
     brainSeenTurns_ = j.value("brainSeenTurns", -1);
     brainCostAtSend_ = j.value("brainCostAtSend", 0.0);
     lastBrainMessage_ = j.value("lastBrainMessage", std::string());

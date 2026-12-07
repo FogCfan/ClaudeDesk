@@ -270,6 +270,13 @@ struct OrchestratorSettings {
     double weeklyPause = 0.95;         // plafond hebdomadaire (0 = jamais)
     bool strictBudget = true;          // « résultat dans le budget » : phase finale puis conclusion obligatoire
     double budgetTolerance = 0.15;     // dépassement toléré au-delà de la cible (part du budget) : finir sans bâcler
+    // Repères posés à la main sur la barre de session (carte Budget) : fin du budget et fin de la tolérance, en part
+    // ABSOLUE de la fenêtre de 5 h (-1 : calcul proportionnel, sessionShare × ce qui reste). Ancrés, ils ne bougent
+    // plus quand l'usage hors orchestration grandit : c'est le budget restant qui diminue d'autant (demande de
+    // l'utilisateur, 07/12 : les zones « grandissaient » avec l'usage global). Un niveau de budget, la part ou la
+    // tolérance réglées dans les réglages les effacent.
+    double budgetEnd = -1;
+    double toleranceEnd = -1;
 
     // Modèles
     std::vector<std::string> allowedModels = {"haiku", "sonnet", "opus", "fable"};
@@ -440,6 +447,10 @@ public:
     double windowSpent = 0;        // part de fenêtre consommée PAR l'orchestration dans cette session
     // Part allouée pour cette session : sessionShare × (plafond − windowBase). Toujours à jour (niveau, plafond, usage).
     double sessionAllowance() const;
+    // Budget et tolérance si l'usage hors orchestration vaut base (repères ancrés ou part proportionnelle).
+    double allowanceFor(double base) const;
+    double toleranceFor(double base) const;
+    double tolerance() const;  // tolérance en vigueur (part du budget)
     // « Relancer le budget » : compteur à 0, même limite qu'avant — plafonnée par ce qui reste réellement dans la
     // session (abonnement) ; en API, compteur en dollars remis à 0 avec la même limite.
     // Si rien n'a été consommé depuis une relance précédente, la limite figée est abandonnée : la part redevient
@@ -508,6 +519,20 @@ public:
     OrchState resumeState() const { return resumeState_; }
     bool finalPhase() const { return finalRequested_; }
     int tasksInFlight() const;  // tâches envoyées non terminées + tâches en file
+    int tasksWorking() const;   // tâches envoyées non terminées (agent au travail ou intégration en cours)
+
+    // Arrêt propre des agents (fermeture de ClaudeDesk, menu « Agents ») :
+    //  - interruptAll : tours en cours interrompus (agents, orchestrateur), tâches marquées interrompues, arrêt ;
+    //  - finishThenPause : pause tout de suite, mais les agents finissent leur tâche en cours ; leurs comptes rendus
+    //    sont relevés (et intégrés) pendant la pause, envoyés à l'orchestrateur à la reprise ; rien de nouveau ne part ;
+    //  - suspend : tours interrompus, pause ; à la reprise, chaque tâche interrompue repart (« Reprise après
+    //    interruption ») et le dernier message de l'orchestrateur est renvoyé. forLaunch : reprise automatique au
+    //    prochain lancement de ClaudeDesk (resumeOnLaunch).
+    void interruptAll(OrchestratorHost& h);
+    void finishThenPause(OrchestratorHost& h);
+    void suspend(OrchestratorHost& h, bool forLaunch);
+    bool draining() const { return draining_; }  // « laisser finir » : agents encore au travail pendant la pause
+    bool resumeOnLaunch = false;
 
     // Part du budget consommée (0..1+), -1 si illimité.
     double budgetFraction() const;
@@ -557,7 +582,7 @@ private:
     void trackUsage(OrchestratorHost& h);
     void dispatch(OrchestratorHost& h);
     // Arrêt ferme : cible + tolérance. Entre les deux, on termine proprement ce qui est en cours.
-    bool exhausted() const { double f = budgetFraction(); return f >= 1.0 + std::max(0.0, settings.budgetTolerance); }
+    bool exhausted() const { double f = budgetFraction(); return f >= 1.0 + tolerance(); }
     bool usageOk(OrchestratorHost& h);
     // Plafond qui met l'orchestration en pause (et qu'il faut repasser pour reprendre) : fenêtre de 5 h = plafond
     // visé moins la marge en ultra low, sinon usagePause ; semaine = weeklyPause. 0 = aucun.
@@ -624,6 +649,8 @@ private:
     std::string brainRefresher() const;      // rappel de l'objectif et de l'équipe pour un cerveau tout neuf
     bool brainRefresh_ = false;              // cerveau neuf : son prochain message commence par brainRefresher()
     bool reviveOnTick_ = false;              // rechargée avec une question en attente et des tâches en vol
+    bool draining_ = false;          // finishThenPause : tâches en cours relevées pendant la pause
+    bool brainResend_ = false;       // suspend : le message en cours de l'orchestrateur sera renvoyé à la reprise
     double allowanceOverride_ = -1;  // limite figée par « Relancer le budget » (-1 : calcul normal)
     double overrideShare_ = -1;      // niveau en vigueur lors de la relance (un autre niveau annule la limite figée)
     double costBaseline_ = 0;        // API : dépense déjà comptée avant la dernière relance

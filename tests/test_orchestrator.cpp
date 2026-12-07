@@ -2451,3 +2451,128 @@ TEST_CASE("isolation : titre du commit tiré du compte rendu") {
     CHECK(commitTitle("**Fait**\n- `dates.cpp` écrit", "t") == "dates.cpp écrit");
     CHECK(commitTitle("rien", "Contexte : projet C++\n\nImplémente le module dates.") == "Implémente le module dates.");
 }
+
+// ---------------------------------------------------------------------------
+// Arrêt propre des agents (fermeture de ClaudeDesk, menu « Agents »)
+// ---------------------------------------------------------------------------
+
+namespace {
+// Orchestration avec deux agents au travail (cycle 1).
+void twoAgentsWorking(FakeHost& h, Orchestrator& o) {
+    o.settings.objective = "x";
+    o.settings.maxParallel = 2;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\nA.\n@@FIN\n@@DELEGUER 02\nB.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.tasksWorking() == 2);
+}
+}  // namespace
+
+TEST_CASE("arrêt des agents : interrompre arrête tout et marque les tâches") {
+    FakeHost h;
+    Orchestrator o;
+    twoAgentsWorking(h, o);
+    o.interruptAll(h);
+    CHECK(o.state == OrchState::Idle);
+    CHECK(h.interrupted.size() == 2);
+    CHECK(o.tasksWorking() == 0);
+    for (auto& t : o.tasks) {
+        CHECK(t.failed);
+        CHECK(t.report.find("interrompue") != std::string::npos);
+    }
+}
+
+TEST_CASE("arrêt des agents : laisser finir relève les tâches pendant la pause, sans rien envoyer") {
+    FakeHost h;
+    Orchestrator o;
+    twoAgentsWorking(h, o);
+    size_t brainMsgs = h.convs["brain"].received.size();
+    o.finishThenPause(h);
+    CHECK(o.state == OrchState::Paused);
+    CHECK(o.draining());
+    CHECK(h.interrupted.empty());  // personne n'est coupé
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    CHECK(o.draining());
+    CHECK(o.tasksWorking() == 1);
+    h.answer("conv:02 Build", "Fait : B.");
+    o.tick(h);
+    CHECK_FALSE(o.draining());
+    CHECK(o.tasksWorking() == 0);
+    CHECK(o.state == OrchState::Paused);
+    CHECK(h.convs["brain"].received.size() == brainMsgs);  // rien envoyé pendant la pause
+    // Reprise : les deux comptes rendus partent à l'orchestrateur
+    o.resume(h);
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == brainMsgs + 1);
+    CHECK(h.convs["brain"].received.back().find("Fait : A.") != std::string::npos);
+    CHECK(h.convs["brain"].received.back().find("Fait : B.") != std::string::npos);
+}
+
+TEST_CASE("arrêt des agents : suspendre interrompt, puis la reprise renvoie les tâches et l'orchestrateur") {
+    FakeHost h;
+    Orchestrator o;
+    twoAgentsWorking(h, o);
+    o.suspend(h, true);
+    CHECK(o.state == OrchState::Paused);
+    CHECK(o.resumeOnLaunch);
+    CHECK(h.interrupted.size() == 2);
+    CHECK(o.pauseReason.find("prochain lancement") != std::string::npos);
+    // Les tours interrompus se terminent (résultat partiel) : ils ne valent pas compte rendu.
+    h.answer("conv:01 Modèle", "(interrompu)");
+    h.answer("conv:02 Build", "(interrompu)");
+    // Sauvegarde puis rechargement (prochain lancement)
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.resumeOnLaunch);
+    CHECK(o2.state == OrchState::Paused);
+    o2.resume(h);
+    CHECK_FALSE(o2.resumeOnLaunch);
+    o2.tick(h);
+    REQUIRE(h.convs["conv:01 Modèle"].received.size() == 2);
+    CHECK(h.convs["conv:01 Modèle"].received.back().find("Reprise après interruption") != std::string::npos);
+    CHECK(h.convs["conv:02 Build"].received.back().find("Reprise après interruption") != std::string::npos);
+    CHECK(o2.tasksWorking() == 2);
+}
+
+TEST_CASE("arrêt des agents : suspendre pendant que l'orchestrateur réfléchit renvoie son message") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    REQUIRE(h.convs["brain"].st.busy);
+    o.suspend(h, false);
+    REQUIRE(h.interrupted.size() == 1);
+    h.answer("brain", "(interrompu)");
+    o.resume(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received.back().find("Reprise après interruption") != std::string::npos);
+}
+
+TEST_CASE("budget : repères ancrés à la main, fixes quand l'usage hors orchestration grandit") {
+    Orchestrator o;
+    o.subscription = true;
+    o.settings.usagePause = 0.9;
+    o.settings.sessionShare = 0.5;
+    o.windowBase = 0.30;
+    // Part proportionnelle : la fin du budget avance avec l'usage global (comportement des niveaux)
+    double endProp = o.windowBase + o.sessionAllowance();
+    o.windowBase = 0.40;
+    CHECK(o.windowBase + o.sessionAllowance() > endProp + 0.04);
+    // Repères ancrés : fin du budget à 75 %, tolérance jusqu'à 85 %
+    o.windowBase = 0.30;
+    o.settings.budgetEnd = 0.75;
+    o.settings.toleranceEnd = 0.85;
+    CHECK(o.sessionAllowance() == doctest::Approx(0.45));
+    CHECK(o.windowBase + o.sessionAllowance() * (1 + o.tolerance()) == doctest::Approx(0.85));
+    o.windowBase = 0.40;  // 10 points consommés ailleurs
+    CHECK(o.sessionAllowance() == doctest::Approx(0.35));  // le budget restant diminue d'autant
+    CHECK(o.windowBase + o.sessionAllowance() == doctest::Approx(0.75));
+    CHECK(o.windowBase + o.sessionAllowance() * (1 + o.tolerance()) == doctest::Approx(0.85));
+    o.windowBase = 0.80;  // usage global au-delà de la fin du budget : plus rien
+    CHECK(o.sessionAllowance() == doctest::Approx(0.0));
+    // Un niveau de budget efface les repères
+    applyBudgetPreset(o.settings, BudgetPreset::Medium);
+    CHECK(o.settings.budgetEnd < 0);
+    CHECK(o.settings.toleranceEnd < 0);
+}

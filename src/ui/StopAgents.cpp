@@ -1,0 +1,317 @@
+// Arrêt propre des agents : fenêtre de choix à la fermeture de ClaudeDesk quand des agents travaillent encore,
+// menu Fichier › Arrêter les agents (pendant le fonctionnement), mode « fermé, les agents finissent en arrière-plan »
+// et reprise au lancement suivant.
+//
+// Arrière-plan : la fenêtre est cachée, ClaudeDesk continue (processus claude, orchestrateur, intégration), puis se
+// ferme quand tout est terminé. Il signale sa présence par <données>/arriere-plan.lock (rafraîchi toutes les 2 s) ;
+// une nouvelle instance qui le trouve frais dépose <données>/arriere-plan.reveil et se ferme : l'instance cachée
+// rouvre sa fenêtre. Le tout est lié au dossier de données : une instance de test (--data-dir) n'atteint jamais une
+// autre instance.
+#include <SDL3/SDL.h>
+#include <imgui.h>
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+
+#include "app/App.h"
+#include "ui/Theme.h"
+#include "util/Paths.h"
+#include "util/Strings.h"
+
+namespace fs = std::filesystem;
+
+namespace app {
+
+namespace {
+const char* kLockFile = "arriere-plan.lock";
+const char* kWakeFile = "arriere-plan.reveil";
+const char* kContinueText =
+    "_(Reprise : ta réponse précédente a été interrompue par la fermeture de ClaudeDesk. Reprends là où tu t'étais "
+    "arrêté, sans refaire ce qui est déjà fait.)_";
+constexpr double kLockFreshSeconds = 10.0;
+
+bool sessionWorking(const claude::ClaudeSession& s) {
+    return s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
+}
+}  // namespace
+
+bool App::isOrchConversation(const std::string& id) const {
+    if (!orch_ || id.empty()) return false;
+    if (orch_->brainConvId == id) return true;
+    for (auto& t : orch_->tasks)
+        if (t.convId == id) return true;
+    return false;
+}
+
+App::WorkSummary App::workSummary() const {
+    WorkSummary w;
+    if (orch_) {
+        w.orchTasks = orch_->tasksWorking();
+        w.orchRunning = orch_->running();
+        w.draining = orch_->draining();
+    }
+    for (auto& oc : open_) {
+        const auto& s = *oc->session;
+        if (!sessionWorking(s)) continue;
+        if (orch_ && orch_->brainConvId == s.localId) w.brainBusy = true;
+        else if (!isOrchConversation(s.localId)) ++w.convs;
+    }
+    return w;
+}
+
+void App::requestQuit() {
+    // Captures de test et arrière-plan : fermeture directe
+    if ((!optScreenshot_.empty() && optPanel_ != "quitter") || backgroundQuit_) {
+        running_ = false;
+        return;
+    }
+    if (!workSummary().any()) {
+        running_ = false;
+        return;
+    }
+    showQuitDialog_ = true;
+    // Fermée depuis la barre des tâches alors que la fenêtre est réduite : on la montre pour poser la question.
+    if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window_);
+    SDL_RaiseWindow(window_);
+}
+
+void App::stopAgents(AgentStop mode, bool closing) {
+    orchestratorStopAgents(mode, closing);
+    int n = 0;
+    for (auto& oc : open_) {
+        auto& s = *oc->session;
+        if (!sessionWorking(s) || isOrchConversation(s.localId)) continue;
+        ++n;
+        if (mode == AgentStop::Finish) continue;
+        s.interrupt();
+        if (mode == AgentStop::Save) {
+            if (closing) {
+                auto& v = settings_.resumeConversations;
+                if (std::find(v.begin(), v.end(), s.localId) == v.end()) v.push_back(s.localId);
+            } else {
+                s.addSystemNote("Réponse interrompue (agents suspendus) : envoyez « continue » pour reprendre.");
+            }
+        }
+    }
+    if (closing) {
+        if (mode == AgentStop::Finish) {
+            enterBackground();
+        } else {
+            saveAll();
+            settings_.save(settingsPath_);
+            running_ = false;
+        }
+        return;
+    }
+    switch (mode) {
+        case AgentStop::Interrupt: toast("Agents interrompus."); break;
+        case AgentStop::Finish:
+            toast(n ? "Les agents finissent leur réponse en cours ; aucune nouvelle tâche ne partira."
+                    : "Les agents finissent leur tâche en cours ; l'orchestration se met ensuite en pause.");
+            break;
+        case AgentStop::Save: toast("Agents suspendus : « Reprendre » relancera les tâches interrompues."); break;
+    }
+}
+
+void App::enterBackground() {
+    backgroundQuit_ = true;
+    showQuitDialog_ = false;
+    saveAll();
+    settings_.save(settingsPath_);
+    if (orch_) saveOrchestrator();
+    if (dash_) SDL_HideWindow(dash_->window);
+    SDL_HideWindow(window_);
+    lastBackgroundBeat_ = -1e9;
+    tickBackground();
+}
+
+void App::leaveBackground(const std::string& why) {
+    backgroundQuit_ = false;
+    std::error_code ec;
+    fs::remove(util::pathFromUtf8(dataDir_) / kLockFile, ec);
+    SDL_ShowWindow(window_);
+    if (dash_) SDL_ShowWindow(dash_->window);
+    SDL_RestoreWindow(window_);
+    SDL_RaiseWindow(window_);
+    if (!why.empty()) toast(why);
+}
+
+void App::tickBackground() {
+    if (!backgroundQuit_) return;
+    const fs::path dir = util::pathFromUtf8(dataDir_);
+    if (now_ - lastBackgroundBeat_ >= 2.0) {
+        lastBackgroundBeat_ = now_;
+        util::writeFileAtomic(dir / kLockFile, std::to_string((long long)util::nowUnix()) + "\n");
+    }
+    std::error_code ec;
+    if (fs::exists(dir / kWakeFile, ec)) {
+        fs::remove(dir / kWakeFile, ec);
+        leaveBackground("ClaudeDesk était resté ouvert pour laisser finir les agents : fenêtre rouverte.");
+        return;
+    }
+    // Un agent attend une autorisation ou une réponse : sans fenêtre, il attendrait indéfiniment.
+    for (auto& oc : open_)
+        if (!oc->session->permissions.empty()) {
+            leaveBackground("Un agent attend votre autorisation : fenêtre rouverte.");
+            return;
+        }
+    if (!workSummary().any()) running_ = false;  // tout est fini : fermeture (shutdown supprime le verrou)
+}
+
+bool App::wakeBackgroundInstance(const std::string& dataDir) {
+    const fs::path dir = util::pathFromUtf8(dataDir);
+    std::error_code ec;
+    auto t = fs::last_write_time(dir / kLockFile, ec);
+    if (ec) return false;
+    double age = std::chrono::duration<double>(fs::file_time_type::clock::now() - t).count();
+    if (age < 0 || age > kLockFreshSeconds) return false;  // verrou périmé (plantage) : on démarre normalement
+    util::writeFileAtomic(dir / kWakeFile, "1\n");
+    return true;
+}
+
+void App::tickLaunchResume() {
+    if (launchResumeDone_ || now_ < 2.0) return;
+    launchResumeDone_ = true;
+    if (orch_ && orch_->resumeOnLaunch && orch_->state == claude::OrchState::Paused) {
+        orchestratorResume();
+        toast("Orchestration reprise là où elle avait été sauvegardée.");
+    }
+    if (settings_.resumeConversations.empty()) return;
+    auto ids = settings_.resumeConversations;
+    settings_.resumeConversations.clear();
+    settings_.save(settingsPath_);
+    int n = 0;
+    for (auto& id : ids) {
+        OpenConversation* oc = openConversation(id, false);
+        if (!oc || sessionWorking(*oc->session)) continue;
+        oc->draft = kContinueText;
+        sendDraft(*oc);
+        ++n;
+    }
+    if (n) toast(std::to_string(n) + " conversation(s) interrompue(s) à la fermeture : reprise.");
+}
+
+// Trois choix, communs au menu, à la commande de l'orchestrateur et à la fenêtre de fermeture.
+void App::drawStopAgentsItems() {
+    WorkSummary w = workSummary();
+    if (ImGui::MenuItem("Interrompre maintenant", nullptr, false, w.any() || w.orchRunning)) stopAgents(AgentStop::Interrupt, false);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Les réponses en cours sont coupées ; l'orchestration est arrêtée.");
+    if (ImGui::MenuItem("Laisser finir, puis s'arrêter", nullptr, false, w.any() || w.orchRunning))
+        stopAgents(AgentStop::Finish, false);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Chaque agent termine sa tâche en cours (comptes rendus et intégration relevés) ;\n"
+                          "aucune nouvelle tâche ne part. L'orchestration reste en pause : « Reprendre » continue.");
+    if (ImGui::MenuItem("Suspendre (reprendre plus tard)", nullptr, false, w.any() || w.orchRunning))
+        stopAgents(AgentStop::Save, false);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Les réponses en cours sont coupées et l'état est gardé : « Reprendre » relance\n"
+                          "chaque tâche interrompue là où elle en était.");
+}
+
+void App::drawQuitDialog() {
+    if (!showQuitDialog_) return;
+    const auto& pal = ui::palette();
+    const float em = ImGui::GetFontSize();
+    WorkSummary w = workSummary();
+    if (!w.any() && optPanel_ != "quitter") {  // tout s'est terminé pendant que la fenêtre était ouverte
+        showQuitDialog_ = false;
+        running_ = false;
+        return;
+    }
+    if (!ImGui::IsPopupOpen("Fermer ClaudeDesk")) ImGui::OpenPopup("Fermer ClaudeDesk");
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.45f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    const float width = std::min(em * 32, vp->WorkSize.x - 32);
+    ImGui::SetNextWindowSize(ImVec2(width, 0));
+    bool open = true;
+    if (!ImGui::BeginPopupModal("Fermer ClaudeDesk", &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        if (!open) showQuitDialog_ = false;
+        return;
+    }
+    ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.2f);
+    ImGui::TextUnformatted("Des agents travaillent encore");
+    ImGui::PopFont();
+    // Ce qui tourne
+    std::vector<std::string> lines;
+    if (w.orchTasks > 0 || w.brainBusy) {
+        std::string l = "Orchestration : ";
+        if (w.orchTasks > 0) l += std::to_string(w.orchTasks) + (w.orchTasks > 1 ? " agents au travail" : " agent au travail");
+        if (w.brainBusy) l += std::string(w.orchTasks > 0 ? " · " : "") + "l'orchestrateur réfléchit";
+        lines.push_back(l);
+    }
+    if (w.convs > 0)
+        lines.push_back("Conversations : " + std::to_string(w.convs) + (w.convs > 1 ? " réponses en cours" : " réponse en cours"));
+    if (lines.empty()) lines.push_back("Plus rien ne tourne.");
+    for (auto& l : lines) ImGui::TextColored(pal.dim, "%s", l.c_str());
+    ImGui::Dummy(ImVec2(0, em * 0.3f));
+
+    // Choix en cartes : titre + explication
+    auto choice = [&](const char* id, const char* title, const char* text, ImVec4 stripe) {
+        const float pad = em * 0.6f, w2 = ImGui::GetContentRegionAvail().x;
+        const float wrapW = w2 - pad * 2 - 4;
+        ImFont* uf = fontUi ? fontUi : ImGui::GetFont();
+        const float th = uf->CalcTextSizeA(em * 0.92f, FLT_MAX, wrapW, text).y;
+        const float h = pad * 2 + ImGui::GetTextLineHeight() + em * 0.15f + th;
+        ImVec2 p0 = ImGui::GetCursorScreenPos();
+        bool clicked = ImGui::InvisibleButton(id, ImVec2(w2, h));
+        bool hov = ImGui::IsItemHovered();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p1(p0.x + w2, p0.y + h);
+        float rnd = ImGui::GetStyle().FrameRounding + 1;
+        dl->AddRectFilled(p0, p1, ui::col(hov ? ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered) : pal.cardBg), rnd);
+        dl->AddRect(p0, p1, ui::col(hov ? stripe : ImGui::GetStyleColorVec4(ImGuiCol_Border)), rnd, 0, hov ? 1.5f : 1.0f);
+        dl->AddRectFilled(p0, ImVec2(p0.x + 3, p1.y), ui::col(stripe), rnd, ImDrawFlags_RoundCornersLeft);
+        dl->AddText(fontBold ? fontBold : uf, em, ImVec2(p0.x + pad + 4, p0.y + pad), ui::col(ImGui::GetStyleColorVec4(ImGuiCol_Text)), title);
+        dl->AddText(uf, em * 0.92f, ImVec2(p0.x + pad + 4, p0.y + pad + ImGui::GetTextLineHeight() + em * 0.15f), ui::col(pal.dim),
+                    text, nullptr, wrapW);
+        ImGui::Dummy(ImVec2(0, em * 0.15f));
+        return clicked;
+    };
+    AgentStop chosen{};
+    bool pick = false;
+    if (choice("##interrompre", "Interrompre les agents et fermer",
+               "Les réponses en cours sont coupées et l'orchestration est arrêtée. Rien ne reprendra au prochain lancement.",
+               pal.err))
+        chosen = AgentStop::Interrupt, pick = true;
+    if (choice("##fond", "Fermer et laisser les agents finir en arrière-plan",
+               "La fenêtre se ferme, ClaudeDesk reste actif sans fenêtre : chaque agent termine sa tâche en cours "
+               "(compte rendu, intégration), rien de nouveau ne part, puis ClaudeDesk se ferme. Le relancer rouvre la "
+               "fenêtre.",
+               pal.ok))
+        chosen = AgentStop::Finish, pick = true;
+    if (choice("##sauver", "Sauvegarder l'état et fermer",
+               "Les agents sont interrompus, leur travail est gardé. Au prochain lancement, l'orchestration reprend "
+               "d'elle-même les tâches interrompues et les conversations continuent leur réponse.",
+               pal.link))
+        chosen = AgentStop::Save, pick = true;
+    ImGui::Dummy(ImVec2(0, em * 0.2f));
+    float bw = ImGui::CalcTextSize("Annuler").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - bw);
+    bool cancel = ImGui::Button("Annuler") || ImGui::IsKeyPressed(ImGuiKey_Escape);
+    if (pick || cancel) {
+        showQuitDialog_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+    if (!open) showQuitDialog_ = false;
+    if (pick) stopAgents(chosen, true);
+}
+
+// Test sans souris : « --close interrompre|fond|sauver » applique le choix de fermeture dès que des agents
+// travaillent (au plus tard 60 s après --after).
+void App::tickCloseOption() {
+    if (optClose_.empty() || now_ < optAfter_) return;
+    if (!workSummary().any() && now_ < optAfter_ + 60) return;
+    AgentStop m = optClose_ == "interrompre" ? AgentStop::Interrupt : optClose_ == "fond" ? AgentStop::Finish : AgentStop::Save;
+    optClose_.clear();
+    if (!workSummary().any()) {
+        running_ = false;
+        return;
+    }
+    stopAgents(m, true);
+}
+
+}  // namespace app

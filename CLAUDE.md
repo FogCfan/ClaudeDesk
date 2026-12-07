@@ -74,6 +74,14 @@ Code, commentaires et textes d'interface en **français**.
   Les conversations que l'orchestrateur ouvre lui-même (`openAgent`, `ensureOpen`, rotation) démarrent SANS onglet
   (`AppOrchHost::background`) : elles n'apparaissent dans le cockpit que sur « Ouvrir » (→ `focusConversation`) —
   demande de l'utilisateur, fermer les onglets un à un l'agaçait. Une décision attendue fait clignoter la page Orchestrateur.
+  `StopAgents` (arrêt propre des agents : fermer ClaudeDesk pendant qu'ils travaillent ouvre « Fermer ClaudeDesk »
+  — interrompre / laisser finir en arrière-plan / sauvegarder et reprendre au lancement ; mêmes choix dans
+  Fichier › Arrêter les agents et sur la commande de l'orchestrateur. Moteur : `Orchestrator::interruptAll`,
+  `finishThenPause` (pause, tâches relevées pendant la pause : `draining`), `suspend` (tâches renvoyées avec
+  « Reprise après interruption », `resumeOnLaunch`). Arrière-plan : fenêtre cachée, `<données>/arriere-plan.lock`
+  rafraîchi toutes les 2 s ; une instance lancée sur le MÊME dossier de données dépose `arriere-plan.reveil` et se
+  ferme (l'autre rouvre sa fenêtre). Conversations coupées par « Sauvegarder » : `Settings::resumeConversations`.
+  Tests : `--panel quitter` (capture), `--close interrompre|fond|sauver` (choix appliqué sans souris)).
   `DesignerPanel` (page 3 « Designer », Ctrl+4 : Décrire → Clarifier → Ajuster → Créer ; brouillon `designer.json`).
 - **Modes d'économie slow / ultra low** (branche `feature/local-modes`, docs `docs/local-modes/` : 00 architecture,
   01 plan, 02 utilisation, 03 démo et banc) : modèle local Qwen via llama-server (`C:\llm`, 127.0.0.1 seulement).
@@ -133,7 +141,7 @@ résumé de réflexion en direct → ligne d'activité `thinkingHeadline` ; `doc
 étape 1, type présélectionné ; `creer!` crée le projet d'exemple dans `<ws>/../depot-test`),
 `--design "<description>"` lance une vraie conception (mettre `{"model":"haiku","request":{"kind":"data"}}` dans
 `<tmp>\data\designer.json`) — SANS `--nowait`, sinon la capture n'attend pas la fin de la conception.
-Orchestrateur : `--panel orchestrator[:budget|:modeles|:execution|:discussion]` ouvre la page ; `--orchestrate "<objectif>"` la lance sur le premier
+Orchestrateur : `--panel orchestrator[:budget|:modeles|:execution|:discussion]` ouvre la page ; `--panel orchestrator:glisser:budget|tol|plafond:<0..1>` glisse un repère de la barre de session (carte Budget, `drawSessionBar` + `SessionBarEdit`) par les événements d'ImGui — ne jamais simuler la vraie souris (les clics peuvent tomber sur une autre fenêtre) ; un repère glissé ANCRE la fin du budget et de la tolérance en part absolue de la session (`OrchestratorSettings::budgetEnd/toleranceEnd`, `Orchestrator::allowanceFor/toleranceFor`) : ils ne suivent plus l'usage hors orchestration ; un niveau de budget ou la part des réglages les effacent ; `--orchestrate "<objectif>"` la lance sur le premier
 projet à thèmes de l'espace de test (la capture attend la fin de l'orchestration, 2 min max après `--after`).
 La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour tester un vrai
 échange à moindre coût : `{"defaultConfig":{"model":"haiku"}}` dans `<tmp>\data\settings.json`.
