@@ -817,7 +817,9 @@ void App::drawOrchestratorBudgetCard(bool sub) {
                 ImGui::TextColored(pal.err, "Budget épuisé (cible + tolérance).");
             else if (f >= 1.0)
                 ImGui::TextColored(pal.warn, "Cible atteinte : dépassement toléré jusqu'à %s pour terminer proprement.",
-                                   pctText(1.0 + tol).c_str());
+                                   sub && o.windowBase >= 0
+                                       ? (pctText(std::min(1.0, o.windowBase + allowance * (1.0 + tol))) + " de la session").c_str()
+                                       : pctText(1.0 + tol).c_str());
             else if (f >= 0.75)
                 ImGui::TextColored(ImVec4(0.90f, 0.72f, 0.25f, 1), "Phase finale : l'orchestrateur resserre le périmètre.");
         } else {
@@ -946,16 +948,30 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
         if (itemActive && handle != HNone) {
             double v = std::round(std::clamp((double)((mx - p0.x) / width), 0.0, 1.0) * 100.0) / 100.0;
             edit->others = others;
+            // Ordre imposé, sans chevauchement (écart minimal kGap) : consommé ≤ budget < tolérance < plafond.
+            // Chaque repère est un seuil fixe dans la session : il ne bouge que si un autre le pousse au contact
+            // (budget → tolérance vers la droite ; tolérance → budget vers la gauche ; plafond → les deux).
+            constexpr double kGap = 0.01;
+            const bool hasTol = allowance > 0;
+            const double lo = std::max(used, others + 0.01);  // le budget ne descend jamais sous le consommé
             if (handle == HBudget) {
-                // Jamais en deçà de ce qui est déjà consommé ; au plus jusqu'au plafond.
-                v = std::clamp(v, std::max(used, others + 0.01), std::max(ceiling, used));
+                double hi = std::max(lo, ceiling - (hasTol ? 2 * kGap : kGap));
+                v = std::clamp(v, lo, hi);
                 edit->budgetEnd = v;
+                if (hasTol && tolEnd < v + kGap) edit->tolEnd = v + kGap;  // la tolérance est poussée vers la droite
             } else if (handle == HTol) {
-                v = std::clamp(v, std::max(zoneEnd, used), 1.0);
+                double tlo = std::min(lo + kGap, ceiling - kGap), thi = std::max(tlo, ceiling - kGap);
+                v = std::clamp(v, tlo, thi);
                 edit->tolEnd = v;
+                if (zoneEnd > v - kGap) edit->budgetEnd = std::max(lo, v - kGap);  // le budget recule au contact
             } else {
-                v = std::clamp(v, std::min(1.0, std::max({used, zoneEnd, 0.05})), 1.0);
+                double clo = std::min(1.0, lo + (hasTol ? 2 * kGap : kGap));
+                v = std::clamp(v, clo, 1.0);
                 edit->ceiling = v;
+                if (hasTol) {  // au contact du plafond, la tolérance recule, puis le budget
+                    if (tolEnd > v - kGap) edit->tolEnd = v - kGap;
+                    if (zoneEnd > v - 2 * kGap) edit->budgetEnd = std::max(lo, v - 2 * kGap);
+                }
             }
         }
         if (itemReleased && handle != HNone) edit->released = true;
@@ -1070,13 +1086,12 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
             ImGui::TextColored(planned, "Fin du budget : %s de la session (budget %s)",
                                pctOf(iEnd).c_str(), pctOf(iBudget).c_str());
         else if (h == HTol)
-            ImGui::TextColored(pal.warn, "Fin de la tolérance : %s de la session (+%d %% du budget)", pctOf(iTolEnd).c_str(),
-                               (int)std::lround(tol * 100));
+            ImGui::TextColored(pal.warn, "Fin de la tolérance : %s de la session", pctOf(iTolEnd).c_str());
         else
             ImGui::TextColored(pal.err, "Plafond du compte : %s — pause de l'orchestration au-delà", pctOf(iCeil).c_str());
         if (handle == HNone)
             ImGui::TextDisabled(h == HBudget ? "Glisser pour régler le budget (jamais sous ce qui est déjà consommé)."
-                                : h == HTol  ? "Glisser pour régler le dépassement toléré pour finir proprement."
+                                : h == HTol  ? "Glisser pour régler la fin de la tolérance (en descendant, elle pousse\nle budget)."
                                              : "Glisser pour régler le plafond (le budget garde sa taille).");
         ImGui::EndTooltip();
     } else if (hovered) {
@@ -1137,6 +1152,8 @@ void App::scriptSessionBarDrag() {
         double k = std::min(1.0, (t - t0 - 1.2) / 0.8);
         io.AddMousePosEvent(xOf(from + (target - from) * k), g.y);
     } else if (t < t0 + 2.6) {
+        io.AddMousePosEvent(xOf(target), g.y);  // arrêt sur la cible, bouton tenu : la dernière position compte
+    } else if (t < t0 + 2.9) {
         io.AddMousePosEvent(xOf(target), g.y);
         io.AddMouseButtonEvent(0, false);
     } else {
@@ -1151,17 +1168,13 @@ void App::applySessionBarEdit(const SessionBarEdit& e, double roomBase, double a
     auto toEngine = [&](double v) { return roomBase + (v - e.others); };
     if (e.budgetEnd >= 0 || e.tolEnd >= 0) {
         // Repère posé à la main : fins ABSOLUES dans la session (elles ne suivent plus l'usage global).
-        if (s.budgetEnd < 0) {
-            s.budgetEnd = roomBase + allowance;
-            s.toleranceEnd = roomBase + allowance * (1.0 + std::max(0.0, tolerance));
-        }
-        if (s.toleranceEnd < 0) s.toleranceEnd = s.budgetEnd;
-        if (e.budgetEnd >= 0) {
-            double gap = std::max(0.0, s.toleranceEnd - s.budgetEnd);  // la tolérance suit la fin du budget
-            s.budgetEnd = toEngine(e.budgetEnd);
-            s.toleranceEnd = std::max(s.budgetEnd, std::min(orch_->ceiling(), s.budgetEnd + gap));  // au plus le plafond
-        }
-        if (e.tolEnd >= 0) s.toleranceEnd = std::max(s.budgetEnd, toEngine(e.tolEnd));
+        // Les deux seuils deviennent fixes à leur position actuelle ; seul le repère glissé change (la barre a déjà
+        // imposé l'ordre budget < tolérance < plafond).
+        if (s.budgetEnd < 0) s.budgetEnd = roomBase + allowance;
+        if (s.toleranceEnd < 0) s.toleranceEnd = roomBase + allowance * (1.0 + std::max(0.0, tolerance));
+        if (e.budgetEnd >= 0) s.budgetEnd = toEngine(e.budgetEnd);
+        if (e.tolEnd >= 0) s.toleranceEnd = toEngine(e.tolEnd);
+        s.toleranceEnd = std::max(s.toleranceEnd, s.budgetEnd);
         if (s.sessionShare <= 0) s.sessionShare = 0.5;  // « limité » (la part n'est plus utilisée)
     }
     if (e.ceiling >= 0) {
@@ -1688,7 +1701,11 @@ void App::drawOrchestratorSettings() {
             } else if (subNow) {
                 ImGui::TextDisabled("Votre quota sera mesuré dès la première réponse de Claude.");
             }
-            if (o.settings.budgetTolerance > 0)
+            if (o.settings.budgetEnd >= 0 && o.settings.toleranceEnd >= 0)
+                ImGui::TextDisabled("Dépassement toléré jusqu'à %s de la session (repère posé à la main) pour finir "
+                                    "proprement plutôt que de bâcler la fin.",
+                                    pctText(std::min(1.0, o.settings.toleranceEnd)).c_str());
+            else if (o.settings.budgetTolerance > 0)
                 ImGui::TextDisabled("Dépassement toléré : +%s du budget pour finir proprement plutôt que de bâcler la fin "
                                     "(réglable dans les réglages avancés).",
                                     pctText(o.settings.budgetTolerance).c_str());
@@ -1838,6 +1855,14 @@ void App::drawOrchestratorSettings() {
                     o.settings.budgetTolerance = tolPct / 100.0;
                     o.settings.toleranceEnd = -1;  // tolérance en part du budget (la fin du budget reste ancrée)
                     o.changed = true;
+                }
+                if (o.settings.budgetEnd >= 0 && o.settings.toleranceEnd >= 0) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(ui::palette().link, "· repère : jusqu'à %s de la session",
+                                       pctText(std::min(1.0, o.settings.toleranceEnd)).c_str());
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Fin de la tolérance posée à la main sur la barre de la carte Budget.\n"
+                                          "Régler le curseur la remplace par une part du budget.");
                 }
                 ImGui::SameLine();
                 ui::helpMarker("Marge au-delà de la cible, pour que l'orchestrateur ne bâcle pas la fin :\n"
