@@ -1832,6 +1832,22 @@ void App::refreshUsage(bool silent) {
             usage_.onRateLimitEvent(j.value("rate_limit_info", json::object()));
             *got = true;
         }
+        // Le CLI (vérifié en 2.1.232) n'émet AUCUN événement `usage_report` : `/usage` est bien
+        // exécutée localement et sans coût, mais son rapport revient comme un simple texte
+        // d'assistant. Sans cette lecture, l'actualisation tournait sans jamais rien mettre à
+        // jour — en silence, puisque le chemin automatique passe `silent`. La voie JSON reste
+        // essayée d'abord : si une version future la rétablit, elle l'emporte.
+        if (!*got) {
+            const std::string type = j.value("type", "");
+            std::string txt;
+            if (type == "assistant" && j.contains("message") && j["message"].is_object()) {
+                for (const auto& b : j["message"].value("content", json::array()))
+                    if (b.is_object() && b.value("type", "") == "text") txt += b.value("text", "");
+            } else if (type == "result" && j.contains("result") && j["result"].is_string()) {
+                txt = j.value("result", "");
+            }
+            if (!txt.empty() && usage_.onUsageText(txt)) *got = true;
+        }
     };
     job->onDone = [this, silent, got](claude::OneShot& j) {
         if (*got || silent) return;

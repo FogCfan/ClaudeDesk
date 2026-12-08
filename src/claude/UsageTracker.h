@@ -42,6 +42,11 @@ public:
     // Résultat de la commande locale `/usage` (`usage_report.rate_limits` du message du CLI) :
     // gratuit, et disponible même quand la limite est atteinte. Renvoie false si rien d'exploitable.
     bool onUsageReport(const nlohmann::json& rateLimits);
+    // Repli : le CLI (vérifié en 2.1.232) n'émet AUCUN événement `usage_report`. La commande
+    // locale `/usage` rend son rapport comme un simple texte d'assistant, qu'on lit donc ici :
+    //   « Current session: 40% used · resets Dec 8 at 3pm (Europe/Paris) »
+    // Renvoie false si aucune fenêtre n'a pu être lue.
+    bool onUsageText(const std::string& text);
     const RateWindow* find(const std::string& name) const;
 
     void load(const std::string& path);

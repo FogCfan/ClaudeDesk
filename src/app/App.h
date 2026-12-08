@@ -245,6 +245,10 @@ private:
         double budgetEnd = -1, tolEnd = -1, ceiling = -1;  // positions sur la barre (part de la fenêtre)
         double others = 0;                                  // usage hors orchestration affiché par la barre
         bool released = false;
+        // ENTRÉE (posée par l'appelant) : le budget est limité, même si son allocation vaut 0 parce
+        // qu'un repère épinglé a été dépassé. Sans cela, la barre n'affichait plus aucun repère de
+        // budget et il devenait impossible de le redéplacer.
+        bool limited = false;
         bool any() const { return budgetEnd >= 0 || tolEnd >= 0 || ceiling >= 0; }
     };
     void drawSessionBar(double used, double base, double spent, double allowance, double tolerance, double ceiling,

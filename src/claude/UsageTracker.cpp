@@ -1,11 +1,89 @@
 #include "claude/UsageTracker.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
 
 #include "util/Paths.h"
 #include "util/Strings.h"
 
 namespace claude {
+
+namespace {
+
+// Mois abrégés anglais, tels que `/usage` les écrit.
+int monthFromAbbrev(const std::string& low) {
+    static constexpr const char* kMonths[] = {"jan", "feb", "mar", "apr", "may", "jun",
+                                              "jul", "aug", "sep", "oct", "nov", "dec"};
+    for (int i = 0; i < 12; ++i)
+        if (low.rfind(kMonths[i], 0) == 0) return i;
+    return -1;
+}
+
+// « Dec 8 at 3pm », « Dec 12 at 7:30am », « Dec 8 at 15:00 » -> secondes Unix. 0 si illisible.
+//
+// Deux choses manquent au texte, et chacune se règle par une hypothèse explicite :
+//  - l'ANNÉE : on retient celle qui place la date au plus près de maintenant, ce qui règle de
+//    lui-même le passage de décembre à janvier ;
+//  - le FUSEAU : le nom entre parenthèses est ignoré, le CLI écrivant l'heure locale de la
+//    machine. Si un jour il écrivait autre chose, la date lue serait décalée — c'est le seul
+//    point de ce parseur qui mérite d'être revérifié.
+int64_t parseResetTime(const std::string& s, int64_t now) {
+    char mon[8] = {0}, ampm[4] = {0};
+    int day = 0, hour = 0, minute = 0;
+    const char* p = s.c_str();
+    if (std::sscanf(p, "%7s %d at %d:%d%2s", mon, &day, &hour, &minute, ampm) == 5) {
+    } else if (std::sscanf(p, "%7s %d at %d%2s", mon, &day, &hour, ampm) == 4) {
+        minute = 0;
+    } else if (std::sscanf(p, "%7s %d at %d:%d", mon, &day, &hour, &minute) == 4) {
+        ampm[0] = '\0';
+    } else if (std::sscanf(p, "%7s %d at %d", mon, &day, &hour) == 3) {
+        minute = 0;
+        ampm[0] = '\0';
+    } else {
+        return 0;
+    }
+
+    const int month = monthFromAbbrev(util::toLower(mon));
+    if (month < 0 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59) return 0;
+
+    const std::string meridiem = util::toLower(ampm);
+    if (meridiem.rfind("pm", 0) == 0 && hour < 12) hour += 12;
+    if (meridiem.rfind("am", 0) == 0 && hour == 12) hour = 0;
+
+    std::time_t nowT = static_cast<std::time_t>(now);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &nowT);
+#else
+    localtime_r(&nowT, &local);
+#endif
+    const int nowYear = local.tm_year;
+
+    int64_t best = 0;
+    int64_t bestGap = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        std::tm cand{};
+        cand.tm_year = nowYear + dy;
+        cand.tm_mon = month;
+        cand.tm_mday = day;
+        cand.tm_hour = hour;
+        cand.tm_min = minute;
+        cand.tm_isdst = -1;  // laisse mktime trancher l'heure d'été
+        const std::time_t t = std::mktime(&cand);
+        if (t == static_cast<std::time_t>(-1)) continue;
+        const int64_t gap = std::llabs(static_cast<int64_t>(t) - now);
+        if (best == 0 || gap < bestGap) {
+            best = static_cast<int64_t>(t);
+            bestGap = gap;
+        }
+    }
+    return best;
+}
+
+}  // namespace
 
 RateWindow& UsageTracker::upsert(const std::string& name) {
     for (auto& x : windows)
@@ -62,6 +140,54 @@ bool UsageTracker::onUsageReport(const nlohmann::json& rl) {
     return any;
 }
 
+bool UsageTracker::onUsageText(const std::string& text) {
+    const int64_t now = util::nowUnix();
+    bool any = false;
+    for (const std::string& raw : util::splitLines(text)) {
+        const std::string line = util::trim(raw);
+        const std::string low = util::toLower(line);
+        // Seules les lignes « Current … : N% used » décrivent une fenêtre. Le rapport contient
+        // d'autres pourcentages (« 56% of your usage was at >150k context ») qu'il ne faut
+        // surtout pas prendre pour des limites : d'où ce filtre, et non une recherche de « % ».
+        if (!util::startsWith(low, "current ")) continue;
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos || colon <= 8) continue;
+        const std::string label = low.substr(8, colon - 8);
+        const std::string rest = line.substr(colon + 1);
+
+        // Mêmes noms que les rate_limit_event, pour que le reste de l'appli s'y retrouve.
+        std::string name;
+        if (label.find("session") != std::string::npos) {
+            name = "five_hour";
+        } else if (label.find("week") != std::string::npos) {
+            name = label.find("opus") != std::string::npos     ? "seven_day_opus"
+                   : label.find("sonnet") != std::string::npos ? "seven_day_sonnet"
+                                                               : "seven_day";
+        } else {
+            continue;
+        }
+
+        const size_t pc = rest.find('%');
+        if (pc == std::string::npos) continue;
+        size_t b = pc;
+        while (b > 0 && (std::isdigit(static_cast<unsigned char>(rest[b - 1])) || rest[b - 1] == '.')) --b;
+        if (b == pc) continue;
+        const double pct = std::strtod(rest.substr(b, pc - b).c_str(), nullptr);
+        if (pct < 0 || pct > 100) continue;
+
+        RateWindow& rw = upsert(name);
+        rw.utilization = pct / 100.0;
+        // Le texte ne porte aucune sévérité, contrairement aux rate_limit_event : on la déduit
+        // du pourcentage. `status` ne sert qu'aux pastilles d'affichage (UsagePanel).
+        rw.status = pct >= 100 ? "rejected" : pct >= 80 ? "allowed_warning" : "allowed";
+        if (const size_t r = rest.find("resets "); r != std::string::npos)
+            if (const int64_t t = parseResetTime(util::trim(rest.substr(r + 7)), now); t > 0) rw.resetsAt = t;
+        any = true;
+    }
+    if (any) recordSample();
+    return any;
+}
+
 void UsageTracker::recordSample() {
     // Ordre d'affichage stable : 5 h puis 7 jours puis le reste.
     std::stable_sort(windows.begin(), windows.end(), [](const RateWindow& a, const RateWindow& b) {
@@ -70,8 +196,11 @@ void UsageTracker::recordSample() {
     });
     lastUpdate = util::nowUnix();
     UsageSample s{lastUpdate};
-    if (auto* w = find("five_hour")) s.fiveHour = w->utilization;
-    if (auto* w = find("seven_day")) s.sevenDay = w->utilization;
+    // `current` et non `utilization` : une fenêtre dont la date de réinitialisation est passée
+    // est repartie de 0. Enregistrer sa dernière valeur brute figeait l'historique — la courbe
+    // est restée à 90 % pendant une journée alors que la session avait été remise à zéro.
+    if (auto* w = find("five_hour")) s.fiveHour = w->current(lastUpdate);
+    if (auto* w = find("seven_day")) s.sevenDay = w->current(lastUpdate);
     // Mesure identique à la précédente il y a moins d'une minute (plusieurs agents, refus en série) : rien de neuf.
     const bool same = !history.empty() && history.back().fiveHour == s.fiveHour &&
                       history.back().sevenDay == s.sevenDay && s.time - history.back().time < 60;
