@@ -177,7 +177,8 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_routing_stats.cpp
         tests/test_local_lane.cpp
         tests/test_lane_bench.cpp
-        tests/test_pacer.cpp)
+        tests/test_pacer.cpp
+        tests/test_usage.cpp)
     target_include_directories(desk_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(desk_tests PRIVATE desk_core)
     desk_warnings(desk_tests)

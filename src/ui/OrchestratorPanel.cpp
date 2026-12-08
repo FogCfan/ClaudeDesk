@@ -303,7 +303,11 @@ public:
 
     double utilization(const std::string& window) override {
         const claude::RateWindow* w = app.usage_.find(window);
-        return w ? w->utilization : -1.0;
+        // `current` et non `utilization` : une fenêtre dont la réinitialisation est passée est
+        // repartie de 0. Toute l'interface utilisait déjà `current`, mais l'orchestrateur lisait
+        // la valeur brute — il se croyait donc à 90 % d'une fenêtre expirée depuis la veille, et
+        // n'allouait plus aucun budget à ses délégations.
+        return w ? w->current(util::nowUnix()) : -1.0;
     }
     int64_t resetsAt(const std::string& window) override {
         const claude::RateWindow* w = app.usage_.find(window);
@@ -751,6 +755,7 @@ void App::drawOrchestratorBudgetCard(bool sub) {
             sessionStat(colW);
             stat("Alloué pour cette session", "≈ " + pctText(alloc), pal.accent, colW, true);
             SessionBarEdit e;
+            e.limited = true;
             drawSessionBar(u, u, 0, alloc, tol, ceil, -1, fs * 1.35f, &e);
             applySessionBarEdit(e, u, alloc, tol);
             if (o.settings.budgetEnd >= 0)
@@ -798,11 +803,21 @@ void App::drawOrchestratorBudgetCard(bool sub) {
             drawSessionBar(0, 0, 0, allowance, tol, ceil, -1, fs * 1.35f);
         } else if (u >= 0) {
             SessionBarEdit e;
+            e.limited = limited && !capped;
             drawSessionBar(u, base, o.windowSpent, limited && !capped ? allowance : 0, tol, ceil, -1, fs * 1.35f, &e);
             // Part rapportée à windowBase, comme sessionAllowance : la zone bleue suit exactement la souris.
             applySessionBarEdit(e, o.windowBase >= 0 ? o.windowBase : std::max(0.0, u - o.windowSpent),
                                 limited && !capped ? allowance : 0, tol);
-            if (limited && !capped && o.settings.budgetEnd >= 0)
+            if (limited && !capped && o.settings.budgetEnd >= 0 && allowance <= 1e-9) {
+                // Le message est long et la carte étroite : sans enveloppe, il est coupé au bord.
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextColored(pal.warn,
+                                   "Fin du budget fixée à %s, déjà dépassée par la session (%s) : plus rien n'est "
+                                   "alloué. Faites glisser le repère bleu vers la droite.",
+                                   pctText(o.settings.budgetEnd).c_str(), pctText(u).c_str());
+                ImGui::PopTextWrapPos();
+            }
+            else if (limited && !capped && o.settings.budgetEnd >= 0)
                 ImGui::TextDisabled("Fin du budget fixée à %s de la session (repère déplacé à la main)",
                                     pctText(o.settings.budgetEnd).c_str());
         }
@@ -932,6 +947,13 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
         if (allowance > 0) {
             hs.push_back({HBudget, zoneEnd, -3.0f});
             hs.push_back({HTol, tolEnd, 0.0f});
+        } else if (edit->limited) {
+            // Budget limité mais à zéro : le repère posé à la main a été dépassé par l'usage hors
+            // orchestration, donc l'allocation est nulle (comportement voulu). Il faut malgré tout
+            // garder son repère — sans lui, plus rien à saisir, et aucun moyen de le ramener en
+            // avant. On le pose au bord du consommé, d'où il ne peut que repartir vers la droite.
+            // Le repère de tolérance réapparaît de lui-même dès que l'allocation redevient positive.
+            hs.push_back({HBudget, used, 0.0f});
         }
         hs.push_back({HCeil, ceiling, 3.0f});
         const float mx = ImGui::GetMousePos().x;
@@ -975,7 +997,14 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
             }
         }
         if (itemReleased && handle != HNone) edit->released = true;
-        sessionBarGeom_ = {p0.x, p0.y + height * 0.5f, width, allowance > 0 ? zoneEnd : -1, allowance > 0 ? tolEnd : -1, ceiling};
+        // Positions réellement saisissables (et non « allowance > 0 »), pour que le test scripté
+        // puisse viser le repère de budget même dans le cas dégénéré ci-dessus.
+        auto posOf = [&](int id) {
+            for (auto& x : hs)
+                if (x.id == id) return (double)x.v;
+            return -1.0;
+        };
+        sessionBarGeom_ = {p0.x, p0.y + height * 0.5f, width, posOf(HBudget), posOf(HTol), ceiling};
         // Poignées : trait vertical qui dépasse de la barre + pastille
         for (auto& h : hs) {
             ImVec4 c = h.id == HBudget ? planned : h.id == HTol ? pal.warn : pal.err;
