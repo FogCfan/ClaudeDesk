@@ -20,7 +20,9 @@ json isolationToJson(const IsolationSettings& s) {
             {"pushTarget", s.pushTarget},
             {"verifyTimeoutSeconds", s.verifyTimeoutSeconds},
             {"maxFixRounds", s.maxFixRounds},
-            {"autoResolve", s.autoResolve}};
+            {"autoResolve", s.autoResolve},
+            {"setupCommand", s.setupCommand},
+            {"setupTimeoutSeconds", s.setupTimeoutSeconds}};
 }
 
 IsolationSettings isolationFromJson(const json& j) {
@@ -32,6 +34,8 @@ IsolationSettings isolationFromJson(const json& j) {
     s.verifyTimeoutSeconds = j.value("verifyTimeoutSeconds", s.verifyTimeoutSeconds);
     s.maxFixRounds = j.value("maxFixRounds", s.maxFixRounds);
     s.autoResolve = j.value("autoResolve", s.autoResolve);
+    s.setupCommand = j.value("setupCommand", s.setupCommand);
+    s.setupTimeoutSeconds = j.value("setupTimeoutSeconds", s.setupTimeoutSeconds);
     return s;
 }
 
@@ -44,6 +48,7 @@ const char* agentStageId(AgentStage s) {
         case AgentStage::Merging: return "merging";
         case AgentStage::Verifying: return "verifying";
         case AgentStage::Integrated: return "integrated";
+        case AgentStage::Branched: return "branched";
         case AgentStage::NoChange: return "nochange";
         case AgentStage::Conflict: return "conflict";
         case AgentStage::TestsFailed: return "testsfailed";
@@ -54,7 +59,8 @@ const char* agentStageId(AgentStage s) {
 
 AgentStage agentStageFromId(const std::string& id) {
     for (AgentStage s : {AgentStage::Preparing, AgentStage::Ready, AgentStage::Collecting, AgentStage::Queued,
-                         AgentStage::Merging, AgentStage::Verifying, AgentStage::Integrated, AgentStage::NoChange,
+                         AgentStage::Merging, AgentStage::Verifying, AgentStage::Integrated, AgentStage::Branched,
+                         AgentStage::NoChange,
                          AgentStage::Conflict, AgentStage::TestsFailed, AgentStage::Error})
         if (id == agentStageId(s)) return s;
     return AgentStage::None;
@@ -210,15 +216,21 @@ void Integrator::begin(const std::string& dir) {
     if (!hasOp(OpKind::Repo)) addOp(OpKind::Repo, {});
 }
 
-bool Integrator::prepare(const std::string& agent) {
+bool Integrator::prepare(const std::string& agent, const std::string& branch) {
     if (!ready()) return false;
     AgentLane& l = lane(agent);
-    if (l.stage == AgentStage::Ready) return true;
-    if (l.stage != AgentStage::None && l.stage != AgentStage::Integrated && l.stage != AgentStage::NoChange)
+    if (l.stage == AgentStage::Ready && l.workBranch == branch) return true;
+    if (l.stage != AgentStage::None && l.stage != AgentStage::Integrated && l.stage != AgentStage::NoChange &&
+        l.stage != AgentStage::Branched && l.stage != AgentStage::Ready)
         return false;  // préparation, intégration ou erreur en cours : l'orchestrateur décide
+    if (hasOp(OpKind::Prepare, agent)) return false;
+    l.workBranch = branch;
     std::error_code ec;
     bool exists = fs::exists(util::pathFromUtf8(l.dir) / ".git", ec);
-    if (exists && l.prepared && !l.needsReset) {
+    const bool setupOk = l.setupDone || util::trim(settings.setupCommand).empty();
+    // Même branche nommée que la tâche précédente : on la reprend telle quelle (pas de recalage).
+    const bool sameNamed = !branch.empty() && l.onBranch == branch;
+    if (exists && l.prepared && setupOk && l.onBranch == branch && (sameNamed || !l.needsReset)) {
         setStage(l, AgentStage::Ready);
         return true;
     }
@@ -250,7 +262,9 @@ void Integrator::finish(const std::string& agent) {
         return;  // intégration en cours : on ne l'abandonne pas en plein vol
     l.needsReset = true;
     // Résultat non intégré (conflit ou tests après les renvois, erreur, tâche interrompue) : sauvegardé au recalage.
-    l.backup = l.stage != AgentStage::Integrated && l.stage != AgentStage::NoChange && l.stage != AgentStage::None;
+    // Une tâche sur une branche nommée (Branched) a son travail committé sur cette branche : rien à sauvegarder.
+    l.backup = l.stage != AgentStage::Integrated && l.stage != AgentStage::NoChange && l.stage != AgentStage::None &&
+               l.stage != AgentStage::Branched;
     setStage(l, AgentStage::None);
 }
 
@@ -297,6 +311,8 @@ namespace {
 struct PendingGit {
     std::string cwd;
     std::vector<std::string> args;
+    std::string exe;  // vide = git
+    int timeout = 300;
 };
 }  // namespace
 
@@ -308,13 +324,18 @@ static std::map<const void*, PendingGit>& pendingGit() {
 }
 
 void Integrator::startGit(Op& op, const std::string& cwd, const std::vector<std::string>& args) {
+    startProc(op, gitExe, args, cwd, 300);
+}
+
+void Integrator::startProc(Op& op, const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
+                           int timeoutSeconds) {
     if (!runner_) return;
     if (gitBusy_) {
-        pendingGit()[&op] = {cwd, args};
+        pendingGit()[&op] = {cwd, args, exe, timeoutSeconds};
         return;
     }
     gitBusy_ = true;
-    op.cmd = runner_->start(gitExe, args, cwd, 300);
+    op.cmd = runner_->start(exe, args, cwd, timeoutSeconds);
 }
 
 void Integrator::tick(CommandRunner& runner, int64_t now) {
@@ -345,7 +366,7 @@ void Integrator::tick(CommandRunner& runner, int64_t now) {
             if (gitBusy_) continue;
             PendingGit p = pg->second;
             pendingGit().erase(pg);
-            startGit(op, p.cwd, p.args);
+            startProc(op, p.exe.empty() ? gitExe : p.exe, p.args, p.cwd, p.timeout);
             continue;
         }
         if (op.step == -1) {
@@ -459,8 +480,27 @@ void Integrator::runRepo(Op& op, const CommandResult* r) {
             case 7:
                 if (!r) return startGit(op, repoDir, {"worktree", "add", integDir(), integBranch});
                 if (!r->ok()) return fail("worktree d'intégration : " + gitFailure(*r));
+                op.step = util::trim(settings.setupCommand).empty() ? 8 : 11, r = nullptr;
+                continue;
+            case 11: {
+                // Worktree d'intégration neuf : même préparation que ceux des agents (la vérification y tourne).
+                std::string rel = relativeIn(projectDir, repoDir);
+                std::string dir = integDir() + (rel.empty() ? "" : "/" + rel);
+                if (!r) {
+#ifdef _WIN32
+                    return startProc(op, "cmd.exe", {"/d", "/s", "/c", settings.setupCommand}, dir,
+                                     settings.setupTimeoutSeconds);
+#else
+                    return startProc(op, "/bin/sh", {"-c", settings.setupCommand}, dir, settings.setupTimeoutSeconds);
+#endif
+                }
+                if (!r->ok())
+                    return fail("préparation du worktree d'intégration en échec (code " + std::to_string(r->exitCode) +
+                                ")" + (r->error.empty() ? "" : " : " + r->error) + "\n" + firstLines(r->output, 8));
+                event("Worktree d'intégration préparé (commande du projet).");
                 op.step = 8, r = nullptr;
                 continue;
+            }
             case 8:
                 if (!r) return startGit(op, integDir(), {"rev-parse", "HEAD"});
                 if (!r->ok()) return fail("worktree d'intégration illisible : " + gitFailure(*r));
@@ -510,7 +550,9 @@ void Integrator::runPrepare(Op& op, const CommandResult* r) {
                 if (!r) return startGit(op, repoDir, {"worktree", "add", "-B", l.branch, l.dir, integBranch});
                 if (!r->ok()) return fail(gitFailure(*r));
                 event(op.agent + " : worktree créé (" + l.branch + ").");
-                op.step = 20, r = nullptr;
+                l.onBranch.clear();
+                l.setupDone = false;
+                op.step = l.workBranch.empty() ? 18 : 16, r = nullptr;
                 continue;
             // Worktree existant : sauvegarde de ce qui n'a pas été intégré, puis recalage sur l'intégration.
             case 10:
@@ -528,21 +570,74 @@ void Integrator::runPrepare(Op& op, const CommandResult* r) {
                 continue;
             case 13:
                 // Travail non intégré (tâche en échec, modification hors tâche) : branche de sauvegarde avant recalage.
-                op.step = (op.b == "dirty" || l.backup) ? 14 : 15;
+                op.step = (op.b == "dirty" || l.backup) ? 14 : (l.workBranch.empty() ? 15 : 16);
                 continue;
             case 14: {
                 std::string backup = "orch/rejet/" + l.slug + "-" + std::to_string(++l.rejects);
                 if (!r) return startGit(op, l.dir, {"branch", "-f", backup, "HEAD"});
                 event(op.agent + " : travail non intégré sauvegardé dans « " + backup + " ».", true);
-                op.step = 15, r = nullptr;
+                l.backup = false;
+                op.step = l.workBranch.empty() ? 15 : 16, r = nullptr;
                 continue;
             }
             case 15:
-                if (!r) return startGit(op, l.dir, {"reset", "--hard", "-q", integBranch});
+                // Recalage sur l'intégration, en revenant sur sa branche orch/<agent> si une tâche l'avait mis sur une
+                // branche nommée (checkout -B = reset --hard quand on y est déjà).
+                if (!r) return startGit(op, l.dir, {"checkout", "-q", "-f", "-B", l.branch, integBranch});
                 if (!r->ok()) return fail("recalage sur " + integBranch + " : " + gitFailure(*r));
                 l.backup = false;
+                l.onBranch.clear();
+                op.step = 18, r = nullptr;
+                continue;
+            // Branche nommée : reprise si elle existe, sinon créée depuis l'état intégré.
+            case 16:
+                if (!r)
+                    return startGit(op, l.dir, {"rev-parse", "--verify", "--quiet", "refs/heads/" + l.workBranch});
+                op.step = r->ok() ? 17 : 19, r = nullptr;
+                continue;
+            case 17:
+                if (!r) return startGit(op, l.dir, {"checkout", "-q", l.workBranch});
+                if (!r->ok())
+                    return fail("branche « " + l.workBranch + " » : " + gitFailure(*r) +
+                                " (déjà extraite dans un autre worktree ?)");
+                event(op.agent + " : reprend la branche « " + l.workBranch + " ».");
+                l.onBranch = l.workBranch;
+                op.step = 18, r = nullptr;
+                continue;
+            case 19:
+                if (!r) return startGit(op, l.dir, {"checkout", "-q", "-b", l.workBranch, integBranch});
+                if (!r->ok()) return fail("création de la branche « " + l.workBranch + " » : " + gitFailure(*r));
+                event(op.agent + " : branche « " + l.workBranch + " » créée depuis " + integBranch + ".");
+                l.onBranch = l.workBranch;
+                op.step = 18, r = nullptr;
+                continue;
+            // Commande de préparation du projet, une fois par worktree.
+            case 18: {
+                if (l.setupDone || util::trim(settings.setupCommand).empty()) {
+                    op.step = 20;
+                    continue;
+                }
+                if (!r) {
+#ifdef _WIN32
+                    return startProc(op, "cmd.exe", {"/d", "/s", "/c", settings.setupCommand}, agentWorkDir(op.agent),
+                                     settings.setupTimeoutSeconds);
+#else
+                    return startProc(op, "/bin/sh", {"-c", settings.setupCommand}, agentWorkDir(op.agent),
+                                     settings.setupTimeoutSeconds);
+#endif
+                }
+                if (!r->ok()) {
+                    auto all = util::splitLines(r->output);
+                    std::string tail;
+                    for (size_t i = all.size() > 8 ? all.size() - 8 : 0; i < all.size(); ++i) tail += all[i] + "\n";
+                    return fail("commande de préparation en échec (code " + std::to_string(r->exitCode) + ")" +
+                                (r->error.empty() ? "" : " : " + r->error) + (tail.empty() ? "" : "\n" + tail));
+                }
+                l.setupDone = true;
+                event(op.agent + " : worktree préparé (commande du projet).");
                 op.step = 20, r = nullptr;
                 continue;
+            }
             case 20:
                 l.prepared = true;
                 l.needsReset = false;
@@ -568,6 +663,7 @@ void Integrator::runCollect(Op& op, const CommandResult* r) {
                 if (!r) return startGit(op, l.dir, {"status", "--porcelain"});
                 if (!r->ok()) return fail(gitFailure(*r));
                 op.step = util::trim(r->output).empty() ? 5 : 1, r = nullptr;
+                if (op.step == 5) op.b = "clean";
                 continue;
             case 1:
                 if (!r) return startGit(op, l.dir, {"add", "-A"});
@@ -623,6 +719,11 @@ void Integrator::runCollect(Op& op, const CommandResult* r) {
                 continue;
             }
             case 5:
+                // Branche nommée : le travail reste sur la branche, pas de fusion (le cerveau décidera).
+                if (!l.workBranch.empty()) {
+                    op.step = 7;
+                    continue;
+                }
                 // Changements de la branche depuis son départ de l'intégration ?
                 if (!r) return startGit(op, l.dir, {"diff", "--quiet", integBranch + "...HEAD"});
                 if (r->exitCode == 0 && r->error.empty()) {
@@ -633,6 +734,13 @@ void Integrator::runCollect(Op& op, const CommandResult* r) {
                     setStage(l, AgentStage::Queued);
                     if (!queuePosition(op.agent)) queue.push_back(op.agent);
                 }
+                op.done = true;
+                return;
+            case 7:
+                if (!r) return startGit(op, l.dir, {"rev-parse", "--short=8", "HEAD"});
+                l.commit = util::trim(r->output);
+                setStage(l, AgentStage::Branched, op.b == "clean" ? "aucune modification dans cette tâche" : "");
+                event(op.agent + " : travail enregistré sur « " + l.workBranch + " » (" + l.commit + "), non fusionné.");
                 op.done = true;
                 return;
         }
@@ -994,7 +1102,8 @@ json Integrator::toJson() const {
         jl[name] = {{"stage", agentStageId(l.stage)}, {"since", l.since},     {"title", l.title},
                     {"tests", l.tests},               {"detail", l.detail},   {"commit", l.commit},
                     {"verifyNote", l.verifyNote},     {"prepared", l.prepared}, {"needsReset", l.needsReset},
-                    {"rejects", l.rejects},           {"backup", l.backup}};
+                    {"rejects", l.rejects},           {"backup", l.backup},
+                    {"setupDone", l.setupDone},       {"workBranch", l.workBranch}, {"onBranch", l.onBranch}};
     json q = json::array();
     for (auto& a : queue) q.push_back(a);
     return {{"target", target}, {"verifiedHead", verifiedHead}, {"lanes", jl}, {"queue", q}};
@@ -1020,6 +1129,9 @@ void Integrator::fromJson(const json& j) {
             l.needsReset = v.value("needsReset", true);
             l.rejects = v.value("rejects", 0);
             l.backup = v.value("backup", false);
+            l.setupDone = v.value("setupDone", false);
+            l.workBranch = v.value("workBranch", "");
+            l.onBranch = v.value("onBranch", "");
             // Fusion ou vérification interrompue : elle repart de la file (la tête vérifiée est restaurée).
             if (l.stage == AgentStage::Merging || l.stage == AgentStage::Verifying) l.stage = AgentStage::Queued;
         }

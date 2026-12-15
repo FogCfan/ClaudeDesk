@@ -2196,6 +2196,16 @@ void App::drawOrchestratorSettings() {
                                "réussite), ex. « npm test » ou « python -m pytest -q ». Vide : un projet CMake est\n"
                                "configuré, compilé et testé (ctest) ; le cerveau peut ne lancer que les tests de la tâche\n"
                                "(tests=… dans la délégation). Sans commande ni CMake, la fusion est acceptée « non vérifiée ».");
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+                if (ImGui::InputTextWithHint("Préparation d'un worktree neuf", "vide = aucune",
+                                             &o.settings.isolation.setupCommand))
+                    o.changed = true;
+                ImGui::SameLine();
+                ui::helpMarker("Commande lancée une fois dans chaque worktree neuf (agents et intégration), juste\n"
+                               "après sa création (shell ; code 0 attendu), pour ce que git ne recrée pas : environnement\n"
+                               "Python, liens vers des données ou des modèles non versionnés, réglages locaux (ex. « python\n"
+                               "scripts/dev/preparer_worktree.py »). En échec, la tâche n'est pas envoyée et l'erreur est\n"
+                               "remontée.");
                 ImGui::SetNextItemWidth(w);
                 if (ImGui::SliderInt("Corrections renvoyées à l'agent", &o.settings.isolation.maxFixRounds, 0, 5))
                     o.changed = true;
@@ -2397,6 +2407,10 @@ App::AgentView App::agentView(const std::string& name) {
                 break;
             }
             case claude::AgentStage::Merging: spin("Fusion dans orch/integration", pal.link); break;
+            case claude::AgentStage::Branched:
+                v.label = "Sur sa branche", v.icon = "◆", v.color = pal.link;
+                v.detail = lane->workBranch + " (" + lane->commit + "), non fusionnée";
+                break;
             case claude::AgentStage::Verifying:
                 spin("Vérification : build + tests", pal.link);
                 v.detail = lane->tests.empty() ? "toute la suite" : "tests : " + lane->tests;
@@ -2421,7 +2435,7 @@ App::AgentView App::agentView(const std::string& name) {
                 v.detail = t->lastFailure + " (" + std::to_string(t->fixRounds) + "/" +
                            std::to_string(o.settings.isolation.maxFixRounds) + ")";
             else if (t->isolated && lane)
-                v.detail = "dans son worktree (" + lane->branch + ")";
+                v.detail = "dans son worktree (" + (t->branch.empty() ? lane->branch : "expérience " + t->branch) + ")";
         } else v.label = "Interrompu (repartira à la reprise)", v.icon = "⏸", v.color = pal.warn;
     } else if (t && !t->done) {
         if (lane && lane->stage == claude::AgentStage::Preparing) {

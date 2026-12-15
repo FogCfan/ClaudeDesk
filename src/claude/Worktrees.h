@@ -32,6 +32,10 @@ struct IsolationSettings {
     // vérification passe. Banc du 07/12 : 3 conflits sur 3 étaient des ajouts au même endroit d'une liste partagée
     // (table de commandes, CMake des tests, README) — chacun coûtait un tour d'agent.
     bool autoResolve = true;
+    // Préparation d'un worktree d'agent neuf (shell, lancée une fois dans son dossier de travail, code 0 attendu) :
+    // ce que git ne recrée pas — dépendances, liens vers des données ou des modèles non versionnés, réglages locaux.
+    std::string setupCommand;
+    int setupTimeoutSeconds = 600;
 };
 nlohmann::json isolationToJson(const IsolationSettings& s);
 IsolationSettings isolationFromJson(const nlohmann::json& j);
@@ -46,6 +50,7 @@ enum class AgentStage {
     Merging,      // fusion squash dans orch/integration
     Verifying,    // build + tests dans _integration
     Integrated,   // fusionné et vérifié
+    Branched,     // travail committé sur une branche nommée (`branche=`), sans fusion
     NoChange,     // rien à intégrer
     Conflict,     // conflit de fusion (renvoyé à l'agent)
     TestsFailed,  // vérification en échec après fusion (renvoyé à l'agent)
@@ -66,6 +71,11 @@ struct AgentLane {
     bool needsReset = true;         // prochaine préparation : recalage sur orch/integration
     int rejects = 0;                // branches sauvegardées (orch/rejet/<agent>-<n>)
     bool backup = false;            // travail non intégré : branche de sauvegarde avant le prochain recalage
+    bool setupDone = false;         // commande de préparation passée dans ce worktree
+    // Branche nommée (expérience : `@@DELEGUER … | branche=exp/x`) : la tâche y travaille et y est committée, sans
+    // fusion dans orch/integration. `workBranch` = branche voulue pour la tâche en cours, `onBranch` = branche
+    // extraite dans le worktree (vide = sa branche `orch/<agent>`).
+    std::string workBranch, onBranch;
 };
 
 // Nom de dossier et de branche dérivé du nom de l'agent : « 02 Mine d'or » → « 02-mine-d-or ».
@@ -108,7 +118,9 @@ public:
     int queuePosition(const std::string& agent) const;  // 1 = prochaine fusion, 0 = pas en file
 
     // Worktree de l'agent prêt pour une nouvelle tâche ? Lance sa préparation au besoin (vrai = envoyer).
-    bool prepare(const std::string& agent);
+    // `branch` non vide : la tâche travaille sur cette branche (créée depuis orch/integration si elle n'existe pas,
+    // reprise telle quelle sinon) et son travail y reste, sans fusion.
+    bool prepare(const std::string& agent, const std::string& branch = {});
     // Tâche finie côté agent : commit de son travail, puis file de fusion.
     void submit(const std::string& agent, const std::string& title, const std::string& tests);
     // Renvoyée à l'agent pour correction (conflit, tests) : il retravaille dans son worktree, sans recalage.
@@ -152,6 +164,9 @@ private:
     bool hasOp(OpKind k, const std::string& agent = {}) const;
     void addOp(OpKind k, const std::string& agent);
     void startGit(Op& op, const std::string& cwd, const std::vector<std::string>& args);
+    // Commande quelconque, sérialisée avec git (elle peut en lancer) : préparation d'un worktree.
+    void startProc(Op& op, const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
+                   int timeoutSeconds);
     void setStage(AgentLane& l, AgentStage s, const std::string& detail = {});
     void event(const std::string& text, bool important = false) { events.push_back({text, important}); }
     // Fait avancer l'opération ; `r` = résultat de la commande qui vient de finir (nullptr : démarrage d'étape).
