@@ -2834,3 +2834,49 @@ TEST_CASE("orchestrateur : réglages et consigne préparés pour la session suiv
     CHECK(back.preparedNote().empty());
     CHECK(o.applyPrepared(nlohmann::json::parse("{}")).empty());
 }
+
+TEST_CASE("isolation : noms de branche d'expérience acceptés") {
+    CHECK(validTaskBranch("exp/tuiles"));
+    CHECK(validTaskBranch("exp/entree-16x9_v2"));
+    CHECK_FALSE(validTaskBranch(""));
+    CHECK_FALSE(validTaskBranch("orch/integration"));
+    CHECK_FALSE(validTaskBranch("exp/../main"));
+    CHECK_FALSE(validTaskBranch("exp/a b"));
+    CHECK_FALSE(validTaskBranch("-f"));
+    CHECK_FALSE(validTaskBranch("exp/"));
+}
+
+TEST_CASE("isolation : branche= fait travailler l'agent sur une expérience, committée sans fusion") {
+    IsoRepo repo;
+    FakeHost h;
+    h.projDir = util::pathToUtf8(repo.dir);
+    h.git = &repo.runner;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("### Branches d'expérience") != std::string::npos);
+    h.answer("brain", "@@DELEGUER 01 Modèle | modele=haiku branche=exp/Tuiles-416\nessayer les tuiles\n@@FIN");
+    REQUIRE(spin(o, h, [&] { return h.convs["conv:01 Modèle"].received.size() == 1; }));
+    CHECK(o.tasks[0].branch == "exp/Tuiles-416");  // casse gardée
+    const std::string& task = h.convs["conv:01 Modèle"].received[0];
+    CHECK(task.find("`exp/Tuiles-416`") != std::string::npos);
+    CHECK(task.find("PAS fusionné") != std::string::npos);
+    util::writeFileAtomic(util::pathFromUtf8(h.lastAgentCwd) / "tuiles.txt", "t\n");
+    h.answer("conv:01 Modèle", "**Fait** : tuiles");
+    REQUIRE(spin(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    const std::string rep = h.convs["brain"].received[1];
+    CHECK(rep.find("**Branche** : travail committé sur `exp/Tuiles-416`") != std::string::npos);
+    CHECK(rep.find("NON fusionné") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(repo.dir / "tuiles.txt"));
+    CHECK(repo.git({"log", "-1", "--format=%s", "exp/Tuiles-416"}).output.find("01 Modèle") != std::string::npos);
+
+    // Nom réservé : refusé sans envoi.
+    h.answer("brain", "@@DELEGUER 01 Modèle | branche=orch/integration\nx\n@@FIN");
+    REQUIRE(spin(o, h, [&] {
+        for (auto& t : o.tasks)
+            if (t.branch == "orch/integration" && t.done) return true;
+        return false;
+    }));
+}

@@ -77,9 +77,27 @@ Quand `orch/integration` est en avance sur la cible :
 - Cerveau : le fonctionnement ci-dessus, le filtre `tests=`, et l'état intégré (`git log orch/integration`) ;
   compte rendu enrichi d'une ligne **Intégration** (commit, vérification, conflit…).
 
+## Préparation d'un worktree neuf
+
+`IsolationSettings::setupCommand` (champ « Préparation d'un worktree neuf ») : lancée une fois dans chaque worktree
+neuf, agents (`runPrepare`, étape 18, drapeau `AgentLane::setupDone` sauvegardé) et `_integration` (`runRepo`,
+étape 11), dans le dossier du projet. Pour ce que git ne recrée pas : environnement, liens vers des données ou des
+modèles non versionnés, fichiers locaux. En échec : le worktree passe en erreur, la tâche n'est pas envoyée.
+
+## Branches d'expérience
+
+- `@@DELEGUER agent | branche=exp/<sujet>` : la tâche travaille sur `exp/<sujet>` dans le worktree de l'agent —
+  créée depuis `orch/integration` si elle n'existe pas, reprise telle quelle sinon (aucun recalage). Nom validé par
+  `validTaskBranch` (pas de `orch/…`, ni la cible, ni `..`).
+- Fin de tâche : commit sur la branche, **pas de fusion** (`AgentStage::Branched`) ; compte rendu avec une ligne
+  **Branche** (commit, « NON fusionné »).
+- Tâche suivante sans `branche=` : `checkout -f -B orch/<agent> orch/integration` (retour sur sa branche, recalée).
+- Adoption : une tâche normale dont la consigne est `git merge --squash exp/<sujet>` ; elle suit le circuit habituel
+  (fusion, vérification, conflits renvoyés à l'agent). Abandon : la branche reste.
+- Une branche n'est extraite que dans un worktree à la fois (git) : le cerveau ne la confie pas à deux agents en même
+  temps ; sinon la préparation échoue avec un message clair.
+
 ## Hors du premier lot
 
-- Préparation d'un worktree neuf (caches de dépendances, fichiers non suivis comme `.env`) : commande de préparation
-  optionnelle, lancée une fois après la création.
 - Agents en lecture seule (relecture) sans worktree.
 - Détection précoce des fichiers touchés par deux branches.

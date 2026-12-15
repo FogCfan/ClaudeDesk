@@ -73,7 +73,11 @@ Code, commentaires et textes d'interface en **français**.
   `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans
   `<dépôt>.agents/<agent>` (branche `orch/<agent>`), fusion squash + vérification (commande du projet, sinon `Verifier`
   CMake, filtre `tests=` des délégations) dans `<dépôt>.agents/_integration` (branche `orch/integration`), avance
-  rapide de la branche de l'humain seulement si son arbre est propre. Une tâche isolée n'est « done » qu'après
+  rapide de la branche de l'humain seulement si son arbre est propre. Commande de préparation
+  (`IsolationSettings::setupCommand`) lancée une fois par worktree neuf, agents et `_integration`. Branches
+  d'expérience : `branche=exp/x` dans une délégation (`Delegation::branch`, `validTaskBranch`) fait travailler l'agent
+  sur cette branche (créée depuis l'intégration ou reprise), committée sans fusion (`AgentStage::Branched`, ligne
+  **Branche** du compte rendu) ; l'adoption passe par une tâche normale qui `git merge --squash` la branche. Une tâche isolée n'est « done » qu'après
   l'intégration (`OrchTask::integrating`) ; conflit / tests rouges renvoyés à l'agent (`tickIsolation`). États sur les
   cartes : `App::agentView` (`detail`, `since`), ligne `drawIntegrationLine`. Spec `docs/worktrees/00-spec.md`, banc
   `docs/worktrees/banc/creer_banc.py` (+ `--orchestrate -` : objectif et réglages enregistrés))

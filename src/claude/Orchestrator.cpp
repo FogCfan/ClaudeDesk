@@ -15,6 +15,15 @@
 
 namespace claude {
 
+bool validTaskBranch(const std::string& name) {
+    if (name.empty() || name.size() > 100 || name.find("..") != std::string::npos) return false;
+    if (name.front() == '/' || name.back() == '/' || name.front() == '-') return false;
+    if (util::startsWith(name, "orch/") || name == "HEAD") return false;
+    for (char c : name)
+        if (!(std::isalnum((unsigned char)c) || c == '.' || c == '_' || c == '-' || c == '/')) return false;
+    return true;
+}
+
 using json = nlohmann::json;
 
 namespace {
@@ -69,6 +78,18 @@ void parseDelegationHeader(const std::string& header, Delegation& d) {
         while (!v.empty() && v.back() == '|') v.pop_back();
         d.tests = v;
         params.erase(p, (e == std::string::npos ? params.size() : e) - p);
+    }
+    // branche=exp/x (ou branch=) : casse et « / » conservés
+    for (const char* key : {"branche=", "branch="}) {
+        size_t p = util::toLower(params).find(key);
+        if (p == std::string::npos) continue;
+        size_t k = std::string(key).size();
+        size_t e = params.find_first_of(" \t|;,", p + k);
+        d.branch = util::trim(params.substr(p + k, e == std::string::npos ? std::string::npos : e - p - k));
+        while (!d.branch.empty() && (d.branch.back() == '`' || d.branch.back() == '.')) d.branch.pop_back();
+        while (!d.branch.empty() && d.branch.front() == '`') d.branch.erase(0, 1);
+        params.erase(p, (e == std::string::npos ? params.size() : e) - p);
+        break;
     }
     for (char& c : params)
         if (c == ',' || c == ';' || c == '|') c = ' ';
@@ -1623,7 +1644,24 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
               "`orch/integration` (`git log --oneline -n 5 orch/integration`, `git show orch/integration:<fichier>`) — le "
               "dossier que tu lis peut être en retard sur elle.\n"
               "- Deux agents qui modifient le même fichier en parallèle finissent en conflit : découpe par fichiers quand "
-              "c'est possible, sinon enchaîne ces tâches.\n";
+              "c'est possible, sinon enchaîne ces tâches.\n"
+              "\n### Branches d'expérience\n"
+              "Pour un essai dont l'issue est incertaine (une technique à mesurer avant de l'adopter), ajoute "
+              "`branche=exp/<sujet>` à la délégation (ex. « @@DELEGUER 03 Resolution | modele=sonnet branche=exp/tuiles »). "
+              "L'agent travaille alors sur cette branche : créée depuis l'état intégré si elle n'existe pas, REPRISE "
+              "telle quelle sinon (plusieurs tâches successives peuvent ainsi bâtir une expérience). ClaudeDesk y "
+              "committe son travail mais ne le fusionne PAS ; le compte rendu porte une ligne **Branche**.\n"
+              "- Une branche n'est extraite que dans un worktree à la fois : ne confie pas la même branche à deux agents "
+              "en même temps.\n"
+              "- Adopter une expérience (mesures meilleures que la référence) : délègue à un agent une tâche SANS "
+              "`branche=` dont la consigne est « fusionne `exp/<sujet>` : `git merge --squash exp/<sujet>` dans ton "
+              "worktree, résous les conflits éventuels en gardant l'état intégré + l'apport de l'expérience, puis "
+              "vérifie ». Elle suit alors le circuit normal (commit, fusion, vérification, conflits renvoyés à l'agent).\n"
+              "- Rafraîchir une expérience restée en arrière : tâche `branche=exp/<sujet>` avec la consigne `git merge "
+              "orch/integration`.\n"
+              "- Abandonner une expérience : ne rien faire (la branche reste, pour mémoire) ; note le verdict et ses "
+              "chiffres dans les documents de coordination.\n"
+              "- Lister les expériences : `git branch --list \"exp/*\" -v`.\n";
     util::replaceAll(p, "@@SHARED_TREE@@",
                      isolation ? ""
                                : "- Les agents partagent le même arbre de travail. Deux agents qui compilent en même temps "
@@ -3055,8 +3093,15 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         t.localDeps = del.localDeps;
         t.localSpec = del.localSpec;
         t.tests = del.tests;
+        t.branch = del.branch;
         int idx = matchAgent(del.agent, names);
-        if (!del.rejected.empty()) {
+        if (!del.branch.empty() && (!validTaskBranch(del.branch) || del.branch == integ.target)) {
+            t.agent = idx >= 0 ? names[idx] : del.agent;
+            t.done = t.failed = true;
+            t.report = "Branche refusée « " + del.branch + " » : nom invalide, réservé (`orch/…`) ou branche de "
+                       "l'humain. Utilise par exemple `branche=exp/<sujet>`.";
+            addLog(&h, "Branche refusée : « " + del.branch + " »", true);
+        } else if (!del.rejected.empty()) {
             t.agent = del.agent.empty() ? "(tâche " + del.localId + ")" : del.agent;
             t.done = t.failed = true;
             t.report = "Tâche « " + del.localId + " » refusée :\n" + del.rejected;
@@ -3176,7 +3221,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                                                                        : "vérifie le dépôt git (isolation)";
                 continue;
             }
-            if (!integ.prepare(t.agent)) {
+            if (!integ.prepare(t.agent, t.branch)) {
                 const AgentLane* l = integ.findLane(t.agent);
                 if (l && l->stage == AgentStage::Error) {
                     t.done = t.failed = true;
@@ -3258,7 +3303,16 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         t.outAtSend = st.outputTokens;
         const bool browser = isBrowserAgent(t.agent);
         std::string msg = taskMessage(t, settings.visualChecks, browser, projectKindFromId(settings.projectKind),
-                                      settings.agentGit, iso ? integ.lane(t.agent).branch : std::string());
+                                      settings.agentGit,
+                                      iso ? (t.branch.empty() ? integ.lane(t.agent).branch : t.branch) : std::string());
+        if (iso && !t.branch.empty())
+            msg += "\n\n**Branche d'expérience** : cette tâche travaille sur `" + t.branch +
+                   "` (reprise telle quelle si elle existait déjà, sinon créée depuis l'état intégré). Ton travail y "
+                   "sera committé par ClaudeDesk mais PAS fusionné : c'est le cerveau qui décidera, au vu de tes "
+                   "mesures, de le fusionner ou de l'abandonner. Donne donc des chiffres comparables à la référence "
+                   "dans ton compte rendu.";
+        else if (!iso && !t.branch.empty())
+            addLog(&h, t.agent + " : `branche=" + t.branch + "` ignorée (isolation des agents désactivée).", true);
         // Tâche déjà envoyée une fois (limite d'usage atteinte en plein travail, processus arrêté…) : l'agent
         // reprend là où il en était au lieu de tout refaire.
         if (t.sentAt > 0)
@@ -3355,6 +3409,13 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
                                       l.verifyNote + ".");
                 break;
             case AgentStage::NoChange: finishTask(false, "**Intégration** : aucune modification à intégrer."); break;
+            case AgentStage::Branched:
+                finishTask(false, "**Branche** : travail committé sur `" + l.workBranch + "` (commit " + l.commit + ")" +
+                                      (l.detail.empty() ? "" : ", " + l.detail) +
+                                      ", NON fusionné. Pour l'adopter : délègue sa fusion (voir « Branches "
+                                      "d'expérience »). Pour la poursuivre : une nouvelle tâche avec `branche=" +
+                                      l.workBranch + "`.");
+                break;
             case AgentStage::Conflict:
             case AgentStage::TestsFailed: {
                 const bool conflict = l.stage == AgentStage::Conflict;
@@ -3734,7 +3795,8 @@ json Orchestrator::toJson() const {
                       {"escStep", t.escStep}, {"escAttempt", t.escAttempt}, {"extraLocalRounds", t.extraLocalRounds},
                       {"claudeAttempts", t.claudeAttempts}, {"frozenAtSend", t.frozenAtSend}, {"usageAtSend", t.usageAtSend},
                       {"lastFailure", t.lastFailure}, {"integrating", t.integrating}, {"fixRounds", t.fixRounds}, {"isolated", t.isolated},
-                      {"tests", t.tests}, {"integNote", t.integNote}, {"priorReport", t.priorReport}});
+                      {"tests", t.tests}, {"integNote", t.integNote}, {"priorReport", t.priorReport},
+                      {"branch", t.branch}});
         json jf = json::array();
         for (auto& f : t.files) jf.push_back({f.path, f.time});
         if (!jf.empty()) jt.back()["files"] = jf;
@@ -3979,6 +4041,7 @@ void Orchestrator::fromJson(const json& j) {
         t.isolated = jt.value("isolated", false);
         t.fixRounds = jt.value("fixRounds", 0);
         t.tests = jt.value("tests", "");
+        t.branch = jt.value("branch", "");
         t.integNote = jt.value("integNote", "");
         t.priorReport = jt.value("priorReport", "");
         for (auto& f : jt.value("files", json::array()))

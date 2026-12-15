@@ -32,10 +32,14 @@ namespace claude {
 class LocalLane;
 
 // --- Directives émises par le cerveau à la fin de chaque réponse ---------------
+// Nom de branche accepté pour `branche=` : lettres, chiffres, « . _ - / », pas de « .. », ni orch/…, ni la cible.
+bool validTaskBranch(const std::string& name);
+
 struct Delegation {
     std::string agent;
     std::string task;
     std::string tests;   // isolation : tests à lancer après la fusion (motif ctest), vide = toute la suite
+    std::string branch;  // isolation : branche nommée (`branche=exp/x`) où la tâche travaille, sans fusion
     std::string model;   // demandé par le cerveau (« opus »…), vide = défaut
     std::string effort;  // low … max, vide = défaut
     // Tâche typée (@@TACHE_LOCALE) : son id et son type ; `rejected` = refusée par la validation (motif).
@@ -424,6 +428,7 @@ struct OrchTask {
     bool integrating = false;
     int fixRounds = 0;
     std::string tests, integNote;
+    std::string branch;         // branche nommée de la tâche (expérience) : committée là, pas fusionnée
     std::string priorReport;    // compte rendu d'avant le renvoi pour correction (gardé en tête du compte rendu final)
     std::string waitReason;     // pourquoi la tâche n'est pas encore partie (affichage, non sauvegardé)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
