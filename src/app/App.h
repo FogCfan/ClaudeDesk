@@ -258,6 +258,7 @@ private:
         double budget = -1, tol = -1, ceiling = -1;
     } sessionBarGeom_;
     void scriptSessionBarDrag();
+    void scriptDesignerExchangeTest();  // --panel designer:echange-cache
     void drawOrchestratorQuestion();
     void drawOrchestratorPauseNote();  // pause décidée par l'orchestrateur (@@PAUSE)
     void drawOrchestratorSettings();
@@ -560,6 +561,8 @@ private:
     bool designerLineTransient_ = false;  // la dernière ligne d'activité sera remplacée (« Réflexion… », compteur)
     void designerSay(const std::string& line, bool transient);
     bool designerShowExchange_ = false;
+    bool designerRaiseExchange_ = false;  // « Voir l'échange » : ramener la fenêtre au premier plan (et la déplier)
+    void openDesignerExchange() { designerShowExchange_ = designerRaiseExchange_ = true; }
     void drawDesignerExchange();
     bool designerConfirmReset_ = false;
     double designerConfirmAt_ = 0;

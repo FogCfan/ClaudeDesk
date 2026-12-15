@@ -164,10 +164,13 @@ public:
         // Règles de consultation du cerveau : retirées puis remises selon le réglage (lecture seule ou non), sans
         // toucher aux règles que l'utilisateur aurait ajoutées lui-même.
         std::vector<std::string> allowed;
+        auto ours = [](const std::string& r) {
+            for (auto* v : {&claude::brainReadCommands(), &claude::brainDocRules()})
+                if (std::find(v->begin(), v->end(), r) != v->end()) return true;
+            return false;
+        };
         for (auto& r : s.config.allowedTools)
-            if (std::find(claude::brainReadCommands().begin(), claude::brainReadCommands().end(), r) ==
-                claude::brainReadCommands().end())
-                allowed.push_back(r);
+            if (!ours(r)) allowed.push_back(r);
         allowed.insert(allowed.end(), allowRules.begin(), allowRules.end());
         if (s.config.systemPrompt != systemPrompt || s.config.systemPromptMode != claude::SystemPromptMode::Append ||
             s.config.enabledTools != tools || s.config.allowedTools != allowed) {
@@ -834,11 +837,16 @@ void App::drawOrchestratorBudgetCard(bool sub) {
         else if (five->resetsAt > nowT)
             info = "réinitialisation dans " + util::humanDuration(five->resetsAt - nowT);
         info += std::string(info.empty() ? "" : " · ") + "semaine à " + (week ? pctText(week->current(nowT)) : std::string("?"));
-        if (o.spentUsd > 0) info += " · équivalent API " + util::formatUsd(o.spentUsd) + " (non facturé)";
+        if (o.spentUsd > 0)
+            info += " · équivalent API " + util::formatUsd(o.spentUsd) +
+                    (o.brainSpentUsd > 0 ? ", dont orchestrateur " + util::formatUsd(o.brainSpentUsd) : std::string()) +
+                    " (non facturé)";
         ImGui::TextDisabled("%s", info.c_str());
         if (ImGui::IsItemHovered() && o.spentUsd > 0)
             ImGui::SetTooltip("Ce que l'orchestration aurait coûté facturée à l'usage (API). Avec l'abonnement, seul le\n"
-                              "quota compte : rien n'est facturé.");
+                              "quota compte : rien n'est facturé.\n\n"
+                              "« Dont orchestrateur » : sa propre discussion, qu'il relit à chaque tour. Son modèle se\n"
+                              "règle dans l'onglet Modèles.");
     } else if (sub && o.spentUsd > 0) {
         ImGui::TextDisabled("Équivalent API indicatif : %s (non facturé)", util::formatUsd(o.spentUsd).c_str());
     } else if (!sub && o.spentUsd > o.budgetSpentUsd() + 1e-9) {
@@ -1942,8 +1950,13 @@ void App::drawOrchestratorSettings() {
             modelCombo("Modèle##brain", o.settings.brainModel, "Celui de la conversation");
             effortCombo("Effort##brain", o.settings.brainEffort, "Celui de la conversation");
             ImGui::SameLine();
-            ui::helpMarker("L'orchestrateur raisonne sur tout le projet : un modèle capable (Opus) avec un effort\n"
-                           "élevé y est souvent rentable, les agents se contentant de modèles plus économiques.");
+            ui::helpMarker("L'orchestrateur relit toute sa discussion à chaque tour. Opus se justifie pour un projet\n"
+                           "flou ou une architecture à trancher ; une fois le plan et les contrats posés, Sonnet\n"
+                           "suffit souvent pour déléguer et contrôler, pour bien moins de quota.");
+            if (o.brainSpentUsd > 0) {
+                ImGui::TextDisabled("Dépensé par l'orchestrateur : %s sur %s (équivalent API)",
+                                    util::formatUsd(o.brainSpentUsd).c_str(), util::formatUsd(o.spentUsd).c_str());
+            }
             if (o.settings.allowedModels.size() < 4) {
                 ImGui::PushTextWrapPos(0);
                 ImGui::TextDisabled("Liste restreinte : une conversation sans modèle précisé utilisera le plus capable des "
@@ -2087,6 +2100,18 @@ void App::drawOrchestratorSettings() {
                            "agent économique. Il garde quelques commandes de consultation (git status, git log,\n"
                            "git diff --stat, gh run list/view) pour voir lui-même l'état du dépôt et de la CI ; toute\n"
                            "autre commande est refusée (mode « Ne pas demander »). S'applique à son prochain message.");
+            ImGui::Indent();
+            ImGui::BeginDisabled(!o.settings.brainReadOnly || o.settings.isolation.enabled);
+            changedIf(ImGui::Checkbox("Il tient lui-même les documents de coordination (docs/)", &o.settings.brainEditDocs));
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ui::helpMarker("Edit et Write limités au dossier docs/ : cocher un jalon du plan, préciser une fiche\n"
+                           "d'agent, corriger un contrat, noter une mesure de référence, sans tâche d'agent (qui\n"
+                           "relirait CLAUDE.md, sa fiche et les contrats). Le code, les tests et le build restent\n"
+                           "délégués ; tout autre chemin est refusé.\n\n"
+                           "Sans effet avec l'isolation des agents (worktrees) : ses modifications non commitées\n"
+                           "empêcheraient d'avancer votre branche.");
+            ImGui::Unindent();
             ImGui::SetNextItemWidth(w);
             if (ImGui::SliderInt("Compte rendu transmis (max)", &o.settings.reportMaxChars, 1000, 8000, "%d caractères"))
                 o.changed = true;

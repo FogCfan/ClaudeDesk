@@ -4,10 +4,12 @@
 // fiche en notes), les fichiers de départ du dépôt et l'orchestrateur réglé.
 //   1 Décrire → 2 Clarifier (si Claude a des questions) → 3 Ajuster → 4 Créer
 // Le moteur (prompts, analyse, validation, fichiers) est dans claude/Designer.
+#include <chrono>
 #include <algorithm>
 #include <cfloat>
 #include <filesystem>
 #include <iterator>
+#include <unordered_map>
 
 #include <imgui.h>
 #include <imgui_stdlib.h>
@@ -88,9 +90,7 @@ bool optCombo(const char* id, std::string& v, const Opt* opts, size_t n, float w
 }
 
 // État d'un dossier visé : 0 non renseigné, 1 n'existe pas, 2 vide, 3 non vide, 4 n'est pas un dossier.
-int folderState(const std::string& folder, int* count = nullptr) {
-    std::string f = util::trim(folder);
-    if (f.empty()) return 0;
+int folderStateUncached(const std::string& f, int* count) {
     std::error_code ec;
     fs::path p = util::pathFromUtf8(f);
     if (!fs::exists(p, ec)) return 1;
@@ -100,6 +100,29 @@ int folderState(const std::string& folder, int* count = nullptr) {
         if (++n >= 999) break;
     if (count) *count = n;
     return n == 0 ? 2 : 3;
+}
+
+// État d'un dossier (0 vide, 1 absent, 2 vide, 3 non vide, 4 pas un dossier). Appelé à chaque image par la page :
+// le résultat est gardé une seconde, sinon le dossier serait relu sur le disque plusieurs fois par image.
+int folderState(const std::string& folder, int* count = nullptr) {
+    std::string f = util::trim(folder);
+    if (f.empty()) return 0;
+    struct Seen {
+        std::chrono::steady_clock::time_point at;
+        int state = 0, count = 0;
+    };
+    static std::unordered_map<std::string, Seen> cache;
+    const auto now = std::chrono::steady_clock::now();
+    auto it = cache.find(f);
+    if (it == cache.end() || now - it->second.at > std::chrono::seconds(1)) {
+        if (cache.size() > 64) cache.clear();  // dossier tapé lettre par lettre : pas d'accumulation
+        Seen s;
+        s.at = now;
+        s.state = folderStateUncached(f, &s.count);
+        it = cache.insert_or_assign(f, s).first;
+    }
+    if (count) *count = it->second.count;
+    return it->second.state;
 }
 
 std::string baseName(const std::string& path) {
@@ -495,7 +518,7 @@ void App::drawDesignerPage() {
         float bw = ui::buttonWidth(reset) + (canSee ? ui::buttonWidth(seeLbl) + ImGui::GetStyle().ItemSpacing.x : 0);
         ImGui::SameLine(std::max(ImGui::GetCursorPosX() + fs, ImGui::GetWindowContentRegionMax().x - bw));
         if (canSee) {
-            if (ui::chip(seeLbl, &pal.dim)) designerShowExchange_ = true;
+            if (ui::chip(seeLbl, &pal.dim)) openDesignerExchange();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Revoir la dernière demande envoyée, la réflexion de Claude et sa réponse.");
             ImGui::SameLine();
         }
@@ -554,7 +577,7 @@ void App::drawDesignerPage() {
         const char* seeLbl = "Voir l'échange";
         float cw = ui::buttonWidth("Annuler") + ui::buttonWidth(seeLbl) + ImGui::GetStyle().ItemSpacing.x;
         ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - cw));
-        if (ui::chip(seeLbl)) designerShowExchange_ = true;
+        if (ui::chip(seeLbl)) openDesignerExchange();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("La demande envoyée, la réflexion de Claude et sa réponse, en direct.");
         ImGui::SameLine();
         if (ImGui::Button("Annuler")) designerCancel();
@@ -582,7 +605,7 @@ void App::drawDesignerPage() {
         }
         if (ImGui::SmallButton("Réessayer")) designerRun(designerRefining_);
         ImGui::SameLine();
-        if (!designerPrompt_.empty() && ImGui::SmallButton("Voir l'échange")) designerShowExchange_ = true;
+        if (!designerPrompt_.empty() && ImGui::SmallButton("Voir l'échange")) openDesignerExchange();
         if (!designerPrompt_.empty()) ImGui::SameLine();
         if (ImGui::SmallButton("Fermer")) designerError_.clear();
         ImGui::EndChild();
@@ -1220,7 +1243,10 @@ void App::drawDesignerPage() {
             ImGui::TextUnformatted(ccode ? "Fichiers de départ dans le dépôt" : "Fichiers de départ dans le dossier");
             fs::path root = util::pathFromUtf8(util::trim(d.cwd));
             std::error_code ec;
-            auto exists = [&](const std::string& rel) { return !util::trim(d.cwd).empty() && fs::exists(root / util::pathFromUtf8(rel), ec); };
+            // (état gardé une seconde par folderState : pas de lecture du disque à chaque image)
+            auto exists = [&](const std::string& rel) {
+                return !util::trim(d.cwd).empty() && folderState(util::pathToUtf8(root / util::pathFromUtf8(rel))) > 1;
+            };
             auto fileBox = [&](const char* label, bool& v, const std::string& rel) {
                 dirtyIf(ImGui::Checkbox(label, &v));
                 if (exists(rel)) {
@@ -1281,6 +1307,29 @@ void App::drawDesignerPage() {
     ImGui::EndChild();
 }
 
+// Test sans souris réelle : « --panel designer:echange-cache » rejoue le bug signalé — fenêtre « Échange avec Claude »
+// ouverte, passage sur une autre page puis retour, clic dans la page à côté de la fenêtre. Elle doit rester visible.
+void App::scriptDesignerExchangeTest() {
+    if (optPanel_ != "designer:echange-cache") return;
+    const double t0 = optAfter_ - 2.5, t = now_;
+    if (t < t0) return;
+    static int phase = 0;
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigInputTrickleEventQueue = false;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 inPage(vp->WorkPos.x + vp->WorkSize.x - 30, vp->WorkPos.y + vp->WorkSize.y - 30);  // coin de la page
+    if (phase == 0) page_ = 0, phase = 1;                       // « un autre onglet »
+    else if (phase == 1 && t > t0 + 0.5) page_ = 3, phase = 2;  // retour au Designer
+    else if (phase == 2 && t > t0 + 1.0) {
+        io.AddMousePosEvent(inPage.x, inPage.y);
+        io.AddMouseButtonEvent(0, true);  // clic dans la page
+        phase = 3;
+    } else if (phase == 3 && t > t0 + 1.2) {
+        io.AddMouseButtonEvent(0, false);
+        phase = 4;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Fenêtre « Échange avec Claude » : la dernière demande du Designer, la réflexion (résumée) et la réponse, en direct.
 // ---------------------------------------------------------------------------
@@ -1291,6 +1340,11 @@ void App::drawDesignerExchange() {
     const float fs = ImGui::GetFontSize();
     const bool busy = designerBusy();
     ImGui::SetNextWindowSize(ImVec2(fs * 46, fs * 38), ImGuiCond_FirstUseEver);
+    if (designerRaiseExchange_) {  // déjà ouverte mais cachée ou repliée : la rendre visible
+        ImGui::SetNextWindowFocus();
+        ImGui::SetNextWindowCollapsed(false);
+        designerRaiseExchange_ = false;
+    }
     if (!ImGui::Begin("Échange avec Claude — Designer###dsgexchange", &designerShowExchange_, ImGuiWindowFlags_NoDocking)) {
         ImGui::End();
         return;

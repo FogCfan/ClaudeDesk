@@ -179,11 +179,27 @@ int App::run(int argc, char** argv) {
             designer_.step = 1;
         }
         // designer:echange = fenêtre « Échange avec Claude » remplie d'un exemple (sans Claude)
-        if (optPanel_ == "designer:echange") {
+        // designer:echange-cache = même chose, puis le scénario du bug (scriptDesignerExchangeTest) : autre page, retour,
+        // clic dans la page — la fenêtre doit rester visible.
+        if (optPanel_ == "designer:echange" || optPanel_ == "designer:echange-cache") {
             designerPrompt_ = claude::designPrompt(designer_.req);
             designerExchange_ = {{0, "I'm weighing how many agents the recipe app needs.\n\nThe planning and the shopping list "
                                      "share the same data, so one agent should own the storage layer."},
                                  {1, "```json\n{\"design\": {\"name\": \"Recettes\"}}\n```"}};
+            designerShowExchange_ = true;
+        }
+        // designer:echange-long = même fenêtre avec un échange volumineux (test de fluidité : ~150 Ko de texte)
+        if (optPanel_ == "designer:echange-long") {
+            designerPrompt_ = claude::designPrompt(designer_.req);
+            std::string think, answer = "```json\n{\n  \"agents\": [\n";
+            for (int i = 0; i < 400; ++i) {
+                think += "**Étape " + std::to_string(i) + "**\n\nJe compare les découpages possibles de l'équipe : un agent par couche, "
+                         "ou un agent par fonctionnalité, en tenant compte des fichiers partagés et des tests.\n\n";
+                answer += "    {\"name\": \"agent-" + std::to_string(i) + "\", \"role\": \"Construit et vérifie la partie " +
+                          std::to_string(i) + " du projet, avec ses tests et sa documentation.\"},\n";
+            }
+            answer += "  ]\n}\n```";
+            designerExchange_ = {{0, think}, {2, "Lecture : README.md"}, {1, answer}};
             designerShowExchange_ = true;
         }
         if (optPanel_.rfind("designer:creer", 0) == 0) {
@@ -727,6 +743,7 @@ void App::frame() {
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     if (!optScreenshot_.empty()) scriptSessionBarDrag();
+    if (!optScreenshot_.empty()) scriptDesignerExchangeTest();
     ImGui::NewFrame();
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
 
@@ -757,32 +774,32 @@ void App::frame() {
         if (page_ == 0) checked = true;
     }
 
-    if (page_ == 1) {
+    // Pages 1 à 3 : une fenêtre plein écran. Un clic dans la page, ou son retour à l'écran après un changement de page,
+    // la ferait passer DEVANT les fenêtres flottantes (« Échange avec Claude », guide, journal, notifications…), qui
+    // disparaîtraient derrière elle sans moyen de les faire revenir. La page reste donc tout au fond, juste devant
+    // l'hôte du dockspace (sans NoBringToFrontOnFocus, qui la ferait passer derrière cet hôte).
+    auto beginPage = [&](const char* id) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->WorkPos);
         ImGui::SetNextWindowSize(vp->WorkSize);
-        // (pas de NoBringToFrontOnFocus : la fenêtre passerait derrière l'hôte du dockspace)
-        ImGui::Begin("##dashpage", nullptr,
+        ImGui::Begin(id, nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoDocking);
+        ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
+        char host[40];  // nom de la fenêtre hôte que crée DockSpaceOverViewport (imgui.cpp)
+        std::snprintf(host, sizeof host, "WindowOverViewport_%08X", vp->ID);
+        if (ImGuiWindow* h = ImGui::FindWindowByName(host)) ImGui::BringWindowToDisplayBack(h);
+    };
+    if (page_ == 1) {
+        beginPage("##dashpage");
         drawDashboard(false);
         ImGui::End();
     } else if (page_ == 2) {
-        const ImGuiViewport* vp = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(vp->WorkPos);
-        ImGui::SetNextWindowSize(vp->WorkSize);
-        ImGui::Begin("##orchpage", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                         ImGuiWindowFlags_NoDocking);
+        beginPage("##orchpage");
         drawOrchestratorPage();
         ImGui::End();
     } else if (page_ == 3) {
-        const ImGuiViewport* vp = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(vp->WorkPos);
-        ImGui::SetNextWindowSize(vp->WorkSize);
-        ImGui::Begin("##designpage", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                         ImGuiWindowFlags_NoDocking);
+        beginPage("##designpage");
         drawDesignerPage();
         ImGui::End();
     } else {

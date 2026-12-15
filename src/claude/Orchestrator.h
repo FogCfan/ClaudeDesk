@@ -317,6 +317,11 @@ struct OrchestratorSettings {
     // ne lance ni tests ni build lui-même — c'est le modèle le plus cher, et chaque sortie de commande resterait dans
     // son contexte. Il délègue les vérifications, mais voit lui-même l'état du dépôt et de la CI (brainReadCommands).
     bool brainReadOnly = true;
+    // ... sauf les documents de coordination : Edit/Write limités à docs/ (plan, fiches, contrats, références). Une
+    // ligne de plan ou de contrat ne mérite pas une tâche d'agent (qui relit CLAUDE.md, sa fiche et les contrats).
+    // Vérifié (CLI 2.1.347, dontAsk) : « Edit(docs/**) » laisse docs/ modifiable, src/ et la racine sont refusés.
+    // Sans effet avec l'isolation : ses modifications non commitées bloqueraient l'avance de la branche de l'humain.
+    bool brainEditDocs = true;
     // Conversations allégées : --disable-slash-commands, --disallowedTools Agent Task, --strict-mcp-config.
     // Mesuré sur E7 Twin : contexte fixe d'un agent 29,7 k -> 17,6 k jetons, payé à chaque appel et à chaque
     // nouvelle conversation (rotation). Les agents n'ont besoin ni des skills, ni de sous-agents, ni des MCP.
@@ -346,6 +351,8 @@ std::string clipReport(const std::string& report, size_t cap);
 std::string commitTitle(const std::string& report, const std::string& task);
 // Commandes de consultation permises au cerveau en lecture seule (règles --allowedTools).
 const std::vector<std::string>& brainReadCommands();
+// Écriture du cerveau en lecture seule : documents de coordination seulement (brainEditDocs).
+const std::vector<std::string>& brainDocRules();
 
 enum class OrchState {
     Idle,          // jamais lancé
@@ -439,6 +446,9 @@ public:
     bool isolationOn(OrchestratorHost& h) const { return settings.isolation.enabled && h.gitRunner() != nullptr; }
     PacerDecision lastPacer;       // dernière décision (affichage)
     double spentUsd = 0;           // coût cumulé rapporté par Claude Code (équivalent API sous abonnement)
+    double brainSpentUsd = 0;      // dont l'orchestrateur lui-même (son modèle relit toute sa discussion à chaque tour)
+    // Part de fenêtre de 5 h par dollar d'équivalent API, observée sur cette orchestration (-1 : pas assez de mesures).
+    double windowPerUsd() const;
     double usageSpent = 0;         // part de fenêtre de 5 h consommée depuis le départ, toutes sessions confondues
     // Abonnement : budget de la session de 5 h en cours
     // windowBase : usage de la fenêtre qui ne revient pas à l'orchestration (au départ, puis consommation faite
@@ -549,6 +559,9 @@ public:
     // Outils du cerveau selon les réglages (vide = tous), règles de commandes permises et mode de permission
     // (lecture seule : dontAsk, tout ce qui n'est pas dans brainAllowRules est refusé sans question).
     std::vector<std::string> brainTools() const;
+    bool brainWritesDocs() const {
+        return settings.brainReadOnly && settings.brainEditDocs && !settings.isolation.enabled;
+    }
     std::vector<std::string> brainAllowRules() const;
     std::string brainPermissionMode() const;
     int64_t cacheTtlSeconds() const;
@@ -588,6 +601,12 @@ private:
     // visé moins la marge en ultra low, sinon usagePause ; semaine = weeklyPause. 0 = aucun.
     double pauseLimit(const std::string& window) const;
     std::string budgetNotes() const;
+    std::string observedCostsNote() const;  // coûts observés par modèle et effort (pour doser les délégations)
+    void addBrainCost(double d) {
+        d = d > 0 ? d : 0;
+        spentUsd += d;
+        brainSpentUsd += d;
+    }
     // Comptes rendus non encore transmis + agents toujours au travail ; `partial` : d'autres agents travaillent encore.
     std::string buildReport(bool partial, int64_t now) const;
     std::string progressSection(int64_t now) const;

@@ -45,6 +45,13 @@ Code, commentaires et textes d'interface en **français**.
   `OrchestratorSettings::agentGit` ("" | "commit" | "push", réglage « Git des agents ») règle À LA FOIS le prompt du
   cerveau et la consigne de fin des tâches — ne jamais les laisser se contredire ; cerveau en lecture seule = Read/Glob/
   Grep + Bash limité à `brainReadCommands()` (git status/log/diff --stat, gh run list/view) en mode `dontAsk` ;
+  vérifié (CLI 2.1.347) : `cd … && git log` et `git -C <d> log` y sont REFUSÉS même avec `Bash(cd:*)` autorisé,
+  `git log | head` passe — ses consignes le disent (il est déjà à la racine) ; exception d'écriture : documents de
+  coordination (`brainEditDocs`, défaut oui, `brainDocRules()` = `Edit(docs/**)`, `Write(docs/**)` : vérifié, docs/
+  modifiable, src/ et la racine refusés, redirection `git log > f` refusée ; inactif avec l'isolation, dont
+  l'avance rapide exige un arbre propre) ;
+  coût du cerveau suivi à part (`brainSpentUsd`, `addBrainCost`) et annoncé dans `budgetNotes` avec les coûts
+  observés par modèle/effort (`observedCostsNote`, part de fenêtre via `windowPerUsd`) ;
   comptes rendus coupés au milieu par `clipReport`),
   `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans
   `<dépôt>.agents/<agent>` (branche `orch/<agent>`), fusion squash + vérification (commande du projet, sinon `Verifier`
@@ -135,8 +142,9 @@ build\debug\ClaudeDesk.exe --data-dir <tmp>\data --workspace <tmp>\ws ^
 Projets : `--panel projets:legende|projets:fichiers|projets:sessions` (légende des icônes, explorateur du dossier de travail déplié, agents à plusieurs sessions dépliés).
 Polices : `--panel police:systeme` (bascule à chaud vers les polices du système). Modèles : `--panel config:0`.
 Connexion : `--panel login|login:attente|login:ok|login:conv` (fenêtre ou carte de conversation, sans rien lancer).
-Designer : `--panel designer[:questions|:demo|:doc|:echange|:type-<id>|:creer|:creer!]` (`echange` = fenêtre « Échange avec
-Claude » remplie d'un exemple ; la conception réelle passe `--include-partial-messages --thinking-display summarized` :
+Designer : `--panel designer[:questions|:demo|:doc|:echange|:echange-cache|:echange-long|:type-<id>|:creer|:creer!]` (`echange` = fenêtre « Échange avec
+Claude » remplie d'un exemple ; `echange-cache` = même fenêtre puis autre page, retour et clic dans la page (elle doit
+rester visible) ; `echange-long` = ~150 Ko de texte (fluidité) ; la conception réelle passe `--include-partial-messages --thinking-display summarized` :
 résumé de réflexion en direct → ligne d'activité `thinkingHeadline` ; `doc` = conception d'audit ; `type-data`… =
 étape 1, type présélectionné ; `creer!` crée le projet d'exemple dans `<ws>/../depot-test`),
 `--design "<description>"` lance une vraie conception (mettre `{"model":"haiku","request":{"kind":"data"}}` dans
@@ -173,6 +181,10 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
 
 ## Pièges connus
 - ImGui : une fenêtre `NoBringToFrontOnFocus` passe derrière l'hôte du dockspace.
+- Pages 1 à 3 (fenêtres plein écran) : un clic dans la page ou son retour à l'écran la passait DEVANT les fenêtres
+  flottantes (« Échange avec Claude », guide, notifications…), perdues derrière elle. `beginPage` (App.cpp) la renvoie
+  au fond à chaque image, juste devant l'hôte du dockspace. Ne pas recréer de fenêtre plein écran sans passer par là.
+- Pas d'accès disque à chaque image dans un panneau : garder le résultat (`folderState` du Designer : 1 s, `dirCache_`).
 - Écrire les scripts (Python, etc.) avec l'outil Write, pas en heredoc bash : les `"\n"` cassent
   les chaînes C++ générées. Dans un script Python qui génère du C++, doubler les antislashs (`'\\\\'`) ou utiliser
   une chaîne brute `r'''…'''`.

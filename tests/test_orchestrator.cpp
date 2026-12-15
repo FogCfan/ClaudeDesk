@@ -1562,8 +1562,12 @@ TEST_CASE("économie : orchestrateur en lecture seule, et son contexte froid rep
     Orchestrator o;
     o.settings.objective = "Construire E7 Twin";
     REQUIRE(o.start(h));
-    CHECK(h.brainTools == std::vector<std::string>{"Read", "Glob", "Grep", "Bash"});
-    CHECK(h.brainRules == brainReadCommands());  // Bash limité aux commandes de consultation…
+    // Lecture seule, sauf les documents de coordination (docs/) : Edit/Write limités par règle de chemin.
+    CHECK(h.brainTools == std::vector<std::string>{"Read", "Glob", "Grep", "Bash", "Edit", "Write"});
+    std::vector<std::string> rules = brainReadCommands();  // Bash limité aux commandes de consultation…
+    rules.insert(rules.end(), brainDocRules().begin(), brainDocRules().end());
+    CHECK(h.brainRules == rules);
+    CHECK(h.brainPrompt.find("Documents de coordination") != std::string::npos);
     CHECK(h.convs["brain"].last.permissionMode == "dontAsk");  // …tout le reste refusé sans question
     CHECK(h.brainPrompt.find("LECTURE SEULE") != std::string::npos);
     CHECK(h.brainPrompt.find("`git status`") != std::string::npos);
@@ -1594,6 +1598,26 @@ TEST_CASE("économie : orchestrateur en lecture seule, et son contexte froid rep
     CHECK(h2.brainRules.empty());
     CHECK(h2.convs["brain"].last.permissionMode == "auto");
     CHECK(h2.brainPrompt.find("LECTURE SEULE") == std::string::npos);
+    CHECK(h2.brainPrompt.find("Documents de coordination") == std::string::npos);
+
+    // Réglage décoché, ou isolation des agents : strictement en lecture seule.
+    for (int k = 0; k < 2; ++k) {
+        FakeHost h3;
+        Orchestrator ro;
+        ro.settings.objective = "x";
+        if (k == 0) ro.settings.brainEditDocs = false;
+        else ro.settings.isolation.enabled = true;
+        REQUIRE(ro.start(h3));
+        CHECK(h3.brainTools == std::vector<std::string>{"Read", "Glob", "Grep", "Bash"});
+        CHECK(h3.brainRules == brainReadCommands());
+        CHECK(h3.brainPrompt.find("Documents de coordination") == std::string::npos);
+    }
+    // Le réglage est sauvegardé.
+    Orchestrator saved;
+    saved.settings.brainEditDocs = false;
+    Orchestrator back;
+    back.fromJson(saved.toJson());
+    CHECK_FALSE(back.settings.brainEditDocs);
 }
 
 TEST_CASE("économie : un message direct au cerveau froid attend son récap") {
@@ -2575,4 +2599,38 @@ TEST_CASE("budget : repères ancrés à la main, fixes quand l'usage hors orches
     applyBudgetPreset(o.settings, BudgetPreset::Medium);
     CHECK(o.settings.budgetEnd < 0);
     CHECK(o.settings.toleranceEnd < 0);
+}
+
+TEST_CASE("orchestrateur : coût du cerveau isolé, coûts observés et consignes git sans cd") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 2;
+    REQUIRE(o.start(h));
+    // Consignes vérifiées sur la CLI : `cd … && git log` et `git -C` sont refusés en mode dontAsk.
+    CHECK(h.brainPrompt.find("DÉJÀ à la racine du dépôt") != std::string::npos);
+    CHECK(h.brainPrompt.find("git -C") != std::string::npos);
+
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA.\n@@FIN\n@@DELEGUER 02 Build\nB.\n@@FIN", 0.8);
+    o.tick(h);
+    REQUIRE(o.state == OrchState::Working);
+    CHECK(o.brainSpentUsd == doctest::Approx(0.8));
+    h.convs["conv:01 Modèle"].st.apiCalls = 12;
+    h.convs["conv:02 Build"].st.apiCalls = 20;
+    h.answer("conv:01 Modèle", "Fait A.", 0.4);
+    h.answer("conv:02 Build", "Fait B.", 0.6);
+    o.tick(h);
+    o.tick(h);
+    REQUIRE(o.state == OrchState::Thinking);
+    CHECK(o.spentUsd == doctest::Approx(1.8));
+    CHECK(o.brainSpentUsd == doctest::Approx(0.8));  // les agents n'y sont pas comptés
+    const std::string& rep = h.convs["brain"].received.back();
+    CHECK(rep.find("Toi (orchestrateur") != std::string::npos);
+    CHECK(rep.find("Coûts observés par tâche") != std::string::npos);
+    CHECK(rep.find("sur 2 tâches") != std::string::npos);
+
+    // Sauvegarde / reprise : la part du cerveau est gardée.
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.brainSpentUsd == doctest::Approx(0.8));
 }

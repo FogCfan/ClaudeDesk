@@ -769,6 +769,11 @@ const std::vector<std::string>& brainReadCommands() {
     return v;
 }
 
+const std::vector<std::string>& brainDocRules() {
+    static const std::vector<std::string> v = {"Edit(docs/**)", "Write(docs/**)"};
+    return v;
+}
+
 std::string rotationReason(const OrchestratorSettings& s, const ParticipantStatus& st, int tasksInConv, bool isBrain,
                            int64_t now, int64_t ttlSeconds, const std::string& nextModel, const std::string& nextEffort) {
     if (!s.contextRotation) return {};
@@ -1042,6 +1047,48 @@ void Orchestrator::snapshotQuota(OrchestratorHost& h) {
     snapNow_ = h.now();
 }
 
+double Orchestrator::windowPerUsd() const {
+    // usageSpent et spentUsd couvrent la même période (depuis le départ) : leur rapport donne le prix d'un dollar
+    // d'équivalent API en part de fenêtre. Trop peu de mesures : rien plutôt qu'un chiffre trompeur.
+    if (!subscription || spentUsd < 1.0 || usageSpent < 0.03) return -1;
+    return usageSpent / spentUsd;
+}
+
+std::string Orchestrator::observedCostsNote() const {
+    struct Agg {
+        double cost = 0;
+        int n = 0;
+    };
+    std::vector<std::pair<std::string, Agg>> groups;
+    for (auto& t : tasks) {
+        if (!t.done || t.failed || t.cost <= 0) continue;
+        std::string key = (t.model.empty() ? std::string("modèle par défaut") : t.model) +
+                          (t.effort.empty() ? std::string() : "/" + t.effort);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](auto& g) { return g.first == key; });
+        if (it == groups.end()) {
+            groups.push_back({key, {}});
+            it = groups.end() - 1;
+        }
+        it->second.cost += t.cost;
+        it->second.n++;
+    }
+    int total = 0;
+    for (auto& g : groups) total += g.second.n;
+    if (total < 2) return {};
+    std::sort(groups.begin(), groups.end(), [](auto& a, auto& b) { return a.second.n > b.second.n; });
+    const double wpu = windowPerUsd();
+    std::string n = "Coûts observés par tâche dans cette orchestration (moyenne, équivalent API" +
+                    std::string(wpu > 0 ? ", part de fenêtre de 5 h estimée" : "") + ") : ";
+    for (size_t i = 0; i < groups.size() && i < 6; ++i) {
+        double avg = groups[i].second.cost / groups[i].second.n;
+        n += (i ? " ; " : "") + groups[i].first + " ≈ " + util::formatUsd(avg) +
+             (wpu > 0 ? " (≈ " + pct(avg * wpu) + ")" : std::string()) + " sur " + std::to_string(groups[i].second.n) +
+             (groups[i].second.n > 1 ? " tâches" : " tâche");
+    }
+    n += ". Sers-t'en pour doser un cycle avant de le lancer.";
+    return n;
+}
+
 std::string Orchestrator::budgetNotes() const {
     std::string n;
     double f = budgetFraction();
@@ -1075,6 +1122,13 @@ std::string Orchestrator::budgetNotes() const {
                                     : "Budget : aucune limite fixée (dépensé : " + util::formatUsd(budgetSpentUsd()) + ").";
     }
     n += "\nLe budget est un maximum : optimise dans tous les cas (le modèle le plus économique qui suffit à chaque tâche).";
+    if (brainSpentUsd > 0) {
+        n += "\nToi (orchestrateur, " + (settings.brainModel.empty() ? std::string("modèle par défaut") : settings.brainModel) +
+             ") : ≈ " + util::formatUsd(brainSpentUsd) + " d'équivalent API sur " + util::formatUsd(spentUsd) + " au total";
+        if (double wpu = windowPerUsd(); wpu > 0) n += ", soit ≈ " + pct(brainSpentUsd * wpu) + " de fenêtre de 5 h";
+        n += ". Chacun de tes tours relit toute ta discussion : réponses brèves, pas de relectures inutiles.";
+    }
+    if (std::string oc = observedCostsNote(); !oc.empty()) n += "\n" + oc;
     std::string models;
     for (auto& m : usableModels(settings.allowedModels, blockedModels)) models += (models.empty() ? "" : ", ") + m;
     n += "\nModèles autorisés : " + (models.empty() ? std::string("tous") : models);
@@ -1110,6 +1164,7 @@ std::string Orchestrator::budgetNotes() const {
 // ---------------------------------------------------------------------------
 
 std::vector<std::string> Orchestrator::brainTools() const {
+    if (brainWritesDocs()) return {"Read", "Glob", "Grep", "Bash", "Edit", "Write"};
     if (settings.brainReadOnly) return {"Read", "Glob", "Grep", "Bash"};
     return {};
 }
@@ -1119,6 +1174,11 @@ std::vector<std::string> Orchestrator::brainTools() const {
 // mode, le classifieur du mode auto aurait pu laisser passer un build. Avant : l'orchestrateur de Harvest finissait
 // « à l'aveugle », sans savoir si un commit était poussé ni si la CI était verte.
 std::vector<std::string> Orchestrator::brainAllowRules() const {
+    if (brainWritesDocs()) {
+        std::vector<std::string> r = brainReadCommands();
+        r.insert(r.end(), brainDocRules().begin(), brainDocRules().end());
+        return r;
+    }
     if (settings.brainReadOnly) return brainReadCommands();
     return {};
 }
@@ -1140,6 +1200,15 @@ std::string Orchestrator::brainPrompt() const {
         for (auto& a : settings.browserAgents) p += "- " + a + "\n";
         p += "Eux seuls peuvent ouvrir une page web dans Chrome (rendu, clics, console, captures).";
     }
+    if (brainWritesDocs())
+        p += "\n\n## Documents de coordination : tu les tiens à jour toi-même\n"
+             "Seule exception à la lecture seule : Edit et Write dans `docs/` (tout autre chemin est refusé). Sers-t'en "
+             "pour ce qui ne mérite pas une tâche d'agent : cocher un jalon de `docs/PLAN.md`, préciser une fiche "
+             "`docs/agents/…`, corriger ou compléter un contrat, noter une mesure de référence. Des retouches courtes "
+             "(Edit plutôt que réécrire tout le fichier) : ce que tu lis et écris reste dans ton contexte. Le code, les "
+             "tests, le build et les longs documents restent délégués ; ne touche pas un document qu'un agent est en "
+             "train de modifier. Dis en une ligne ce que tu as changé : les agents le liront à leur prochaine tâche, "
+             "et tu ne commites pas toi-même.";
     p += localModesBrainRules(settings.localModes);
     return p;
 }
@@ -1170,7 +1239,9 @@ std::string Orchestrator::systemPrompt(bool brainReadOnly, bool canCreateAgents,
         ? "Tu ne réalises pas le travail toi-même : tu planifies, tu délègues, tu contrôles et tu décides de la suite. Tes outils sont en "
           "LECTURE SEULE (Read, Glob, Grep) : tu ne lances ni tests, ni build. Seules exceptions, des commandes de "
           "consultation : `git status`, `git log`, `git diff --stat`, `git diff --name-only`, `git show --stat`, "
-          "`gh run list`, `gh run view` (sans --log) ; toute autre commande est refusée. Sers-t'en pour constater toi-même "
+          "`gh run list`, `gh run view` (sans --log) ; toute autre commande est refusée. Tu es DÉJÀ à la racine du dépôt : "
+          "lance-les telles quelles, jamais précédées de `cd … &&` ni sous la forme `git -C <dossier>` — la commande "
+          "entière serait refusée (`| head -n 5` derrière passe). Sers-t'en pour constater toi-même "
           "l'état du dépôt (commit fait, fichiers modifiés) et de la CI, avec des sorties courtes (`-n 5`, `--oneline`, "
           "`--short`), plutôt que de déléguer une simple vérification. Pour exécuter une vérification, confie-la à un agent "
           "(souvent haiku, effort low : « lance X, rends le résultat en 5 lignes »), ou exige dans la tâche elle-même la "
@@ -1279,6 +1350,12 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
   coup. Corriger au fil des captures coûte un cycle complet par résidu trouvé.
 - Un outil de vérification qui revient (script de capture, de mesure, de lancement) : fais-le écrire une fois, à un
   emplacement stable du @@FOLDER@@, puis réutiliser, plutôt que réécrit à chaque vérification.
+- Avant une optimisation ou une refonte qui se mesure (performances, précision, taille), demande de garder la
+  référence AVANT de toucher au code : chiffres + commit dans le compte rendu, et au besoin l'outil ou le binaire de
+  référence copié dans un dossier stable (ex. `bench/reference/`). Sinon il faudra la reconstruire pour comparer.
+- Contexte des agents : ClaudeDesk fait repartir un agent d'une conversation neuve (récap + fiche) quand son contexte
+  dépasse le seuil réglé, avant sa tâche suivante ; ce qui grossit, c'est le contexte AU COURS d'une tâche. Une tâche
+  qui finit au-delà de ~100 k jetons était trop large : redécoupe plutôt que de la relancer telle quelle.
 - Ne lance pas une longue passe de tests pendant qu'un autre agent modifie le code qu'elle couvre. ClaudeDesk signale
   sous un compte rendu les fichiers modifiés par d'autres agents pendant la tâche : ses résultats peuvent alors être
   périmés.
@@ -1572,7 +1649,11 @@ std::string Orchestrator::progressSection(int64_t now) const {
         if (t.calls > 0)
             r += "_Coût : " + (t.cost > 0 ? "≈ " + util::formatUsd(t.cost) + " équiv. API · " : std::string()) +
                  std::to_string(t.calls) + " appels · contexte final " + kTokens(t.contextEnd) + " · " +
-                 kTokens(t.cacheRead) + " relus en cache · " + kTokens(t.cacheWrite) + " écrits_\n";
+                 kTokens(t.cacheRead) + " relus en cache · " + kTokens(t.cacheWrite) + " écrits" +
+                 (settings.contextRotation && settings.rotateAtTokens > 0 && t.contextEnd >= settings.rotateAtTokens
+                      ? " · repartira d'une conversation neuve (récap) à sa prochaine tâche"
+                      : "") +
+                 "_\n";
         if (!t.guardNote.empty())
             r += "**⚠ Interrompue par ClaudeDesk : " + t.guardNote +
                  ".** Le travail est partiel : vérifie l'état, puis confie la suite en tâches plus petites et plus ciblées.\n";
@@ -1759,6 +1840,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
         lastUsageRefresh_ = 0;
     }
     spentUsd = 0;
+    brainSpentUsd = 0;
     costBaseline_ = 0;
     usageSpent = 0;
     windowBase = -1;
@@ -2192,7 +2274,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
             // Réponse donnée directement dans la conversation de l'orchestrateur.
             ParticipantStatus st = h.status(brainConvId);
             if (st.exists && !st.busy && st.turns > brainTurnsAtSend_) {
-                spentUsd += std::max(0.0, st.costUsd - brainCostAtSend_);
+                addBrainCost(st.costUsd - brainCostAtSend_);
                 Directives rd = parseDirectives(st.lastText);
                 // @@ATTENDRE compte ici : le cerveau a pris la réponse (« C'est noté… ») et attend l'équipe. Sans cela,
                 // la question restait affichée alors qu'il y avait répondu (vu sur Harvest : « Réponse 1 » ignorée).
@@ -2273,7 +2355,7 @@ void Orchestrator::tickThinking(OrchestratorHost& h) {
     }
     if (st.busy) return;
     if (st.turns > brainTurnsAtSend_) {
-        spentUsd += std::max(0.0, st.costUsd - brainCostAtSend_);
+        addBrainCost(st.costUsd - brainCostAtSend_);
         handleBrainAnswer(h, st.lastText);
         return;
     }
@@ -2288,7 +2370,7 @@ bool Orchestrator::brainChatReply(OrchestratorHost& h) {
         return false;
     }
     if (st.turns == brainSeenTurns_) return false;
-    spentUsd += std::max(0.0, st.costUsd - brainCostAtSend_);
+    addBrainCost(st.costUsd - brainCostAtSend_);
     brainCostAtSend_ = st.costUsd;
     brainSeenTurns_ = st.turns;
     changed = true;
@@ -2306,7 +2388,7 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     if (brainConvId.empty()) return;
     ParticipantStatus st = h.status(brainConvId);
     if (!st.exists || st.busy || st.turns <= brainTurnsAtSend_) return;
-    spentUsd += std::max(0.0, st.costUsd - brainCostAtSend_);
+    addBrainCost(st.costUsd - brainCostAtSend_);
     Directives d = parseDirectives(st.lastText);
     if (!d.needHuman && d.delegations.empty() && d.localTasks.empty() && d.localTaskErrors.empty()) {
         brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
@@ -3519,6 +3601,7 @@ json Orchestrator::toJson() const {
               {"rotateOnSwitch", s.rotateOnSwitch},
               {"switchRotateTokens", s.switchRotateTokens},
               {"brainReadOnly", s.brainReadOnly},
+              {"brainEditDocs", s.brainEditDocs},
               {"leanAgents", s.leanAgents},
               {"reportMaxChars", s.reportMaxChars},
               {"maxCallsPerTask", s.maxCallsPerTask},
@@ -3539,6 +3622,7 @@ json Orchestrator::toJson() const {
             {"runStartedAt", runStartedAt},
             {"pacer", pacer.toJson()},
             {"spentUsd", spentUsd},
+            {"brainSpentUsd", brainSpentUsd},
             {"usageSpent", usageSpent},
             {"windowBase", windowBase},
             {"windowSpent", windowSpent},
@@ -3618,6 +3702,7 @@ void Orchestrator::fromJson(const json& j) {
     st.rotateOnSwitch = s.value("rotateOnSwitch", st.rotateOnSwitch);
     st.switchRotateTokens = s.value("switchRotateTokens", st.switchRotateTokens);
     st.brainReadOnly = s.value("brainReadOnly", st.brainReadOnly);
+    st.brainEditDocs = s.value("brainEditDocs", st.brainEditDocs);
     st.leanAgents = s.value("leanAgents", st.leanAgents);
     st.reportMaxChars = s.value("reportMaxChars", st.reportMaxChars);
     st.maxCallsPerTask = s.value("maxCallsPerTask", st.maxCallsPerTask);
@@ -3640,6 +3725,7 @@ void Orchestrator::fromJson(const json& j) {
     pauseReason = j.value("pauseReason", std::string());
     cycle = j.value("cycle", 0);
     spentUsd = j.value("spentUsd", 0.0);
+    brainSpentUsd = j.value("brainSpentUsd", 0.0);
     usageSpent = j.value("usageSpent", 0.0);
     runStartedAt = j.value("runStartedAt", (int64_t)0);
     pacer = QuotaPacer{};
