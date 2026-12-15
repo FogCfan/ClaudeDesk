@@ -27,8 +27,16 @@ Code, commentaires et textes d'interface en **français**.
   `ApiLimits` dans settings.json (jour, mois, alerte %, blocage). Au plafond : `apiSendAllowed` retient le message
   (fenêtre « Limite de dépenses API » : abonnement / envoyer quand même jusqu'à minuit / plafonds) et l'orchestrateur
   se met en pause (`orchPausedForApi_`). Panneau Usage : `drawApiCreditSection` ; test `--panel apilimit`),
-  `History`, `Transcript`, `UsageTracker` (rate_limit_event + rapport de `/usage` : `claude -p "/usage"` est une commande locale, gratuite,
-  qui répond même limite atteinte → `usage_report.rate_limits`), `OneShot` (récaps),
+  `History`, `Transcript`, `UsageTracker` (rate_limit_event + rapport de `/usage` : `claude -p "/usage"` est une commande locale,
+  gratuite (coût 0 vérifié), qui répond même limite atteinte.
+  ⚠ Le CLI n'émet AUCUN événement `usage_report` (vérifié en 2.1.232) : `/usage` rend son rapport comme un simple TEXTE
+  d'assistant (« Current session: 40% used · resets Dec 8 at 3pm (Europe/Paris) »). D'où `onUsageText`, qui lit ce texte ;
+  `onUsageReport` reste essayé d'abord, au cas où une version future rétablirait le JSON. Sans ce repli, l'actualisation
+  tournait sans jamais rien mettre à jour, et EN SILENCE (le chemin automatique passe `silent`) : l'usage restait figé des
+  heures. Tests : `tests/test_usage.cpp` (format verbatim).
+  ⚠ Toujours lire `RateWindow::current(now)` et jamais `utilization` : une fenêtre dont `resetsAt` est passé est repartie
+  de 0. `AppOrchHost::utilization` prenait la valeur brute — l'orchestrateur se croyait à 90 % d'une fenêtre expirée depuis
+  la veille et n'allouait plus aucun budget, pendant que le panneau affichait 0 %), `OneShot` (récaps),
   `Designer` (conception projet + équipe d'agents à partir d'une description : prompts, JSON, validation, fichiers de départ),
   `ProjectKind` (types de projets — logiciel, idées et concept, analyse de données, rapport/audit, hybride, auto, question :
   ClaudeDesk n'est PAS réservé aux développeurs. Le type règle le Designer, le prompt de l'orchestrateur (« Nature du
