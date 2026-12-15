@@ -5,6 +5,9 @@
 // observé, parce que c'est la seule source d'usage dont l'appli dispose hors session.
 #include <doctest/doctest.h>
 
+#include <ctime>
+#include <string>
+
 #include "claude/UsageTracker.h"
 #include "util/Strings.h"
 
@@ -96,7 +99,18 @@ TEST_CASE("usage: une fenêtre réinitialisée vaut 0, et l'historique ne la fig
 
     // Et une nouvelle mesure ne doit plus reporter 0,90 dans l'historique — c'est ce qui
     // laissait la courbe figée à 90 % pendant une journée entière.
-    REQUIRE(u.onUsageText("Current week (all models): 50% used \xC2\xB7 resets Dec 12 at 7am\n"));
+    // Réinitialisation hebdomadaire dans 3 jours (une date fixe finit par passer et rendre la fenêtre expirée).
+    const time_t later = (time_t)(now + 3 * 86400);
+    std::tm lt{};
+#ifdef _WIN32
+    localtime_s(&lt, &later);
+#else
+    localtime_r(&later, &lt);
+#endif
+    static const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const std::string week = std::string("Current week (all models): 50% used \xC2\xB7 resets ") + kMonths[lt.tm_mon] +
+                             " " + std::to_string(lt.tm_mday) + " at 7am\n";
+    REQUIRE(u.onUsageText(week));
     REQUIRE_FALSE(u.history.empty());
     CHECK(u.history.back().fiveHour == doctest::Approx(0.0));
     CHECK(u.history.back().sevenDay == doctest::Approx(0.50));
