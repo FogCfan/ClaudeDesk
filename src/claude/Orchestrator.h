@@ -64,6 +64,8 @@ struct Directives {
     std::string summary;                   // @@TERMINE
     bool wait = false;                     // @@ATTENDRE : attendre les comptes rendus des agents encore au travail
     bool pause = false;                    // @@PAUSE : suspendre jusqu'à la prochaine session de 5 h
+    bool push = false;                     // @@POUSSER : ClaudeDesk pousse la branche (si l'humain l'autorise)
+    std::string pushNote;                  //   raison donnée par l'orchestrateur
     std::string pauseNote;                 //   état + plan de reprise (aussi : un @@HUMAIN qui n'est qu'une annonce de pause)
     bool needHuman = false;
     std::string question;                  // @@HUMAIN : texte brut complet
@@ -72,7 +74,7 @@ struct Directives {
     std::vector<std::string> localTaskErrors;  // blocs @@TACHE_LOCALE illisibles
     bool empty() const {
         return delegations.empty() && newAgents.empty() && localTasks.empty() && localTaskErrors.empty() && !finished &&
-               !needHuman && !pause;
+               !needHuman && !pause && !push;
     }
 };
 
@@ -250,11 +252,19 @@ struct OrchestratorSettings {
     // Agents équipés du navigateur (Claude in Chrome, --chrome) : ils ouvrent et inspectent les pages web (rendu,
     // console, clics). Compatible avec les conversations allégées.
     std::vector<std::string> browserAgents;
-    // Git des agents, décidé par l'humain pour ce projet : "" = ni commit ni push (défaut), "commit" = chaque agent
-    // committe son propre travail, "push" = commit et push. Les consignes du cerveau ET des agents suivent ce réglage :
+    // Git des agents, décidé par l'humain pour ce projet : "" = ni commit ni push, "commit" = chaque agent committe
+    // son propre travail (défaut : un travail testé mais non committé n'existe pas pour les autres), "push" = commit
+    // et push par les agents. Les consignes du cerveau ET des agents suivent ce réglage :
     // une tâche qui autorise le commit alors que la consigne de fin l'interdit laissait les agents bloqués (Harvest,
     // 06/12 : trois relances juste pour committer, deux livrables testés mais jamais committés).
-    std::string agentGit;
+    std::string agentGit = "commit";
+    // Avec "commit" : l'orchestrateur décide lui-même du push (@@POUSSER, quand une étape vérifiée doit partir, par
+    // exemple pour lancer la CI) ; ClaudeDesk lance `git push`, jamais forcé, et lui rend le résultat.
+    bool brainPush = true;
+    // ... et, si le projet n'a aucun dépôt distant, ClaudeDesk en crée un au premier @@POUSSER : dépôt GitHub PRIVÉ
+    // (gh repo create --private), relié sous « origin ». Non par défaut : c'est une action sur le compte de l'humain.
+    bool createRemote = false;
+    std::string remoteName;  // nom du dépôt à créer ("" = nom du dossier de travail)
     // Isolation des agents : un worktree git par agent, fusion vérifiée dans orch/integration, avance de la branche
     // de l'humain quand son arbre est propre (docs/worktrees/00-spec.md). Prime sur agentGit pour les agents.
     IsolationSettings isolation;
@@ -551,7 +561,7 @@ public:
 
     static std::string systemPrompt(bool brainReadOnly = true, bool canCreateAgents = false, bool visualChecks = false,
                                     const std::string& projectKind = "software", const std::string& agentGit = "",
-                                    bool isolation = false, int maxFixRounds = 2);
+                                    bool isolation = false, int maxFixRounds = 2, bool brainPush = false);
     std::string brainPrompt() const;  // systemPrompt(…) + agents équipés du navigateur
     // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
     std::string economyReport(OrchestratorHost& h) const;
@@ -559,6 +569,10 @@ public:
     // Outils du cerveau selon les réglages (vide = tous), règles de commandes permises et mode de permission
     // (lecture seule : dontAsk, tout ce qui n'est pas dans brainAllowRules est refusé sans question).
     std::vector<std::string> brainTools() const;
+    // Push décidé par l'orchestrateur (@@POUSSER) : agents en « commit », sans isolation (l'intégrateur pousse alors).
+    bool brainPushes() const {
+        return settings.brainPush && settings.agentGit == "commit" && !settings.isolation.enabled;
+    }
     bool brainWritesDocs() const {
         return settings.brainReadOnly && settings.brainEditDocs && !settings.isolation.enabled;
     }
@@ -568,6 +582,11 @@ public:
     std::string firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName = {}) const;
 
     nlohmann::json toJson() const;
+    // Fichier « _orchestrateur.suite.json » préparé pour la prochaine session : {"settings": {…réglages à changer},
+    // "note": "consigne pour l'orchestrateur"}. Les réglages sont fusionnés, la note part avec son prochain message.
+    // Renvoie un résumé pour le journal ("" si rien d'utile).
+    std::string applyPrepared(const nlohmann::json& prepared);
+    const std::string& preparedNote() const { return preparedNote_; }
     // Une orchestration rechargée en cours de route est mise en pause (reprise manuelle).
     void fromJson(const nlohmann::json& j);
 
@@ -601,6 +620,18 @@ private:
     // visé moins la marge en ultra low, sinon usagePause ; semaine = weeklyPause. 0 = aucun.
     double pauseLimit(const std::string& window) const;
     std::string budgetNotes() const;
+    // Consigne préparée par l'humain (fichier _orchestrateur.suite.json) : jointe une fois au prochain message au cerveau.
+    std::string preparedNote_;
+    // @@POUSSER : `git push` dans le dossier du projet (une fois en même temps), résultat au compte rendu suivant.
+    int pushOp_ = -1;
+    // Étapes : liste des dépôts distants (si createRemote) → création du dépôt GitHub → push → push -u origin HEAD
+    // (« no upstream branch » : la branche est publiée).
+    enum PushStep { kPushRemotes, kPushCreate, kPush, kPushUpstream };
+    int pushStep_ = kPush;
+    std::string pushReason_, pushCreated_;
+    std::string remoteRepoName(const std::string& dir) const;
+    void startPush(OrchestratorHost& h, const std::string& reason);
+    void tickPush(OrchestratorHost& h);
     std::string observedCostsNote() const;  // coûts observés par modèle et effort (pour doser les délégations)
     void addBrainCost(double d) {
         d = d > 0 ? d : 0;

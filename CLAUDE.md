@@ -43,7 +43,16 @@ Code, commentaires et textes d'interface en **français**.
   `Orchestrator` (moteur de l'orchestrateur, sans UI : directives `@@DELEGUER/@@HUMAIN/@@ATTENDRE/@@TERMINE/@@NOUVEL_AGENT`, comptes rendus au fil de l'eau, garde-fous ;
   un nouvel agent n'est JAMAIS créé sans l'accord de l'humain : `pendingAgents` → question → `OrchestratorHost::createAgent` ;
   `OrchestratorSettings::agentGit` ("" | "commit" | "push", réglage « Git des agents ») règle À LA FOIS le prompt du
-  cerveau et la consigne de fin des tâches — ne jamais les laisser se contredire ; cerveau en lecture seule = Read/Glob/
+  cerveau et la consigne de fin des tâches — ne jamais les laisser se contredire ; défaut "commit" (pas de dépôt →
+  pas de commit) + `brainPush` (défaut oui) : le cerveau décide du push par `@@POUSSER … @@FIN`, ClaudeDesk lance
+  `git push` (jamais forcé ; « no upstream » → `push -u origin HEAD` ; pas de distant → il est prévenu) via
+  `startPush`/`tickPush`, résultat dans `teamNotes_` au compte rendu suivant (`brainPushes()` : commit, sans isolation) ;
+  `createRemote` (défaut NON, action sur le compte de l'humain) : au premier @@POUSSER sans distant (`git remote` vide),
+  `gh repo create <remoteRepoName> --private --source <dir> --remote origin` puis `push -u origin HEAD` (étapes
+  `pushStep_`) ; jamais public. Consignes préparées pour la session suivante : `<projet>/_orchestrateur.suite.json`
+  (`{"settings":{…},"note":"…"}`) lu par `loadOrchestrator` → `applyPrepared` (fusion des réglages, note jointe une fois
+  au prochain message du cerveau, `preparedNote_`) puis renommé `_orchestrateur.suite.appliquee.json` — moyen sûr de
+  changer les réglages d'un orchestrateur pendant que la Release tourne (elle réécrit `_orchestrateur.json`) ; cerveau en lecture seule = Read/Glob/
   Grep + Bash limité à `brainReadCommands()` (git status/log/diff --stat, gh run list/view) en mode `dontAsk` ;
   vérifié (CLI 2.1.347) : `cd … && git log` et `git -C <d> log` y sont REFUSÉS même avec `Bash(cd:*)` autorisé,
   `git log | head` passe — ses consignes le disent (il est déjà à la racine) ; exception d'écriture : documents de

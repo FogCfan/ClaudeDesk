@@ -411,6 +411,23 @@ bool App::loadOrchestrator(ws::Folder* project) {
     if (!project->projectKind.empty()) orch_->settings.projectKind = project->projectKind;
     if (orch_->settings.objective.empty())
         orch_->settings.objective = defaultObjective(claude::projectKindFromId(orch_->settings.projectKind));
+    // Consignes préparées pour la prochaine session (_orchestrateur.suite.json) : appliquées une fois, puis archivées.
+    {
+        const auto prep = project->path / "_orchestrateur.suite.json";
+        std::string ptxt;
+        if (util::readFile(prep, ptxt)) {
+            json pj = json::parse(ptxt, nullptr, false);
+            std::string what = pj.is_object() ? orch_->applyPrepared(pj) : std::string();
+            std::error_code ec;
+            std::filesystem::rename(prep, project->path / "_orchestrateur.suite.appliquee.json", ec);
+            if (!what.empty()) {
+                toast("Orchestrateur : préparé pour cette session — " + what + ".");
+                util::writeFileAtomic(project->path / kOrchFile, orch_->toJson().dump(1));
+            } else {
+                toast("_orchestrateur.suite.json illisible : ignoré.", true);
+            }
+        }
+    }
     orchSeenQuestion_ = orch_->questionSeq;
     return true;
 }
@@ -2187,7 +2204,8 @@ void App::drawOrchestratorSettings() {
                                "entre les deux (un agent suit toujours la plus restrictive).\n"
                                "Commit : chaque agent committe ses fichiers, ajoutés nommément (jamais git add -A),\n"
                                "sans ligne Co-Authored-By. Commit + push : il pousse aussi ; un seul agent suit la CI.\n"
-                               "S'applique aux tâches suivantes.");
+                               "S'applique aux tâches suivantes.\n\n"
+                               "Défaut : Commit, et l'orchestrateur décide du push (case ci-dessous).");
                 ImGui::BeginDisabled(o.settings.isolation.enabled);
                 if (ui::segmented("##agentgit", &g, kGit, 3)) {
                     o.settings.agentGit = g == 2 ? "push" : g == 1 ? "commit" : "";
@@ -2196,6 +2214,27 @@ void App::drawOrchestratorSettings() {
                 ImGui::EndDisabled();
                 if (o.settings.isolation.enabled)
                     ImGui::TextDisabled("Isolation active : ClaudeDesk committe et fusionne lui-même.");
+                if (o.settings.agentGit == "commit" && !o.settings.isolation.enabled) {
+                    changedIf(ImGui::Checkbox("L'orchestrateur pousse quand c'est pertinent", &o.settings.brainPush));
+                    ImGui::SameLine();
+                    ui::helpMarker("Il décide quand une étape vérifiée part sur le dépôt distant (directive @@POUSSER),\n"
+                                   "par exemple pour déclencher la CI GitHub ; il en lit ensuite le résultat (gh run list).\n"
+                                   "ClaudeDesk lance lui-même « git push », jamais forcé, et lui rend le résultat.\n"
+                                   "Sans dépôt distant configuré, rien n'est poussé (voir la case suivante).");
+                    if (o.settings.brainPush) {
+                        ImGui::Indent();
+                        changedIf(ImGui::Checkbox("Créer un dépôt GitHub privé s'il n'y en a pas", &o.settings.createRemote));
+                        ImGui::SameLine();
+                        ui::helpMarker("Au premier @@POUSSER, si le projet n'a aucun dépôt distant, ClaudeDesk crée un dépôt\n"
+                                       "GitHub PRIVÉ sur ton compte (gh repo create --private), le relie sous « origin »\n"
+                                       "puis pousse. Nécessite GitHub CLI (gh) connecté. Rien n'est jamais rendu public.");
+                        if (o.settings.createRemote) {
+                            ImGui::SetNextItemWidth(220);
+                            changedIf(ImGui::InputTextWithHint("Nom du dépôt", "nom du dossier de travail", &o.settings.remoteName));
+                        }
+                        ImGui::Unindent();
+                    }
+                }
             }
             ImGui::EndTabItem();
         }

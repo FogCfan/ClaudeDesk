@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 
 #include "claude/ProjectKind.h"
@@ -149,7 +150,7 @@ int indentOf(const std::string& line) {
 // Une réponse du cerveau qui change la suite (sinon : simple discussion avec l'humain).
 bool hasDirectives(const Directives& d) {
     return !d.delegations.empty() || !d.newAgents.empty() || !d.localTasks.empty() || !d.localTaskErrors.empty() ||
-           d.needHuman || d.finished || d.pause;
+           d.needHuman || d.finished || d.pause || d.push;
 }
 
 // « - [ ] x », « - [x] x », « [ ] x » : choix explicite.
@@ -343,7 +344,7 @@ std::string cleanAgentName(const std::string& name) {
 
 Directives parseDirectives(const std::string& text) {
     Directives d;
-    enum class Mode { None, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask } mode = Mode::None;
+    enum class Mode { None, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask } mode = Mode::None;
     Delegation cur;
     std::string newName;
     std::string body;
@@ -378,6 +379,10 @@ Directives parseDirectives(const std::string& text) {
                 d.summary += (d.summary.empty() ? "" : "\n\n") + b;
                 break;
             case Mode::Wait: d.wait = true; break;
+            case Mode::Push:
+                d.push = true;
+                d.pushNote += (d.pushNote.empty() ? "" : "\n") + b;
+                break;
             case Mode::LocalTask: {
                 LocalTask t;
                 std::string err;
@@ -400,6 +405,12 @@ Directives parseDirectives(const std::string& text) {
         if (util::startsWith(k, "@@")) {
             if (util::startsWith(k, "@@fin")) {
                 flush();
+                continue;
+            }
+            if (util::startsWith(k, "@@pousser") || util::startsWith(k, "@@push")) {
+                flush();
+                mode = Mode::Push;
+                body = afterKeyword(t) + "\n";
                 continue;
             }
             if (util::startsWith(k, "@@deleguer")) {
@@ -1047,6 +1058,141 @@ void Orchestrator::snapshotQuota(OrchestratorHost& h) {
     snapNow_ = h.now();
 }
 
+std::string Orchestrator::remoteRepoName(const std::string& dir) const {
+    std::string base = util::trim(settings.remoteName);
+    if (base.empty()) base = std::filesystem::path(dir).filename().string();
+    std::string out;
+    for (char c : util::toLower(base)) {
+        if (std::isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.') out += c;
+        else if (!out.empty() && out.back() != '-') out += '-';
+    }
+    while (!out.empty() && out.back() == '-') out.pop_back();
+    return out.empty() ? std::string("projet") : out;
+}
+
+static std::string ghExe() {
+#ifdef _WIN32
+    std::error_code ec;
+    const char* full = "C:/Program Files/GitHub CLI/gh.exe";
+    if (std::filesystem::exists(full, ec)) return full;
+#endif
+    return "gh";
+}
+
+void Orchestrator::startPush(OrchestratorHost& h, const std::string& reason) {
+    changed = true;
+    if (!brainPushes()) {
+        teamNotes_.push_back(settings.agentGit == "push"
+                                 ? "@@POUSSER ignoré : dans ce projet, ce sont les agents qui poussent leur propre travail."
+                                 : "@@POUSSER refusé : l'humain ne t'a pas autorisé à pousser dans ce projet. Demande-le "
+                                   "par @@HUMAIN si une étape doit partir.");
+        return;
+    }
+    if (pushOp_ >= 0) return;  // déjà en cours
+    CommandRunner* r = h.gitRunner();
+    const std::string dir = h.projectDir();
+    if (!r || dir.empty()) {
+        teamNotes_.push_back("Push impossible : dossier de travail du projet inconnu.");
+        return;
+    }
+    pushReason_ = util::firstLine(util::trim(reason), 160);
+    pushCreated_.clear();
+    if (settings.createRemote) {
+        pushStep_ = kPushRemotes;  // un dépôt distant existe-t-il ?
+        pushOp_ = r->start("git", {"remote"}, dir, 60);
+    } else {
+        pushStep_ = kPush;
+        pushOp_ = r->start("git", {"push"}, dir, 180);
+    }
+    addLog(&h, "Push demandé par l'orchestrateur" + (pushReason_.empty() ? std::string() : " : " + pushReason_) + ".");
+}
+
+void Orchestrator::tickPush(OrchestratorHost& h) {
+    if (pushOp_ < 0) return;
+    CommandRunner* r = h.gitRunner();
+    if (!r) {
+        pushOp_ = -1;
+        return;
+    }
+    CommandResult res;
+    if (!r->poll(pushOp_, res)) return;
+    pushOp_ = -1;
+    changed = true;
+    const std::string out = util::trim(res.output);
+    const std::string dir = h.projectDir();
+    auto has = [&](const char* s) { return out.find(s) != std::string::npos; };
+    std::string note;
+    bool failed = false;
+    if (pushStep_ == kPushRemotes) {
+        if (res.ok() && out.empty()) {  // aucun dépôt distant : création du dépôt GitHub privé
+            const std::string name = remoteRepoName(dir);
+            pushStep_ = kPushCreate;
+            pushCreated_ = name;
+            addLog(&h, "Aucun dépôt distant : création du dépôt GitHub privé « " + name + " ».", true);
+            pushOp_ = r->start(ghExe(), {"repo", "create", name, "--private", "--source", dir, "--remote", "origin"}, dir, 180);
+        } else {
+            pushStep_ = kPush;
+            pushOp_ = r->start("git", {"push"}, dir, 180);
+        }
+        return;
+    }
+    if (pushStep_ == kPushCreate) {
+        if (res.ok()) {
+            pushStep_ = kPushUpstream;
+            pushOp_ = r->start("git", {"push", "-u", "origin", "HEAD"}, dir, 180);
+            return;
+        }
+        failed = true;
+        note = "Création du dépôt GitHub « " + pushCreated_ + " » impossible : " +
+               (out.empty() ? res.error : util::truncateUtf8(out, 400)) +
+               ". Rien n'a été poussé. Ne la redemande pas : signale-le à l'humain (il crée le dépôt avec `gh repo create`).";
+        pushCreated_.clear();
+    } else if (res.ok()) {
+        note = has("Everything up-to-date") ? "Push : rien de nouveau à pousser (le dépôt distant est à jour)."
+                                            : "Push effectué" + (pushReason_.empty() ? std::string() : " (" + pushReason_ + ")") +
+                                                  ". Si le dépôt a une CI, consulte-la dans quelques minutes (`gh run list -L 3`).";
+        if (!pushCreated_.empty())
+            note = "Dépôt GitHub privé « " + pushCreated_ + " » créé et relié sous « origin ». " + note;
+    } else if (pushStep_ == kPush && has("has no upstream branch")) {
+        pushStep_ = kPushUpstream;  // première fois sur cette branche : on la publie sur origin
+        pushOp_ = r->start("git", {"push", "-u", "origin", "HEAD"}, dir, 180);
+        return;
+    } else if (has("No configured push destination") || has("does not appear to be a git repository") ||
+               has("No such remote") || has("not a git repository")) {
+        failed = true;
+        note = "Push impossible : aucun dépôt distant n'est configuré pour ce projet. Ne redemande pas de push ; l'humain "
+               "en ajoutera un s'il le souhaite.";
+    } else {
+        failed = true;
+        std::string why = out.empty() ? res.error : util::truncateUtf8(out, 400);
+        note = "Push en échec : " + why + ". Ne force jamais : si le dépôt distant a avancé, confie à un agent "
+               "`git pull --rebase` (sans conflit à résoudre à l'aveugle), puis redemande le push.";
+    }
+    teamNotes_.push_back(note);
+    addLog(&h, note, failed);
+}
+
+std::string Orchestrator::applyPrepared(const json& p) {
+    if (!p.is_object()) return {};
+    std::string what;
+    if (p.contains("settings") && p["settings"].is_object() && !p["settings"].empty()) {
+        json full = toJson();
+        full["settings"].merge_patch(p["settings"]);
+        fromJson(full);
+        for (auto& [k, v] : p["settings"].items()) what += (what.empty() ? "" : ", ") + k;
+        what = "réglages (" + what + ")";
+    }
+    std::string note = util::trim(p.value("note", std::string()));
+    if (!note.empty()) {
+        preparedNote_ += (preparedNote_.empty() ? "" : "\n\n") + note;
+        what += std::string(what.empty() ? "" : " et ") + "une consigne pour l'orchestrateur (jointe à son prochain message)";
+    }
+    if (what.empty()) return {};
+    changed = true;
+    addLog(nullptr, "Préparé pour cette session : " + what + ".", true);
+    return what;
+}
+
 double Orchestrator::windowPerUsd() const {
     // usageSpent et spentUsd couvrent la même période (depuis le départ) : leur rapport donne le prix d'un dollar
     // d'équivalent API en part de fenêtre. Trop peu de mesures : rien plutôt qu'un chiffre trompeur.
@@ -1194,12 +1340,28 @@ int64_t Orchestrator::cacheTtlSeconds() const {
 
 std::string Orchestrator::brainPrompt() const {
     std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
-                                 settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds);
+                                 settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds,
+                                 brainPushes());
     if (!settings.browserAgents.empty()) {
         p += "\n\n## Agents équipés du navigateur (🌐)\n";
         for (auto& a : settings.browserAgents) p += "- " + a + "\n";
         p += "Eux seuls peuvent ouvrir une page web dans Chrome (rendu, clics, console, captures).";
     }
+    if (brainPushes())
+        p += "\n\n## Push (autorisé par l'humain, à ta décision)\n"
+             "Les agents committent leur travail ; c'est toi qui décides quand l'envoyer sur le dépôt distant, par un bloc\n"
+             "@@POUSSER\n<raison en une ligne>\n@@FIN\n"
+             "ClaudeDesk lance alors `git push` (jamais forcé) et te rend le résultat au compte rendu suivant. Pousse quand "
+             "c'est pertinent : une étape vérifiée et cohérente (jalon, fonctionnalité finie, tests verts), notamment pour "
+             "déclencher la CI du dépôt — consulte ensuite son résultat avec `gh run list -L 3`, et confie la correction "
+             "d'une CI rouge à l'agent concerné. Ne pousse ni un état intermédiaire cassé, ni à chaque commit ; avant un "
+             "@@TERMINE, pousse ce qui est livré. Ne demande jamais aux agents de pousser. " +
+             (settings.createRemote
+                  ? "S'il n'existe encore aucun dépôt distant, ton premier @@POUSSER le crée (l'humain l'autorise) : dépôt "
+                    "GitHub PRIVÉ " + (util::trim(settings.remoteName).empty() ? std::string("nommé d'après le dossier de travail")
+                                                                               : "« " + remoteRepoName("") + " »") +
+                    ", relié sous « origin »."
+                  : std::string("S'il n'y a pas de dépôt distant, ClaudeDesk te le dira : ne le redemande pas."));
     if (brainWritesDocs())
         p += "\n\n## Documents de coordination : tu les tiens à jour toi-même\n"
              "Seule exception à la lecture seule : Edit et Write dans `docs/` (tout autre chemin est refusé). Sers-t'en "
@@ -1232,7 +1394,7 @@ bool Orchestrator::isBrowserAgent(const std::string& agent) const {
 
 std::string Orchestrator::systemPrompt(bool brainReadOnly, bool canCreateAgents, bool visualChecks,
                                       const std::string& projectKind, const std::string& agentGit, bool isolation,
-                                      int maxFixRounds) {
+                                      int maxFixRounds, bool brainPush) {
     const ProjectKind kind = projectKindFromId(projectKind);
     const std::string folder = projectFolderWord(kind);
     std::string role = brainReadOnly
@@ -1417,7 +1579,7 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
                                 "par ClaudeDesk : ne demande aux agents ni commit, ni changement de branche, ni push.") :
         commits ? std::string("- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou "
                               "externe (envoi, publication, achat, matériel physique") +
-                      (push ? "" : ", push") + ")."
+                      (push || brainPush ? "" : ", push") + ")."
                 : "- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou externe "
                   "(envoi, publication, commit, push, achat, matériel physique). Ne demande jamais de commit, de push ni "
                   "d'envoi aux agents.";
@@ -1438,6 +1600,9 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
                    "vague de pushes, confie le suivi de la CI à UN seul agent (haiku, effort low) et dis aux autres de ne "
                    "pas la surveiller" +
                    std::string(brainReadOnly ? " ; tu peux aussi la consulter toi-même (`gh run list -L 5`)." : ".") + "\n";
+        else if (brainPush)
+            git += "- Le push, c'est toi qui le décides (@@POUSSER, voir « Push » plus bas) : ne le demande jamais aux "
+                   "agents.\n";
         else
             git += "- Le push reste réservé à l'humain : demande-le par @@HUMAIN quand une étape est prête.\n";
     }
@@ -1537,7 +1702,8 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                        : !commits ? "ni commit, ni push, ni envoi).\n"
                        : std::string(push ? "ni envoi). " : "ni push, ni envoi). ") +
                              "L'humain autorise pour ce projet le commit" + (push ? " et le push" : "") +
-                             " de TON travail : une fois la tâche vérifiée, ajoute tes fichiers nommément (`git add "
+                             " de TON travail (si le " + folder + " n'est pas un dépôt git, n'en crée pas : pas de "
+                             "commit) : une fois la tâche vérifiée, ajoute tes fichiers nommément (`git add "
                              "<chemins>`, jamais `-A`, `.` ni un dossier commun : d'autres agents travaillent dans le même "
                              "arbre), contrôle `git diff --cached --stat`, puis committe" +
                              (push ? " et pousse (`git pull --rebase` si le push est refusé)" : "") +
@@ -1918,6 +2084,10 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     pendingBrain_.clear();
     std::string text = brainRefresh_ ? brainRefresher() + msg : msg;
     brainRefresh_ = false;
+    if (!preparedNote_.empty()) {
+        text = "## Consigne de l'humain, préparée pour cette session\n" + preparedNote_ + "\n\n---\n\n" + text;
+        preparedNote_.clear();
+    }
     brainTurnsAtSend_ = st.turns;
     brainCostAtSend_ = st.costUsd;
     lastBrainMessage_ = text;
@@ -2237,6 +2407,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         addLog(&h, "Abonnement détecté : le budget devient une part du quota de 5 h.", true);
     }
     if (state != OrchState::Idle) tickIsolation(h);
+    tickPush(h);
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
     if (state != OrchState::Idle && state != OrchState::Finished) tickPacer(h);
     else if (state == OrchState::Finished && subscription) absorbUntracked(h);  // affichage et reprise à jour
@@ -2391,6 +2562,7 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     addBrainCost(st.costUsd - brainCostAtSend_);
     Directives d = parseDirectives(st.lastText);
     if (!d.needHuman && d.delegations.empty() && d.localTasks.empty() && d.localTaskErrors.empty()) {
+        if (d.push) startPush(h, d.pushNote);
         brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
         brainCostAtSend_ = st.costUsd;
         if (d.finished && !util::trim(d.summary).empty()) finalSummary = d.summary;
@@ -2406,6 +2578,7 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
 void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& text) {
     Directives d = parseDirectives(text);
     changed = true;
+    if (d.push) startPush(h, d.pushNote);
     absorbLocalTasks(h, d);
     brainSeenTurns_ = h.status(brainConvId).turns;
     // Propositions restées sans décision par le formulaire (l'humain a répondu dans la conversation) : caduques.
@@ -2476,6 +2649,12 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         nudges_ = 0;
         state = OrchState::Working;
         addLog(&h, "L'orchestrateur attend les comptes rendus des agents encore au travail.");
+        return;
+    }
+    if (d.delegations.empty() && d.push) {
+        // @@POUSSER seul : le compte rendu suivant (avec le résultat du push) part dès que le push est fini.
+        nudges_ = 0;
+        state = OrchState::Working;
         return;
     }
     if (d.delegations.empty()) {
@@ -3445,6 +3624,7 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
         if (partialReportUseful(h) && usageOk(h)) sendReport(h, true);
         return;
     }
+    if (pushOp_ >= 0) return;  // son résultat part avec ce compte rendu
     // Le plafond du compte passe avant le budget : il suspend (reprise à la prochaine session) sans faire conclure.
     if (!finalRequested_ && !usageOk(h)) return;
     if (exhausted()) {
@@ -3580,6 +3760,9 @@ json Orchestrator::toJson() const {
               {"visualChecks", s.visualChecks}, {"projectKind", s.projectKind},
               {"browserAgents", s.browserAgents},
               {"agentGit", s.agentGit},
+              {"brainPush", s.brainPush},
+              {"createRemote", s.createRemote},
+              {"remoteName", s.remoteName},
               {"workerMode", s.workerMode},
               {"brainMode", s.brainMode},
               {"budgetMode", s.budgetMode},
@@ -3645,6 +3828,7 @@ json Orchestrator::toJson() const {
             {"qaHistory", jh},
             {"pendingAgents", ja},
             {"teamNotes", teamNotes_},
+            {"preparedNote", preparedNote_},
             {"localTaskTypes", localTaskTypes},
             {"localTaskDone", localTaskDone},
             {"brainTurnsAtSend", brainTurnsAtSend_},
@@ -3677,6 +3861,9 @@ void Orchestrator::fromJson(const json& j) {
         for (auto& a : s["browserAgents"])
             if (a.is_string()) st.browserAgents.push_back(a.get<std::string>());
     st.agentGit = s.value("agentGit", st.agentGit);
+    st.brainPush = s.value("brainPush", st.brainPush);
+    st.createRemote = s.value("createRemote", st.createRemote);
+    st.remoteName = s.value("remoteName", st.remoteName);
     st.workerMode = s.value("workerMode", st.workerMode);
     st.brainMode = s.value("brainMode", st.brainMode);
     st.budgetMode = s.value("budgetMode", st.budgetMode);
@@ -3841,6 +4028,7 @@ void Orchestrator::fromJson(const json& j) {
     brainSeenTurns_ = j.value("brainSeenTurns", -1);
     brainCostAtSend_ = j.value("brainCostAtSend", 0.0);
     lastBrainMessage_ = j.value("lastBrainMessage", std::string());
+    preparedNote_ = j.value("preparedNote", std::string());
     nudges_ = j.value("nudges", 0);
     finalRequested_ = j.value("finalRequested", false);
     usageWindow_ = j.value("usageWindow", std::string());

@@ -2245,11 +2245,12 @@ TEST_CASE("orchestrateur : compte rendu tronqué au milieu, début et section st
 }
 
 TEST_CASE("orchestrateur : git des agents, consignes du cerveau et des tâches cohérentes") {
-    // Par défaut : ni commit ni push, des deux côtés.
+    // Ni commit ni push (choisi par l'humain) : interdits des deux côtés.
     {
         FakeHost h;
         Orchestrator o;
         o.settings.objective = "x";
+        o.settings.agentGit = "";
         REQUIRE(o.start(h));
         CHECK(h.brainPrompt.find("Ne demande jamais de commit") != std::string::npos);
         CHECK(h.brainPrompt.find("## Commits") == std::string::npos);
@@ -2259,16 +2260,19 @@ TEST_CASE("orchestrateur : git des agents, consignes du cerveau et des tâches c
         CHECK(task.find("ni commit, ni push") != std::string::npos);
         CHECK(task.find("**Commit**") == std::string::npos);
     }
-    // Commit autorisé : plus d'interdiction nulle part, ajout nommé des fichiers, ligne **Commit** en tête.
+    // Commit (défaut) : plus d'interdiction nulle part, ajout nommé des fichiers, ligne **Commit** en tête ; le push
+    // est décidé par l'orchestrateur (@@POUSSER), jamais demandé aux agents.
     {
         FakeHost h;
         Orchestrator o;
         o.settings.objective = "x";
-        o.settings.agentGit = "commit";
+        CHECK(o.settings.agentGit == "commit");
         REQUIRE(o.start(h));
         CHECK(h.brainPrompt.find("Ne demande jamais de commit") == std::string::npos);
         CHECK(h.brainPrompt.find("## Commits") != std::string::npos);
-        CHECK(h.brainPrompt.find("Le push reste réservé à l'humain") != std::string::npos);
+        CHECK(h.brainPrompt.find("Le push, c'est toi qui le décides") != std::string::npos);
+        CHECK(h.brainPrompt.find("## Push (autorisé") != std::string::npos);
+        CHECK(h.brainPrompt.find("@@POUSSER") != std::string::npos);
         h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
         o.tick(h);
         const std::string& task = h.convs["conv:01 Modèle"].received.at(0);
@@ -2277,6 +2281,17 @@ TEST_CASE("orchestrateur : git des agents, consignes du cerveau et des tâches c
         CHECK(task.find("git add <chemins>") != std::string::npos);
         CHECK(task.find("Co-Authored-By") != std::string::npos);
         CHECK(task.find("**Commit** en première ligne") != std::string::npos);
+        CHECK(task.find("n'en crée pas") != std::string::npos);  // pas de dépôt : pas de commit
+    }
+    // Commit, push laissé à l'humain : le cerveau le demande par @@HUMAIN.
+    {
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.brainPush = false;
+        REQUIRE(o.start(h));
+        CHECK(h.brainPrompt.find("Le push reste réservé à l'humain") != std::string::npos);
+        CHECK(h.brainPrompt.find("@@POUSSER") == std::string::npos);
     }
     // Commit + push : la CI est suivie par un seul agent.
     {
@@ -2633,4 +2648,189 @@ TEST_CASE("orchestrateur : coût du cerveau isolé, coûts observés et consigne
     Orchestrator o2;
     o2.fromJson(o.toJson());
     CHECK(o2.brainSpentUsd == doctest::Approx(0.8));
+}
+
+namespace {
+struct PushRunner : CommandRunner {
+    std::vector<std::string> commands;
+    std::vector<CommandResult> answers;  // une réponse par commande, dans l'ordre
+    std::map<int, CommandResult> pending;
+    int next = 1;
+    int start(const std::string& exe, const std::vector<std::string>& args, const std::string&, int) override {
+        std::string c = exe;
+        for (auto& a : args) c += " " + a;
+        commands.push_back(c);
+        pending[next] = answers.empty() ? CommandResult{0, "", "", 0} : answers.front();
+        if (!answers.empty()) answers.erase(answers.begin());
+        return next++;
+    }
+    bool poll(int id, CommandResult& out) override {
+        auto it = pending.find(id);
+        if (it == pending.end()) return false;
+        out = it->second;
+        pending.erase(it);
+        return true;
+    }
+    void cancel(int) override {}
+};
+}  // namespace
+
+TEST_CASE("orchestrateur : @@POUSSER, push lancé par ClaudeDesk et résultat rendu au cerveau") {
+    Directives d = parseDirectives("Étape vérifiée.\n@@POUSSER\nJalon 1 fini, CI\n@@FIN");
+    CHECK(d.push);
+    CHECK(d.pushNote == "Jalon 1 fini, CI");
+    CHECK_FALSE(d.empty());
+
+    // @@POUSSER seul : le push part, puis le compte rendu suivant en donne le résultat.
+    {
+        FakeHost h;
+        PushRunner git;
+        git.answers = {{1, "fatal: The current branch main has no upstream branch.", "", 0}, {0, "To github.com:x/y.git", "", 0}};
+        h.git = &git;
+        h.projDir = "C:/depot";
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@POUSSER\nJalon 1\n@@FIN");
+        o.tick(h);  // lance le push (échec : pas de branche amont)
+        o.tick(h);  // seconde tentative, qui publie la branche
+        o.tick(h);  // fini : compte rendu au cerveau
+        REQUIRE(git.commands.size() == 2);
+        CHECK(git.commands[0] == "git push");
+        CHECK(git.commands[1] == "git push -u origin HEAD");
+        for (auto& c : git.commands) CHECK(c.find("force") == std::string::npos);
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        CHECK(h.convs["brain"].received[1].find("Push effectué (Jalon 1)") != std::string::npos);
+    }
+    // Pas de dépôt distant : le cerveau est prévenu de ne pas redemander.
+    {
+        FakeHost h;
+        PushRunner git;
+        git.answers = {{128, "fatal: No configured push destination.", "", 0}};
+        h.git = &git;
+        h.projDir = "C:/depot";
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@POUSSER\nx\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "fait");
+        o.tick(h);
+        o.tick(h);
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        CHECK(h.convs["brain"].received[1].find("aucun dépôt distant") != std::string::npos);
+    }
+    // Push non autorisé (réglage décoché) : rien n'est lancé, le cerveau le sait.
+    {
+        FakeHost h;
+        PushRunner git;
+        h.git = &git;
+        h.projDir = "C:/depot";
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.brainPush = false;
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@POUSSER\nx\n@@FIN");
+        o.tick(h);
+        o.tick(h);
+        CHECK(git.commands.empty());
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        CHECK(h.convs["brain"].received[1].find("@@POUSSER refusé") != std::string::npos);
+        Orchestrator back;
+        back.fromJson(o.toJson());
+        CHECK_FALSE(back.settings.brainPush);
+    }
+}
+
+TEST_CASE("orchestrateur : dépôt GitHub privé créé au premier @@POUSSER") {
+    auto run = [](std::vector<CommandResult> answers, bool create, const std::string& name, Orchestrator& o, FakeHost& h,
+                  PushRunner& git) {
+        git.answers = std::move(answers);
+        h.git = &git;
+        h.projDir = "C:/Dev/Ia Poker QUANTIQUE/Simulateur";
+        o.settings.objective = "x";
+        o.settings.createRemote = create;
+        o.settings.remoteName = name;
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@POUSSER\nJalon 1\n@@FIN");
+        for (int i = 0; i < 6; ++i) o.tick(h);
+    };
+    // Aucun distant : liste vide → création privée → push -u.
+    {
+        FakeHost h;
+        PushRunner git;
+        Orchestrator o;
+        run({{0, "", "", 0}, {0, "https://github.com/x/simulateur", "", 0}, {0, "To github.com", "", 0}}, true, "", o, h, git);
+        REQUIRE(git.commands.size() == 3);
+        CHECK(git.commands[0] == "git remote");
+        CHECK(git.commands[1].find("repo create simulateur --private --source") != std::string::npos);
+        CHECK(git.commands[1].find("--remote origin") != std::string::npos);
+        CHECK(git.commands[1].find("--public") == std::string::npos);
+        CHECK(git.commands[2] == "git push -u origin HEAD");
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        CHECK(h.convs["brain"].received[1].find("Dépôt GitHub privé « simulateur » créé") != std::string::npos);
+        CHECK(o.brainPrompt().find("ton premier @@POUSSER le crée") != std::string::npos);
+    }
+    // Nom réglé, nettoyé ; création refusée : rien n'est poussé, le cerveau ne redemande pas.
+    {
+        FakeHost h;
+        PushRunner git;
+        Orchestrator o;
+        run({{0, "", "", 0}, {1, "GraphQL: Name already exists on this account", "", 0}}, true, "Poker Quantique!", o, h, git);
+        REQUIRE(git.commands.size() == 2);
+        CHECK(git.commands[1].find("repo create poker-quantique --private") != std::string::npos);
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        CHECK(h.convs["brain"].received[1].find("impossible") != std::string::npos);
+        CHECK(h.convs["brain"].received[1].find("Rien n'a été poussé") != std::string::npos);
+    }
+    // Un distant existe déjà : push ordinaire, aucune création.
+    {
+        FakeHost h;
+        PushRunner git;
+        Orchestrator o;
+        run({{0, "origin", "", 0}, {0, "To github.com", "", 0}}, true, "", o, h, git);
+        REQUIRE(git.commands.size() == 2);
+        CHECK(git.commands[1] == "git push");
+    }
+    // Réglage décoché (défaut) : jamais de gh.
+    {
+        FakeHost h;
+        PushRunner git;
+        Orchestrator o;
+        run({{128, "fatal: No configured push destination.", "", 0}}, false, "", o, h, git);
+        REQUIRE(git.commands.size() == 1);
+        CHECK(git.commands[0] == "git push");
+    }
+    Orchestrator a;
+    a.settings.createRemote = true;
+    a.settings.remoteName = "poker-quantique";
+    Orchestrator b;
+    b.fromJson(a.toJson());
+    CHECK(b.settings.createRemote);
+    CHECK(b.settings.remoteName == "poker-quantique");
+    CHECK_FALSE(Orchestrator().settings.createRemote);
+}
+
+TEST_CASE("orchestrateur : réglages et consigne préparés pour la session suivante") {
+    Orchestrator o;
+    o.settings.objective = "Objectif gardé";
+    o.settings.agentGit = "";
+    auto what = o.applyPrepared(nlohmann::json::parse(R"({"settings":{"agentGit":"commit","createRemote":true},
+                                               "note":"Propose un agent 07 CI."})"));
+    CHECK(what.find("agentGit") != std::string::npos);
+    CHECK(o.settings.agentGit == "commit");
+    CHECK(o.settings.createRemote);
+    CHECK(o.settings.objective == "Objectif gardé");  // fusion : le reste ne bouge pas
+    CHECK(o.preparedNote() == "Propose un agent 07 CI.");
+    // La note survit à un enregistrement, puis part une seule fois avec le prochain message au cerveau.
+    Orchestrator back;
+    back.fromJson(o.toJson());
+    CHECK(back.preparedNote() == "Propose un agent 07 CI.");
+    FakeHost h;
+    REQUIRE(back.start(h));
+    REQUIRE(h.convs["brain"].received.size() == 1);
+    CHECK(h.convs["brain"].received[0].find("Consigne de l'humain, préparée pour cette session") != std::string::npos);
+    CHECK(h.convs["brain"].received[0].find("Propose un agent 07 CI.") != std::string::npos);
+    CHECK(back.preparedNote().empty());
+    CHECK(o.applyPrepared(nlohmann::json::parse("{}")).empty());
 }
