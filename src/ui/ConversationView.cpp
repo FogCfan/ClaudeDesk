@@ -104,9 +104,7 @@ void monoText(ImFont* mono, const std::string& text, int maxLines, bool* showAll
                 break;
             }
     }
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text.c_str(), cut == std::string::npos ? nullptr : text.c_str() + cut);
-    ImGui::PopTextWrapPos();
+    ui::selTextWrapped(std::string_view(text).substr(0, cut), ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x);
     if (color) ImGui::PopStyleColor();
     ImGui::PopFont();
     if (cut != std::string::npos && showAll) {
@@ -554,8 +552,14 @@ void App::drawConversation(OpenConversation& oc) {
         if (appearT < 1.0f) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * std::max(0.02f, appearT));
         if (slide > 0.5f) ImGui::Indent(slide);
         ImGui::BeginGroup();
+        ui::selBegin(&oc.textSel, i);
         drawEntry(oc, i, width - slide);
+        if (ui::selEnd()) toast("Sélection copiée.");
         ImGui::EndGroup();
+        if (i == 0 && optPanel_ == "selection") {
+            ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+            scriptSelBox_ = ImVec4(mn.x, mn.y, mx.x, mx.y);
+        }
         if (slide > 0.5f) ImGui::Unindent(slide);
         if (appearT < 1.0f) ImGui::PopStyleVar();
         c.height = ImGui::GetItemRectSize().y;
@@ -595,12 +599,19 @@ void App::drawConversation(OpenConversation& oc) {
                 }
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(sel ? "Revenir au rendu normal du message (Échap)"
-                                          : "Affiche le texte brut du message, sélectionnable à la souris\n"
-                                            "(Ctrl+A, Ctrl+C…). Échap pour revenir au rendu normal.");
+                                          : "Affiche le texte brut (Markdown) du message.\n"
+                                            "Pour copier un passage du rendu : glissez la souris dessus, puis Ctrl+C\n"
+                                            "(double-clic : un mot, triple-clic : un paragraphe, Ctrl+A : tout le message).");
                 ImGui::SetCursorScreenPos(saved);
             }
-            // Clic droit n'importe où sur le message
-            if (ImGui::BeginPopupContextItem("##entryctx")) {
+            // Clic droit n'importe où sur le message (ouvert à la main : le dernier élément est souvent un bouton de
+            // la barre de survol, BeginPopupContextItem s'y accrocherait au lieu du message)
+            if (hov && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("##entryctx");
+            if (ImGui::BeginPopup("##entryctx")) {
+                if (oc.textSel.owner == i && oc.textSel.active() && ImGui::MenuItem("Copier la sélection", "Ctrl+C")) {
+                    ImGui::SetClipboardText(oc.textSel.text.c_str());
+                    toast("Sélection copiée.");
+                }
                 if (ImGui::MenuItem("Copier le message")) ImGui::SetClipboardText(e.text.c_str());
                 if (ImGui::MenuItem("Sélectionner le texte", nullptr, oc.selectable.count(i) > 0)) {
                     if (oc.selectable.count(i)) oc.selectable.erase(i);
@@ -783,9 +794,7 @@ void App::drawEntry(OpenConversation& oc, int i, float width) {
             }
             if (open && !e.text.empty()) {
                 ImGui::Indent(14);
-                ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextUnformatted(e.text.c_str());
-                ImGui::PopTextWrapPos();
+                ui::selTextWrapped(e.text, ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x);
                 ImGui::Unindent(14);
             }
             ImGui::PopStyleColor();

@@ -756,6 +756,8 @@ void App::drawFolderNode(ws::Folder* f) {
             ImGui::SameLine();
             ImGui::TextUnformatted(claude::projectKindInfo(claude::projectKindFromId(f->projectKind)).label);
         }
+        if (f->isProject && f->confidential)
+            ImGui::TextColored(ui::palette().warn, "Confidentiel : Claude, comptes locaux et de confiance seulement");
         ImGui::TextDisabled("%s", f->isProject ? "Projet : son dossier de fichiers, ses thèmes et ses conversations."
                                   : agent    ? "Agent de l'orchestrateur : sa fiche de rôle est dans les notes du thème."
                                              : "Thème : regroupe les conversations d'un même sujet.");
@@ -789,6 +791,22 @@ void App::drawFolderNode(ws::Folder* f) {
     bool removed = false;
     if (ImGui::BeginPopupContextItem("##folderctx")) {
         if (ImGui::MenuItem("Nouvelle conversation ici")) newConversation(f);
+        if (agentLive && orch_->canInterrupt(f->name)) {
+            if (ImGui::MenuItem("Interrompre sa tâche…")) requestAgentStop(f->name);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Coupe la tâche que l'orchestrateur lui a confiée ; les autres agents continuent.");
+        }
+        // Projet confidentiel : jamais envoyé aux comptes d'IA qui peuvent se servir des données (src/providers).
+        if (f->isProject && ImGui::MenuItem("Projet confidentiel", nullptr, f->confidential)) {
+            f->confidential = !f->confidential;
+            workspace_.saveFolderMeta(f);
+            sessionRoutes_.clear();  // décisions de routage à refaire au prochain démarrage des conversations
+            toast(f->confidential ? "Projet confidentiel : seulement Claude, les comptes locaux et ceux de confiance."
+                                  : "Projet ouvert à tous les comptes d'IA selon la politique de routage.");
+        }
+        if (f->isProject && ImGui::IsItemHovered())
+            ImGui::SetTooltip("Ses conversations et agents ne partent jamais vers une offre gratuite qui peut entraîner ses "
+                              "modèles sur vos données, ni vers un compte non marqué « de confiance ».");
         if (ImGui::MenuItem(f->isProject ? "Nouveau thème" : "Nouveau sous-dossier")) {
             std::string err;
             if (ws::Folder* nf = workspace_.createFolder(f, f->isProject ? "Nouveau thème" : "Nouveau dossier", &err)) {

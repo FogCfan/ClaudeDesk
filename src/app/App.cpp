@@ -75,6 +75,23 @@ int App::run(int argc, char** argv) {
     if (!init()) return quietExit_ ? 0 : 1;
     if (optW > 0 && optH > 0) SDL_SetWindowSize(window_, optW, optH);
     if (optPanel_ == "history") showHistory_ = true;
+    // --panel coller : conversation neuve, image du presse-papiers jointe comme par Ctrl+V (vignette dans la capture).
+    if (optPanel_ == "coller")
+        if (OpenConversation* oc = newConversation(nullptr, optCwd_)) pasteClipboardImage(*oc);
+    // --panel selection : réponse d'exemple (paragraphe, liste, code, tableau) où un glisser simulé sélectionne.
+    if (optPanel_ == "selection")
+        if (OpenConversation* oc = newConversation(nullptr, optCwd_)) {
+            auto& s = *oc->session;
+            s.title = "Sélection de texte";
+            claude::Entry a;
+            a.kind = claude::EntryKind::Assistant;
+            a.time = util::nowUnix();
+            a.text = "La latence mesurée sur la carte est de **320 ms** en moyenne, et `331 ms` au plus.\n\n"
+                     "- Détecteur 512 × 512 sur le cœur HP\n- Classifieur `fond12` sur le cœur HE\n\n"
+                     "```bash\npython scripts/board/carte.py statut\npython scripts/board/lire_dual.py\n```\n\n"
+                     "| Exigence | Cible | Valeur |\n|---|---|---|\n| REQ-003 | ≤ 1 000 ms | 320 ms |\n| REQ-006 | ≥ 1 img/s | 5,4 img/s |";
+            s.entries.push_back(a);
+        }
     if (optPanel_ == "quitter") showQuitDialog_ = true;  // fenêtre de fermeture (capture)
     // Connexion : --panel login (connexion expirée) | login:attente (connexion en cours) | login:ok | login:conv (carte)
     if (optPanel_.rfind("login", 0) == 0) {
@@ -152,6 +169,16 @@ int App::run(int argc, char** argv) {
                 break;
             }
     autoLoadOrchestrator();  // orchestration du dernier projet piloté (sa discussion reste hors des onglets)
+    // --panel comptes[:comptes|:abonnements|:routage|:journal|:ajout|:fiche] : page Comptes (onglet choisi).
+    if (optPanel_.rfind("comptes", 0) == 0) {
+        page_ = 4;
+        static const char* tabs[] = {"apercu", "comptes", "abonnements", "routage", "journal"};
+        for (int i = 0; i < 5; ++i)
+            if (optPanel_ == std::string("comptes:") + tabs[i]) accountsTab_ = i;
+        if (optPanel_ == "comptes:ajout") accountsTab_ = 1, accountAdding_ = true;
+        if (optPanel_ == "comptes:fiche" && !hub_.book().accounts.empty())
+            accountsTab_ = 1, accountEditing_ = hub_.book().accounts.front().id;
+    }
     // --panel designer[:demo|:questions|:ajuster|:creer] : page Designer (demo = conception d'exemple, sans Claude).
     if (optPanel_.rfind("designer", 0) == 0) {
         page_ = 3;
@@ -227,6 +254,8 @@ int App::run(int argc, char** argv) {
         if (optPanel_ == "orchestrator:execution") orchSettingsTab_ = 3;
         if (optPanel_ == "orchestrator:economie") orchSettingsTab_ = 4;
         if (optPanel_ == "orchestrator:pilotage") orchShowPilotage_ = true;
+        // Bandeau « nouvelle conversation en préparation », avec un message retenu (jamais envoyé : flush bloqué).
+        if (optPanel_ == "orchestrator:rotation") orchForcePreparing_ = true;
         page_ = 2;
         if (!orch_)
             for (auto& p : workspace_.projects())
@@ -234,6 +263,15 @@ int App::run(int argc, char** argv) {
                     loadOrchestrator(p.get());
                     break;
                 }
+        // --panel orchestrator:arreter : une tâche en file pour le premier agent, et la fenêtre « Interrompre un agent ».
+        if (orch_ && optPanel_ == "orchestrator:arreter")
+            if (ws::Folder* pf = orchProjectFolder(); pf && !pf->children.empty()) {
+                claude::OrchTask t;
+                t.agent = pf->children.front()->name;
+                t.task = "Mesurer la latence de bout en bout sur la carte et rendre le tableau des temps.";
+                orch_->tasks.push_back(t);
+                requestAgentStop(t.agent);
+            }
         // --mode slow|ultra_low [--target 90] [--horizon 4h] : mode d'économie de l'orchestration.
         if (orch_ && !optBudget_.empty()) claude::applyBudgetPreset(orch_->settings, claude::budgetPresetFromName(optBudget_));
         if (orch_ && !optEconomy_.empty()) {
@@ -402,6 +440,7 @@ bool App::init() {
     apiKey_ = claude::loadApiKey(apiKeyPath_);
     applyAuthMode();
     usage_.load(usagePath_);
+    initAccounts();  // comptes d'IA, passerelle locale (avant toute conversation)
     designerPath_ = util::pathToUtf8(dataDir / "designer.json");
     loadDesigner();
 
@@ -718,6 +757,8 @@ void App::shutdown() {
     }
     settings_.save(settingsPath_);
     usage_.save(usagePath_);
+    hub_.shutdown();
+    sweepThumbs(true);
     ImGui::SetCurrentContext(mainCtx_);
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
@@ -738,11 +779,14 @@ void App::frame() {
     frameStartNs_ = SDL_GetTicksNS();
     SDL_GetWindowSizeInPixels(window_, &drawnW_, &drawnH_);
     now_ = SDL_GetTicks() / 1000.0;
+    closeDeferredConversations();
+    sweepThumbs();
     processAsyncResults();
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     if (!optScreenshot_.empty()) scriptSessionBarDrag();
+    if (!optScreenshot_.empty()) scriptTextSelection();
     if (!optScreenshot_.empty()) scriptDesignerExchangeTest();
     ImGui::NewFrame();
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
@@ -802,6 +846,10 @@ void App::frame() {
         beginPage("##designpage");
         drawDesignerPage();
         ImGui::End();
+    } else if (page_ == 4) {
+        beginPage("##accountspage");
+        drawAccountsPage();
+        ImGui::End();
     } else {
         if (showWorkspace_) drawWorkspacePanel();
         if (showInspector_) drawInspector();
@@ -823,6 +871,7 @@ void App::frame() {
     drawLoginWindow();
     drawApiLimitWindow();
     drawQuitDialog();
+    drawAgentStopDialog();
     drawDesignerExchange();
 
     // Notifications éphémères en bas à droite.
@@ -858,6 +907,7 @@ void App::frame() {
     if (page_ == 1) title = "Tableau de bord — ClaudeDesk";
     else if (page_ == 2) title = "Orchestrateur — ClaudeDesk";
     else if (page_ == 3) title = "Designer — ClaudeDesk";
+    else if (page_ == 4) title = "Comptes d'IA — ClaudeDesk";
     else if (auto* oc = active()) title = oc->session->title + " — ClaudeDesk";
     if (title != lastTitle) {
         SDL_SetWindowTitle(window_, title.c_str());
@@ -1125,6 +1175,7 @@ void App::processAsyncResults() {
         oc->wasBusy = busy;
         if (s.dirty && !s.entries.empty() && now_ - oc->lastSave > std::max(1, settings_.autosaveSeconds)) saveConversation(*oc);
     }
+    applyPendingFallbacks();  // avant l'orchestrateur : l'agent renvoyé sur Claude est de nouveau « au travail »
     tickOrchestrator();
     tickLaunchResume();
     tickAttention();
@@ -1135,12 +1186,14 @@ void App::processAsyncResults() {
         releaseHiddenTabs();
     }
     for (auto& j : jobs_) j->update();
+    tickAccounts();
     pumpFolderSyntheses();
     pumpRestarts();
     jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
                                [this](auto& j) {
                                    if (!j->finished()) return false;
-                                   recordApiSpend(j->costUsd());  // récaps, synthèses, Designer…
+                                   // récaps, synthèses, Designer… (sauf servis par un autre compte : coût fictif)
+                                   if (oneShotFinished(*j)) recordApiSpend(j->costUsd());
                                    return true;
                                }),
                 jobs_.end());
@@ -1175,7 +1228,16 @@ OpenConversation* App::active() {
 void App::wireSession(claude::ClaudeSession& s) {
     s.claudeExe = claudeExe_;
     s.promptDir = util::pathToUtf8(util::pathFromUtf8(settingsPath_).parent_path() / "prompts");
-    s.onRateLimit = [this](const json& info) { usage_.onRateLimitEvent(info); };
+    // Usage du compte qui sert la conversation (compte Claude par défaut, ou autre abonnement Claude).
+    s.onRateLimit = [this, sp = &s](const json& info) {
+        auto it = sessionRoutes_.find(sp->localId);
+        std::string acc = it != sessionRoutes_.end() ? it->second.account : sp->config.account;
+        claude::UsageTracker* u = hub_.claudeUsage(acc);
+        (u ? u : &usage_)->onRateLimitEvent(info);
+        if (u && u != &usage_) u->dirty = true;
+    };
+    s.envProvider = [this](claude::ClaudeSession& sess) { return sessionEnvironment(sess); };
+    s.onProviderUnavailable = [this](claude::ClaudeSession& sess) { onProviderUnavailable(sess); };
     s.onAuthError = [this](claude::ClaudeSession& sess) { onAuthError(sess); };
     s.onModelRefused = [this](claude::ClaudeSession& sess) { onModelRefused(sess); };
     s.onUsageLimit = [this](claude::ClaudeSession& sess) { onUsageLimit(sess); };
@@ -1188,7 +1250,7 @@ void App::wireSession(claude::ClaudeSession& s) {
     };
     s.onTurnFinished = [this](claude::ClaudeSession& sess) {
         if (!sess.accountPlan.empty()) usage_.subscription = sess.accountPlan;
-        recordApiSpend(sess.lastTurnCostUsd);
+        if (accountTurnFinished(sess)) recordApiSpend(sess.lastTurnCostUsd);
         sess.lastTurnCostUsd = 0;
         for (auto& oc : open_)
             if (oc->session.get() == &sess) {
@@ -1417,6 +1479,23 @@ void App::closeConversation(int index) {
     if (active_ >= 0 && open_[active_]->hiddenTab) active_ = firstVisibleTab();
 }
 
+void App::closeConversationLater(const std::string& id) {
+    if (std::find(closeLater_.begin(), closeLater_.end(), id) == closeLater_.end()) closeLater_.push_back(id);
+}
+
+void App::closeDeferredConversations() {
+    if (closeLater_.empty()) return;
+    std::vector<std::string> ids = std::move(closeLater_);
+    closeLater_.clear();
+    auto idAt = [&](int i) { return i >= 0 && i < (int)open_.size() ? open_[i]->session->localId : std::string(); };
+    std::string activeId = idAt(active_), selectId = idAt(selectTab_);
+    for (auto& id : ids)
+        if (int idx = indexOfConversation(id); idx >= 0) closeConversation(idx);
+    // Les index ont bougé : mêmes conversations affichées.
+    if (int i = indexOfConversation(activeId); i >= 0) active_ = i;
+    if (selectTab_ >= 0) selectTab_ = indexOfConversation(selectId);
+}
+
 bool App::orchKeepsAlive(const OpenConversation& oc) const {
     if (!orch_ || isOrchBrain(oc.session->localId)) return false;
     if (!(orch_->running() || orch_->state == claude::OrchState::Paused)) return false;
@@ -1446,9 +1525,9 @@ void App::releaseHiddenTabs() {
     }
 }
 
-void App::saveConversation(OpenConversation& oc) {
+void App::saveConversation(OpenConversation& oc, bool evenEmpty) {
     auto& s = *oc.session;
-    if (s.entries.empty()) return;
+    if (s.entries.empty() && !evenEmpty) return;
     ws::Folder* f = folderOf(oc);
     if (!f) {
         f = defaultFolder();
@@ -1564,6 +1643,7 @@ void App::requestRecap(const std::string& convId) {
         if (j->target == convId) return;  // déjà en cours
     std::vector<claude::Entry> entries;
     std::string title, folderPath, cwd;
+    bool confidential = false;
     OpenConversation* openOc = nullptr;
     for (auto& oc : open_)
         if (oc->session->localId == convId) openOc = oc.get();
@@ -1572,7 +1652,10 @@ void App::requestRecap(const std::string& convId) {
         entries = openOc->session->entries;
         title = openOc->session->title;
         cwd = openOc->session->cwd;
-        if (auto* f = folderOf(*openOc)) folderPath = f->displayPath();
+        if (auto* f = folderOf(*openOc)) {
+            folderPath = f->displayPath();
+            confidential = folderConfidential(f);
+        }
     } else {
         auto [folder, meta] = workspace_.findConversation(convId);
         if (!meta) return;
@@ -1584,6 +1667,7 @@ void App::requestRecap(const std::string& convId) {
         title = meta->title;
         cwd = tmp.cwd;
         folderPath = folder->displayPath();
+        confidential = folderConfidential(folder);
     }
     if (entries.size() < 2) {
         toast("Conversation trop courte pour un récap.");
@@ -1614,6 +1698,7 @@ void App::requestRecap(const std::string& convId) {
         toast("Récap prêt : " + util::truncateUtf8(m.title, 50));
     };
     std::string prompt = claude::conversationRecapPrompt(title, folderPath, claude::transcriptToMarkdown(entries, 300));
+    routeOneShot(*job, prov::Role::Recap, settings_.recapModel, confidential);  // récaps : comptes gratuits selon la politique
     if (job->start(claudeExe_, settings_.recapModel, prompt, cwd)) jobs_.push_back(std::move(job));
 }
 
@@ -1667,13 +1752,17 @@ OpenConversation* App::replaceConversation(const std::string& convId, ws::Folder
     oc->meta.continues = convId;  // panneau Projets : la nouvelle session est la suite de l'ancienne
     oc->injectContext = true;  // notes, synthèses et récaps du dossier — dont celui de l'ancienne conversation
     std::string nid = s.localId;
-    saveConversation(*oc);
+    // Écrite tout de suite, même sans message : l'orchestrateur la référence (brainConvId, agentConv) dès maintenant,
+    // et un arrêt avant son premier message la rendrait introuvable au prochain lancement.
+    saveConversation(*oc, true);
     if (old) {
         old->meta.status = "done";
         old->meta.pinned = false;
         saveConversation(*old);
-        int idx = indexOfConversation(convId);
-        if (idx >= 0) closeConversation(idx);  // libère son processus ; elle reste dans l'espace de travail
+        old->hiddenTab = true;
+        // Libère son processus (elle reste dans l'espace de travail) — à la frame suivante : l'appelant peut encore
+        // la tenir (message retenu pour le récap de l'orchestrateur, envoyé depuis son éditeur).
+        closeConversationLater(convId);
     }
     // Les index ont bougé : la conversation affichée reste la même (ou devient la nouvelle si c'était l'ancienne).
     int keep = indexOfConversation(activeId == convId ? nid : activeId);
@@ -1825,6 +1914,7 @@ void App::runFolderSynthesis(ws::Folder* f) {
     std::string cwd = f->effectiveCwd();
     std::error_code ec;
     if (cwd.empty() || !fs::is_directory(util::pathFromUtf8(cwd), ec)) cwd = util::pathToUtf8(util::homeDir());
+    routeOneShot(*job, prov::Role::Recap, settings_.recapModel, folderConfidential(f));
     if (job->start(claudeExe_, settings_.recapModel, claude::folderRecapPrompt(f->displayPath(), recaps), cwd))
         jobs_.push_back(std::move(job));
 }
@@ -1977,6 +2067,7 @@ void App::handleGlobalShortcuts() {
         page_ = page_ == 2 ? 0 : 2;
     }
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_4, g)) page_ = page_ == 3 ? 0 : 3;
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_5, g)) page_ = page_ == 4 ? 0 : 4;
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D, g)) {
         if (dash_) closeDashboardWindow();
         else openDashboardWindow();

@@ -359,6 +359,9 @@ void App::drawUsagePanel() {
         }
     }
 
+    // --- Autres comptes d'IA (gratuits, locaux, payants, autres abonnements) ---------------------------------------
+    drawAccountsUsageSection();
+
     // --- En arrière-plan -----------------------------------------------------------------------------------------
     int busyN = 0;
     for (auto& o : open_)

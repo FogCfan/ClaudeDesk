@@ -85,6 +85,7 @@ bool ClaudeSession::startProcess() {
         args.insert(args.end(), {"--settings", json{{"outputStyle", config.outputStyle}}.dump()});
 
     process_ = std::make_unique<Process>();
+    if (envProvider) process_->extraEnv = envProvider(*this);
     if (!process_->start(claudeExe, args, cwd)) {
         addSystemNote(process_->error(), true);
         process_.reset();
@@ -157,6 +158,7 @@ void ClaudeSession::send(const std::string& text, const std::vector<ImageAttachm
 void ClaudeSession::interrupt() {
     if (!processRunning() || state != SessionState::Busy) return;
     sendControl("interrupt");
+    ++interruptCount;
     permissions.clear();
     statusText = "Interruption…";
 }
@@ -616,6 +618,9 @@ void ClaudeSession::handleResult(const json& j, double now) {
     limitText_.clear();
     const bool limited = !limitWin.empty();
     if (limited) refusedAs = ModelAccess::Unknown;
+    // Passerelle des comptes d'IA sans compte disponible : marqueur « [ClaudeDesk] » dans l'erreur.
+    const bool unavailable = isError && !authError && !limited && jstr(j, "result").find("[ClaudeDesk]") != std::string::npos;
+    if (unavailable) refusedAs = ModelAccess::Unknown;
     const bool refused = refusedAs != ModelAccess::Unknown;
 
     lastTurnCostUsd = ts.costUsd;
@@ -624,7 +629,7 @@ void ClaudeSession::handleResult(const json& j, double now) {
     stats.apiSeconds += jint(j, "duration_api_ms") / 1000.0;
     // Un tour refusé faute de connexion n'est pas une réponse : il ne compte pas (l'orchestrateur renverra le
     // message après la reconnexion au lieu de prendre l'erreur pour le travail de l'agent).
-    if (!authError && !refused && !limited) {
+    if (!authError && !refused && !limited && !unavailable) {
         stats.turns++;
         stats.turnHistory.push_back(ts);
         if (stats.turnHistory.size() > 400) stats.turnHistory.erase(stats.turnHistory.begin());
@@ -644,6 +649,13 @@ void ClaudeSession::handleResult(const json& j, double now) {
                           (limitWin == "seven_day" ? "hebdomadaire" : "de la session de 5 h") + " atteinte" +
                           (when.empty() ? "." : " (réinitialisation : " + util::trim(when) + ")."),
                       true);
+    } else if (unavailable) {
+        providerUnavailable = true;
+        providerError = jstr(j, "result");
+        if (size_t p = providerError.find("[ClaudeDesk]"); p != std::string::npos) providerError = providerError.substr(p + 13);
+        if (size_t e = providerError.find("\"}"); e != std::string::npos) providerError.resize(e);
+        providerError = util::trim(providerError);
+        addSystemNote(util::truncateUtf8(providerError, 300), true);
     } else if (refused) {
         modelRefused = refusedAs;
         modelRefusedName = !config.model.empty() ? config.model : activeModel;
@@ -671,8 +683,10 @@ void ClaudeSession::handleResult(const json& j, double now) {
         authFailed = false;
         modelRefused = ModelAccess::Unknown;
         usageLimited.clear();
+        providerUnavailable = false;
     }
     if (authError && onAuthError) onAuthError(*this);
+    if (unavailable && onProviderUnavailable) onProviderUnavailable(*this);
     if (limited && onUsageLimit) onUsageLimit(*this);
     if (refused && onModelRefused) onModelRefused(*this);
     if (onTurnFinished) onTurnFinished(*this);
@@ -693,6 +707,8 @@ bool ClaudeSession::resendLast(const std::string& note) {
     stop();
     authFailed = false;
     usageLimited.clear();
+    providerUnavailable = false;  // renvoyé (ex. sur Claude après un refus de la passerelle) : plus en erreur
+    providerError.clear();
     if (!note.empty()) addSystemNote(note);
     lastUserText_ = text;
     lastUserImages_ = images;

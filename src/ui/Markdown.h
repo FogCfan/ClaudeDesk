@@ -36,4 +36,31 @@ void renderRichText(std::string_view text, const MdStyle& style, float wrapRight
 // Bloc de texte sélectionnable (InputTextMultiline en lecture seule, hauteur auto).
 void selectableText(const char* id, const std::string& text, float width, ImFont* font = nullptr);
 
+// --- Sélection à la souris dans le texte rendu (comme une page web) -------------------------------------------
+// Entre selBegin et selEnd, chaque morceau de texte dessiné par le Markdown (ou par selText) est mémorisé avec sa
+// position : glisser sélectionne, double-clic = mot, triple-clic = paragraphe, Ctrl+A = tout le bloc, Ctrl+C copie,
+// Échap ou un clic ailleurs efface. Une sélection appartient à un seul bloc (`owner`, ex. l'index du message).
+struct TextSelection {
+    int owner = -1;           // bloc sélectionné, -1 : aucun
+    int aRun = 0, aOff = 0;   // ancre (morceau, octet)
+    int bRun = 0, bOff = 0;   // point courant
+    bool dragging = false;
+    std::string text;         // texte sélectionné, recalculé à chaque image où le bloc est rendu
+    bool active() const { return owner >= 0 && !text.empty(); }
+    void clear() {
+        owner = -1;
+        dragging = false;
+        text.clear();
+    }
+};
+// Appelés dans la fenêtre qui fait défiler les blocs, sous un PushID propre au bloc.
+void selBegin(TextSelection* sel, int owner);
+bool selEnd();  // vrai : la sélection vient d'être copiée (Ctrl+C)
+// TextUnformatted d'une seule ligne, mémorisé pour la sélection.
+void selText(const char* b, const char* e = nullptr);
+// Texte de plusieurs lignes, coupé à `wrapRight` (x écran ; FLT_MAX : pas de retour à la ligne), sélectionnable.
+void selTextWrapped(std::string_view text, float wrapRight);
+// Séparateur avant le prochain morceau dans le texte copié : 1 = retour à la ligne, 2 = tabulation (cellule).
+void selBreak(int kind = 1);
+
 }  // namespace ui

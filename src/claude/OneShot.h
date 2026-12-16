@@ -26,6 +26,8 @@ public:
     // --thinking-display (option cachée de la CLI, vérifiée en 2.1.332) : « summarized » = résumé de la réflexion
     // envoyé en direct (thinking_delta) ; sans elle, les blocs de réflexion arrivent vides.
     std::string thinkingDisplay;
+    std::vector<EnvOverride> extraEnv;  // compte d'IA (passerelle…) : environnement propre à ce processus
+    std::string account;                // compte qui sert l'appel (journal, équivalent Claude)
 
     void cancel();  // arrête le processus ; onDone est appelé avec l'erreur « Annulé »
 
