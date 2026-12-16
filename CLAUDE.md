@@ -110,6 +110,20 @@ Code, commentaires et textes d'interface en **français**.
   rafraîchi toutes les 2 s ; une instance lancée sur le MÊME dossier de données dépose `arriere-plan.reveil` et se
   ferme (l'autre rouvre sa fenêtre). Conversations coupées par « Sauvegarder » : `Settings::resumeConversations`.
   Tests : `--panel quitter` (capture), `--close interrompre|fond|sauver` (choix appliqué sans souris)).
+  Interrompre UN agent : bouton « Arrêter » de sa carte (équipe), menu du panneau Projets, Fichier › Arrêter les agents ›
+  Interrompre un agent → fenêtre `drawAgentStopDialog` (raison facultative) → `Orchestrator::interruptAgent` ; le cerveau
+  le peut aussi par `@@INTERROMPRE <agent> [| raison] … @@FIN` (réglage `brainInterrupts`, défaut oui). Tâche marquée
+  `stopNote`/`stopBy`, relevée par `collectStopped` dès que le tour s'arrête (processus arrêté par `forceStop` après 30 s
+  sans effet), JAMAIS intégrée (`integ.finish` → sauvegarde orch/rejet/…) ; tâches en file annulées. Une tâche coupée
+  depuis sa conversation (Échap) est reconnue par `ClaudeSession::interruptCount` et traitée de même. Capture :
+  `--panel orchestrator:arreter`.
+  Demandes d'autorisation des agents (ce que leur mode, même « auto », renvoie à `can_use_tool`) :
+  `OrchestratorSettings::agentApprovals` "ask" | "edits" (défaut : Edit/Write/MultiEdit/NotebookEdit accordés) | "all",
+  appliqué par `App::autoApproveAgents` (tâches en cours seulement, avant `orch_->tick`), chaque accord au journal ;
+  hors "ask", une AskUserQuestion d'agent est refusée avec `kAgentAloneAnswer` (décider seul, le signaler au compte
+  rendu). Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus. ⚠ « Auto mode is
+  unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage
+  de ClaudeDesk n'y peut rien.
   `DesignerPanel` (page 3 « Designer », Ctrl+4 : Décrire → Clarifier → Ajuster → Créer ; brouillon `designer.json`).
 - **Modes d'économie slow / ultra low** (branche `feature/local-modes`, docs `docs/local-modes/` : 00 architecture,
   01 plan, 02 utilisation, 03 démo et banc) : modèle local Qwen via llama-server (`C:\llm`, 127.0.0.1 seulement).
@@ -122,6 +136,20 @@ Code, commentaires et textes d'interface en **français**.
   --margin --reserve --horizon --budget`. Banc sans quota : `CLAUDEDESK_LANE_BENCH=<modèle> desk_tests -tc="banc de la voie*"`.
   ⚠ Avec `ANTHROPIC_API_KEY` dans l'environnement et la facturation sur « auto », une instance de test facture la clé
   API (pas de fenêtre de 5 h) : `"authMode": "subscription"` dans son settings.json.
+- `src/providers` — **comptes d'IA multiples** (spec `docs/multi-fournisseurs/00-spec.md`, inspiré de free-claude-code) :
+  `Catalog` (fournisseurs, niveaux haiku/sonnet/opus, prix de référence), `Accounts` (`AccountBook` : comptes,
+  abonnements, `RoutingPolicy` ; `<data>/accounts.json`, clés `<data>/accounts/<id>.key` en DPAPI), `Ledger` (usage par
+  compte, pauses, quotas ; `<data>/accounts-usage.json`), `Translate` (Messages ⇄ Chat Completions, flux SSE),
+  `Upstream_win` (WinHTTP) / `Upstream_curl` (macOS), `Gateway` (passerelle 127.0.0.1 : routes, secours, pauses ;
+  plus aucun compte → 400 marqué `[ClaudeDesk]`), `Router` (politique, niveaux, confidentialité, voies), `Hub` (façade :
+  environnement d'un processus, usage des autres comptes Claude, journal). Environnement par processus :
+  `ClaudeSession::envProvider`, `OneShot::extraEnv` → `Process::extraEnv`. App : `src/ui/AccountsPanel.cpp` (page 4
+  « Comptes », Ctrl+5 ; `sessionEnvironment`, `onProviderUnavailable` → renvoi sur Claude différé dans `tickAccounts`,
+  `accountTurnFinished` : coût d'un tour passé par la passerelle = équivalent Claude, JAMAIS compté dans ApiBudget ;
+  `routeOneShot` pour les récaps ; `orchPrepareAccount`/`orchLanesNote` pour l'orchestrateur, `voie=` dans
+  `@@DELEGUER`). `SessionConfig::account` ("" = auto), `Folder::confidential` (menu du projet). Captures :
+  `--panel comptes[:comptes|:abonnements|:routage|:journal|:ajout|:fiche]`. Banc sans quota : faux fournisseur
+  `docs/multi-fournisseurs/banc/faux_fournisseur.py` + compte `ollama` pointé dessus dans une instance isolée.
 - `src/workspace` — `Workspace` : vrais dossiers + `_dossier.json` + `*.conv.json`, corbeille, `buildContext`
 - `src/util` — chemins, chaînes, fichiers
 - `tests/` — doctest (`desk_tests`) : protocole, workspace, chaînes, modèles

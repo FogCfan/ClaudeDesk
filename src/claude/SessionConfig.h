@@ -25,6 +25,10 @@ struct SessionConfig {
     std::string extraArgs;              // options supplémentaires, séparées par des espaces
     std::string outputStyle;            // "" / default, Concise, Explanatory, Learning…
     bool chrome = false;
+    // Compte d'IA qui sert la conversation (src/providers) : "" = automatique (politique de routage), "claude" = compte
+    // Claude par défaut, sinon l'id d'un compte. Changer de compte relance le processus (--resume) : l'historique de la
+    // session est local, il suit.
+    std::string account;
 
     // Options qui exigent un redémarrage du processus pour être appliquées
     // (le modèle et le mode, eux, se changent à chaud).

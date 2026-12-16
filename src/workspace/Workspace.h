@@ -62,6 +62,10 @@ struct Folder {
     // Projets : type de projet (claude/ProjectKind : software, concept, data, document, hybrid ; vide = non précisé,
     // traité comme un logiciel pour les projets d'avant les types).
     std::string projectKind;
+    // Projet confidentiel : ses conversations ne partent jamais vers un compte d'IA qui peut se servir des données
+    // (offres gratuites qui entraînent leurs modèles) ni vers un compte non approuvé — seulement Claude, les comptes
+    // locaux et ceux marqués « de confiance » (src/providers/Router).
+    bool confidential = false;
     Folder* parent = nullptr;
     std::vector<std::unique_ptr<Folder>> children;
     std::vector<ConversationMeta> conversations;

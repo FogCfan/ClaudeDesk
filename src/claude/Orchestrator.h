@@ -42,6 +42,9 @@ struct Delegation {
     std::string branch;  // isolation : branche nommée (`branche=exp/x`) où la tâche travaille, sans fusion
     std::string model;   // demandé par le cerveau (« opus »…), vide = défaut
     std::string effort;  // low … max, vide = défaut
+    // Compte d'IA (`voie=` ou `compte=`) : "" / auto = routage de ClaudeDesk, "claude", "gratuit", "local", ou le nom
+    // d'un compte (src/providers).
+    std::string lane;
     // Tâche typée (@@TACHE_LOCALE) : son id et son type ; `rejected` = refusée par la validation (motif).
     std::string localId, localType, rejected;
     std::vector<std::string> localDeps;  // tâches typées préalables (depends_on)
@@ -61,8 +64,15 @@ struct NewAgent {
     std::string notes;  // fiche de rôle : mission, fichiers possédés, frontières avec les autres agents
 };
 
+// @@INTERROMPRE <agent> … @@FIN : le cerveau arrête la tâche en cours (ou en file) d'un agent ; le corps donne la raison.
+struct AgentInterrupt {
+    std::string agent;
+    std::string reason;
+};
+
 struct Directives {
     std::vector<Delegation> delegations;
+    std::vector<AgentInterrupt> interrupts;  // @@INTERROMPRE
     std::vector<NewAgent> newAgents;
     bool finished = false;
     std::string summary;                   // @@TERMINE
@@ -78,7 +88,7 @@ struct Directives {
     std::vector<std::string> localTaskErrors;  // blocs @@TACHE_LOCALE illisibles
     bool empty() const {
         return delegations.empty() && newAgents.empty() && localTasks.empty() && localTaskErrors.empty() && !finished &&
-               !needHuman && !pause && !push;
+               !needHuman && !pause && !push && interrupts.empty();
     }
 };
 
@@ -155,10 +165,22 @@ struct ParticipantStatus {
     int64_t contextTokens = 0;  // jetons du contexte au dernier appel API (0 = inconnu)
     int64_t lastTurnAt = 0;     // fin du dernier tour (secondes Unix ; 0 = jamais) : au-delà du TTL, le cache est perdu
     std::string model;          // modèle actuel de la conversation (alias ou identifiant ; "" = inconnu)
+    std::string account;        // compte d'IA qui sert la conversation ("" = Claude par défaut)
+    bool freeAccount = false;   // compte gratuit ou local : son coût est fictif (équivalent Claude), hors budget
+    // Interruptions demandées dans cette conversation depuis son ouverture (Échap, bouton Arrêter, ClaudeDesk) : une
+    // hausse pendant une tâche sans garde-fou ni @@INTERROMPRE = l'humain l'a coupée depuis la conversation.
+    int interrupts = 0;
+    std::string pendingTool;  // outil de la première demande d'autorisation en attente, et son résumé
     std::string effort;         // effort actuel ("" = défaut)
     int apiCalls = 0;           // appels API cumulés (un tour d'agent = souvent des dizaines d'appels)
     int64_t cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0;  // cumulés
 };
+
+// Réponse automatique à une demande d'autorisation d'un agent (OrchestratorSettings::agentApprovals).
+enum class AgentApproval { Ask, Allow, AnswerAlone };
+AgentApproval agentApprovalFor(const std::string& policy, const std::string& toolName);
+bool isFileEditTool(const std::string& toolName);  // Edit, Write, MultiEdit, NotebookEdit
+extern const char* const kAgentAloneAnswer;        // réponse renvoyée à une question d'agent (AnswerAlone)
 
 struct AgentInfo {
     std::string name;   // nom du thème
@@ -174,6 +196,8 @@ struct SendOptions {
     bool lean = false;
     // Agent équipé du navigateur (--chrome : outils Claude in Chrome) pour vérifier visuellement des pages web.
     bool chrome = false;
+    std::string lane;    // compte d'IA demandé (Delegation::lane)
+    bool brain = false;  // message au cerveau (le routage le garde sur Claude selon la politique)
 };
 
 class OrchestratorHost {
@@ -205,6 +229,8 @@ public:
     virtual std::string rotate(const std::string& /*agent*/, const std::string& /*convId*/) { return {}; }
     // Interrompt le tour en cours (garde-fou d'une tâche qui s'emballe).
     virtual void interrupt(const std::string& /*convId*/) {}
+    // Arrêt du processus de la conversation (une interruption restée sans effet) ; il repart au prochain message.
+    virtual void forceStop(const std::string& /*convId*/) {}
     // Fichiers modifiés dans cette conversation depuis `since` (fileEditsSince) : ClaudeDesk signale au cerveau les
     // modifications faites par d'autres agents pendant une tâche (tests passés sur du code qui changeait, conflits).
     virtual std::vector<FileEdit> editsSince(const std::string& /*convId*/, int64_t /*since*/) { return {}; }
@@ -228,6 +254,9 @@ public:
     virtual void refreshUsage() {}
     // Commandes git et de vérification de l'isolation des agents (worktrees) ; nullptr = isolation indisponible.
     virtual CommandRunner* gitRunner() { return nullptr; }
+    // Comptes d'IA disponibles pour les agents (src/providers) : texte joint aux notes de budget du cerveau, pour qu'il
+    // puisse choisir `voie=`. "" = seul Claude.
+    virtual std::string lanesNote() { return {}; }
 };
 
 // Nom d'agent proposé par le cerveau, nettoyé (décorations Markdown, caractères interdits dans un nom de dossier,
@@ -248,6 +277,9 @@ struct OrchestratorSettings {
     // Équipe évolutive : le cerveau peut créer un agent (@@NOUVEL_AGENT) quand un besoin durable n'est couvert par
     // personne — un nouveau thème du projet, sa fiche de rôle en notes. Plafonné par maxAgents (0 = sans plafond).
     bool allowNewAgents = true;
+    // Le cerveau peut interrompre la tâche d'un agent (@@INTERROMPRE) : devenue inutile, partie dans une mauvaise
+    // direction, ou qui s'emballe. Son travail partiel n'est pas intégré.
+    bool brainInterrupts = true;
     int maxAgents = 12;
     // Vérification visuelle : un changement visible (interface, page, graphique) est livré avec une capture PNG
     // (dossier _captures/ du dépôt, ignoré par git), que l'agent contrôle et que le cerveau peut ouvrir avec Read
@@ -273,6 +305,11 @@ struct OrchestratorSettings {
     // de l'humain quand son arbre est propre (docs/worktrees/00-spec.md). Prime sur agentGit pour les agents.
     IsolationSettings isolation;
     std::string workerMode = "auto";   // mode de permission des agents
+    // Demandes d'autorisation des agents (ce que leur mode n'a pas tranché seul) : "ask" = l'humain décide,
+    // "edits" = modifications de fichiers acceptées d'office, "all" = tout accepté d'office. Hors "ask", une question
+    // d'agent (AskUserQuestion) lui est renvoyée : décider seul, ou la mettre dans **Reste / bloquant**. Les hooks
+    // (PreToolUse, ex. garde de la carte) et les refus du classifieur du mode auto s'appliquent toujours.
+    std::string agentApprovals = "edits";
     std::string brainMode = "auto";    // mode de permission du cerveau
 
     // Budget
@@ -405,6 +442,12 @@ struct OrchTask {
     int64_t cacheRead = 0, cacheWrite = 0, output = 0, contextEnd = 0;
     double cost = 0;            // coût de la tâche, en équivalent API ($), pour que le cerveau compare ses choix
     std::string guardNote;      // garde-fou déclenché (tâche interrompue) : pourquoi
+    // Interrompue à la demande de l'humain (carte de l'agent, conversation) ou du cerveau (@@INTERROMPRE) : raison,
+    // auteur ("humain" | "orchestrateur"), date ; `forced` : processus arrêté, l'interruption n'ayant pas suffi.
+    std::string stopNote, stopBy;
+    int64_t stopAt = 0;
+    bool forced = false;
+    int interruptsAtSend = 0;   // ParticipantStatus::interrupts à l'envoi (non sauvegardé)
     std::string localId, localType;  // tâche typée (@@TACHE_LOCALE), vide sinon
     std::vector<std::string> localDeps;  // envoyée seulement quand ces tâches typées ont réussi
     nlohmann::json localSpec;            // tâche typée complète (LocalTask::toJson)
@@ -429,6 +472,9 @@ struct OrchTask {
     int fixRounds = 0;
     std::string tests, integNote;
     std::string branch;         // branche nommée de la tâche (expérience) : committée là, pas fusionnée
+    std::string lane;           // compte d'IA demandé (`voie=`)
+    std::string account;        // compte qui a servi (affichage, compte rendu)
+    bool freeAccount = false;   // servi par un compte gratuit / local : coût hors budget
     std::string priorReport;    // compte rendu d'avant le renvoi pour correction (gardé en tête du compte rendu final)
     std::string waitReason;     // pourquoi la tâche n'est pas encore partie (affichage, non sauvegardé)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
@@ -538,6 +584,7 @@ public:
     // Après holdChatForRotation : vrai (une seule fois) quand le cerveau neuf peut recevoir le message.
     bool chatRotationReady(OrchestratorHost& h);
     bool chatRotationPending() const { return !chatRotateFrom_.empty(); }
+    bool brainRotating() const { return brainRotating_; }  // récap du cerveau en cours avant un compte rendu
     void cancelChatRotation() { chatRotateFrom_.clear(); }
 
     bool running() const;  // Thinking / Working / WaitingHuman / UsagePause
@@ -554,6 +601,14 @@ public:
     //    interruption ») et le dernier message de l'orchestrateur est renvoyé. forLaunch : reprise automatique au
     //    prochain lancement de ClaudeDesk (resumeOnLaunch).
     void interruptAll(OrchestratorHost& h);
+    // Journal de l'orchestration, depuis l'application (ex. autorisation accordée d'office à un agent).
+    void logEvent(OrchestratorHost& h, const std::string& text, bool important = false) { addLog(&h, text, important); }
+    // Interrompt la tâche en cours d'un agent (tour coupé, travail partiel non intégré) et annule celles en file ;
+    // le compte rendu part au cerveau avec la raison. `byBrain` : @@INTERROMPRE (sinon : l'humain).
+    // Renvoie "" si quelque chose a été interrompu, sinon pourquoi rien ne l'a été.
+    std::string interruptAgent(OrchestratorHost& h, const std::string& agent, const std::string& reason, bool byBrain);
+    // Une tâche de cet agent peut-elle être interrompue (en cours ou en file, hors intégration et voie locale) ?
+    bool canInterrupt(const std::string& agent) const;
     void finishThenPause(OrchestratorHost& h);
     void suspend(OrchestratorHost& h, bool forLaunch);
     bool draining() const { return draining_; }  // « laisser finir » : agents encore au travail pendant la pause
@@ -604,6 +659,10 @@ private:
     // Réponse du cerveau à un message direct de l'humain (équipe au travail) : appliquée si elle contient des directives.
     bool brainChatReply(OrchestratorHost& h);
     void collectTasks(OrchestratorHost& h);   // relève les tâches terminées (quel que soit l'état du cerveau)
+    void collectStopped(OrchestratorHost& h);  // tâches interrompues (humain, @@INTERROMPRE) : relevées dès l'arrêt
+    // `announce` : interruption pas encore annoncée au journal (coupée depuis la conversation de l'agent).
+    void finishStopped(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st, bool announce = false);
+    void applyInterrupts(OrchestratorHost& h, const Directives& d);  // @@INTERROMPRE du cerveau
     void tickIsolation(OrchestratorHost& h);  // intégrateur + résultats des intégrations (renvois, comptes rendus)
     bool isolationPaused_ = false;
     void refreshFiles(OrchestratorHost& h, OrchTask& t);  // fichiers modifiés par la tâche jusqu'ici
@@ -714,6 +773,7 @@ private:
     int64_t limitUntil_ = 0;   // limite d'usage atteinte (refus reçu) : pas de reprise avant cette date
     // Dernier état connu du quota (pour informer le cerveau)
     double quota5h_ = -1, quota7d_ = -1;
+    std::string lanesNote_;  // comptes d'IA disponibles (OrchestratorHost::lanesNote), relevé avec le quota
     int64_t reset5h_ = 0, snapNow_ = 0;
     void snapshotQuota(OrchestratorHost& h);
     void beginWindow(double usage);  // nouvelle session de 5 h : budget recalculé sur ce qui reste

@@ -1,6 +1,9 @@
 #include "ui/Markdown.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cfloat>
+#include <cmath>
 #include <cstring>
 
 #include <imgui.h>
@@ -11,6 +14,24 @@
 #include "util/Strings.h"
 
 namespace ui {
+
+// --- Sélection (état de l'image en cours) ---------------------------------------
+namespace {
+struct SelRun {
+    std::string text;
+    ImVec2 pos;
+    float w = 0, h = 0;
+    ImFont* font = nullptr;
+    float size = 0;
+    int brk = 0;  // séparateur avant ce morceau (0, 1 = ligne, 2 = tabulation)
+    ImDrawList* dl = nullptr;
+    ImVec4 clip;
+};
+TextSelection* g_sel = nullptr;
+int g_owner = -1;
+std::vector<SelRun> g_runs;
+int g_break = 0;
+}  // namespace
 
 // --- Analyse ------------------------------------------------------------------
 
@@ -229,6 +250,7 @@ void renderRichText(std::string_view text, const MdStyle& st, float wrapRight) {
             if (s[i] == '\n') {
                 if (atLineStart) ImGui::NewLine();
                 atLineStart = true;
+                selBreak(1);
                 ++i;
                 continue;
             }
@@ -258,7 +280,7 @@ void renderRichText(std::string_view text, const MdStyle& st, float wrapRight) {
                                                           wrapRight - lineStartX);
                 if (cut <= tok.data()) cut = tok.data() + 1;
                 ImGui::PushStyleColor(ImGuiCol_Text, color);
-                ImGui::TextUnformatted(tok.data(), cut);
+                selText(tok.data(), cut);
                 ImGui::PopStyleColor();
                 tok.remove_prefix(cut - tok.data());
                 word = tok;
@@ -273,7 +295,7 @@ void renderRichText(std::string_view text, const MdStyle& st, float wrapRight) {
                                                           col(pal.codeBg), 3.0f);
             }
             ImGui::PushStyleColor(ImGuiCol_Text, color);
-            ImGui::TextUnformatted(tok.data(), tok.data() + tok.size());
+            selText(tok.data(), tok.data() + tok.size());
             ImGui::PopStyleColor();
             if (sg.kind == Link) {
                 ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
@@ -282,7 +304,9 @@ void renderRichText(std::string_view text, const MdStyle& st, float wrapRight) {
                     ImGui::GetWindowDrawList()->AddLine(ImVec2(mn.x, mx.y - 1), ImVec2(mn.x + wordW, mx.y - 1), col(color));
                     ImGui::SetTooltip("%s", sg.url.c_str());
                 }
-                if (ImGui::IsItemClicked()) util::openInShell(sg.url);
+                if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(0) && !ImGui::IsMouseDragPastThreshold(0) &&
+                    !(g_sel && g_sel->active()))
+                    util::openInShell(sg.url);
             }
             lastMaxX = ImGui::GetItemRectMax().x;
             atLineStart = false;
@@ -315,14 +339,12 @@ static void codeBlock(const MdBlock& b, const MdStyle& st, int id) {
     if (st.mono) ImGui::PushFont(st.mono, ImGui::GetStyle().FontSizeBase * 0.84f);
     ImGui::PushStyleColor(ImGuiCol_Text, pal.codeText);
     if (st.wrapCode) {
-        ImGui::PushTextWrapPos(start.x + width - pad - ImGui::GetWindowPos().x);
-        ImGui::TextUnformatted(b.text.c_str());
-        ImGui::PopTextWrapPos();
+        selTextWrapped(b.text, start.x + width - pad);
     } else {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
         ImGui::BeginChild("code", ImVec2(width - pad * 2, 0), ImGuiChildFlags_AutoResizeY,
                           ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoBackground);
-        ImGui::TextUnformatted(b.text.c_str());
+        selTextWrapped(b.text, FLT_MAX);
         ImGui::EndChild();
         ImGui::PopStyleColor();
     }
@@ -370,6 +392,7 @@ static void table(const MdBlock& b, const MdStyle& st, int id) {
                 ImGui::TableSetColumnIndex(c);
                 if (c >= (int)cells[r].size()) continue;
                 float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+                selBreak(c == 0 ? 1 : 2);
                 if (r == 0 && st.bold) ImGui::PushFont(st.bold, 0.0f);
                 renderRichText(cells[r][c], st, right);
                 if (r == 0 && st.bold) ImGui::PopFont();
@@ -386,6 +409,7 @@ void renderMarkdown(const std::vector<MdBlock>& blocks, const MdStyle& st, int i
     for (size_t i = 0; i < blocks.size(); ++i) {
         const MdBlock& b = blocks[i];
         float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        selBreak(1);
         switch (b.type) {
             case MdBlock::Paragraph:
                 renderRichText(b.text, st, right);
@@ -413,7 +437,10 @@ void renderMarkdown(const std::vector<MdBlock>& blocks, const MdStyle& st, int i
                                                                 col(b.level == 0 ? pal.accent : pal.dim));
                     ImGui::Dummy(ImVec2(h * 0.75f, 0));
                 } else {
-                    ImGui::TextColored(pal.accent, "%s", b.number.c_str());
+                    ImGui::PushStyleColor(ImGuiCol_Text, pal.accent);
+                    std::string num = b.number + " ";
+                    selText(num.data(), num.data() + num.size());
+                    ImGui::PopStyleColor();
                 }
                 ImGui::SameLine(0, b.type == MdBlock::Bullet ? 0 : h * 0.3f);
                 renderRichText(b.text, st, right);
@@ -441,6 +468,248 @@ void renderMarkdown(const std::vector<MdBlock>& blocks, const MdStyle& st, int i
                 break;
         }
     }
+}
+
+// --- Sélection à la souris ------------------------------------------------------
+
+void selBreak(int kind) {
+    if (g_sel && (kind == 1 || g_break == 0)) g_break = kind;  // un saut de ligne l'emporte sur une tabulation
+}
+
+void selText(const char* b, const char* e) {
+    if (!e) e = b + std::strlen(b);
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::TextUnformatted(b, e);
+    if (!g_sel) return;
+    ImGuiWindow* w = ImGui::GetCurrentWindow();
+    SelRun r;
+    r.text.assign(b, e);
+    r.pos = pos;
+    r.w = ImGui::GetItemRectSize().x;
+    r.h = ImGui::GetItemRectSize().y;
+    r.font = ImGui::GetFont();
+    r.size = ImGui::GetFontSize();
+    r.brk = g_runs.empty() ? 0 : g_break;
+    r.dl = ImGui::GetWindowDrawList();
+    r.clip = w->ClipRect.ToVec4();
+    g_runs.push_back(std::move(r));
+    g_break = 0;
+}
+
+void selTextWrapped(std::string_view text, float wrapRight) {
+    // Très long (sortie d'outil « tout afficher ») : rendu direct, la copie entière reste possible.
+    if (text.size() > 200000) {
+        ImGui::PushTextWrapPos(wrapRight >= FLT_MAX ? -1.0f : wrapRight - ImGui::GetWindowPos().x);
+        ImGui::TextUnformatted(text.data(), text.data() + text.size());
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    const float x0 = ImGui::GetCursorScreenPos().x;
+    size_t i = 0;
+    while (true) {
+        size_t nl = text.find('\n', i);
+        std::string_view line = text.substr(i, nl == std::string_view::npos ? std::string_view::npos : nl - i);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        selBreak(1);
+        const char* b = line.data();
+        const char* e = b + line.size();
+        if (b == e) {
+            selText(b, e);  // ligne vide : garde sa hauteur et son saut de ligne dans la copie
+        } else {
+            while (b < e) {
+                const char* cut = e;
+                if (wrapRight < FLT_MAX) {
+                    ImGui::SetCursorScreenPos(ImVec2(x0, ImGui::GetCursorScreenPos().y));
+                    cut = ImGui::GetFont()->CalcWordWrapPosition(ImGui::GetFontSize(), b, e, std::max(10.0f, wrapRight - x0));
+                    if (cut <= b) {  // un seul caractère trop large
+                        cut = b + 1;
+                        while (cut < e && (*cut & 0xC0) == 0x80) ++cut;
+                    }
+                }
+                selText(b, cut);
+                b = cut;
+            }
+        }
+        if (nl == std::string_view::npos) break;
+        i = nl + 1;
+    }
+}
+
+namespace {
+
+// Octet du morceau sous l'abscisse x (frontière de caractère UTF-8 la plus proche).
+int offsetAt(const SelRun& r, float x) {
+    if (x <= r.pos.x) return 0;
+    if (x >= r.pos.x + r.w) return (int)r.text.size();
+    const char* s = r.text.c_str();
+    const char* end = s + r.text.size();
+    float prev = 0;
+    for (const char* p = s; p < end;) {
+        const char* n = p + 1;
+        while (n < end && (*n & 0xC0) == 0x80) ++n;
+        float wx = r.font->CalcTextSizeA(r.size, FLT_MAX, 0.0f, s, n).x;
+        if (r.pos.x + wx >= x) return (int)((x - r.pos.x - prev < wx - (x - r.pos.x)) ? p - s : n - s);
+        prev = wx;
+        p = n;
+    }
+    return (int)r.text.size();
+}
+
+// Morceau et octet sous la souris (le plus proche : au-dessus = début, en dessous = fin).
+std::pair<int, int> hitTest(const std::vector<SelRun>& runs, ImVec2 m) {
+    int best = 0;
+    float bestDy = FLT_MAX, bestDx = FLT_MAX;
+    for (int k = 0; k < (int)runs.size(); ++k) {
+        const SelRun& r = runs[k];
+        float dy = m.y < r.pos.y ? r.pos.y - m.y : m.y > r.pos.y + r.h ? m.y - (r.pos.y + r.h) : 0.0f;
+        float dx = m.x < r.pos.x ? r.pos.x - m.x : m.x > r.pos.x + r.w ? m.x - (r.pos.x + r.w) : 0.0f;
+        if (dy < bestDy - 0.5f || (std::fabs(dy - bestDy) <= 0.5f && dx < bestDx)) {
+            best = k;
+            bestDy = dy;
+            bestDx = dx;
+        }
+    }
+    return {best, offsetAt(runs[best], m.x)};
+}
+
+bool isSpace(char c) { return c == ' ' || c == '\t'; }
+
+}  // namespace
+
+void selBegin(TextSelection* sel, int owner) {
+    g_sel = sel;
+    g_owner = owner;
+    g_runs.clear();
+    g_break = 0;
+}
+
+bool selEnd() {
+    TextSelection* sel = g_sel;
+    const int owner = g_owner;
+    g_sel = nullptr;
+    std::vector<SelRun> runs = std::move(g_runs);
+    g_runs.clear();
+    if (!sel || runs.empty()) return false;
+
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* win = ImGui::GetCurrentWindow();
+    ImGuiIO& io = ImGui::GetIO();
+    const ImGuiID id = ImGui::GetID("##textsel");
+    const int last = (int)runs.size() - 1;
+
+    ImRect bb(runs[0].pos, runs[0].pos);
+    for (auto& r : runs) bb.Add(ImRect(r.pos, ImVec2(r.pos.x + r.w, r.pos.y + r.h)));
+    bb.Expand(2.0f);
+    const ImVec2 m = io.MousePos;
+    bool hoverWin = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    bool inBox = hoverWin && bb.Contains(m);
+    bool overItem = g.HoveredId != 0 && g.HoveredId != id;  // bouton, lien… : leur clic d'abord
+    bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+
+    bool overText = false;
+    if (inBox && !overItem)
+        for (auto& r : runs)
+            if (ImRect(r.pos, ImVec2(r.pos.x + r.w, r.pos.y + r.h)).Contains(m)) overText = true;
+    bool mine = sel->owner == owner;
+    if (overText || (mine && sel->dragging)) ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+
+    if (ImGui::IsMouseClicked(0) && !popup) {
+        if (inBox && !overItem) {
+            auto [r, o] = hitTest(runs, m);
+            int clicks = io.MouseClickedCount[0];
+            sel->owner = owner;
+            sel->dragging = false;
+            if (clicks == 2) {  // mot
+                const std::string& t = runs[r].text;
+                int a = std::min(o, (int)t.size()), b = a;
+                while (a > 0 && !isSpace(t[a - 1])) --a;
+                while (b < (int)t.size() && !isSpace(t[b])) ++b;
+                sel->aRun = sel->bRun = r;
+                sel->aOff = a;
+                sel->bOff = b;
+            } else if (clicks >= 3) {  // ligne / paragraphe : jusqu'aux sauts de ligne
+                int a = r, b = r;
+                while (a > 0 && runs[a].brk != 1) --a;
+                while (b < last && runs[b + 1].brk != 1) ++b;
+                sel->aRun = a;
+                sel->aOff = 0;
+                sel->bRun = b;
+                sel->bOff = (int)runs[b].text.size();
+            } else {
+                sel->aRun = sel->bRun = r;
+                sel->aOff = sel->bOff = o;
+                sel->dragging = true;
+            }
+            ImGui::SetActiveID(id, win);  // la souris est à nous : ni déplacement de fenêtre, ni autre élément
+            ImGui::FocusWindow(win);
+            mine = true;
+        } else if (mine) {
+            sel->clear();
+            return false;
+        }
+    }
+    if (!mine) return false;
+
+    if (sel->dragging) {
+        if (ImGui::IsMouseDown(0)) {
+            auto [r, o] = hitTest(runs, m);
+            sel->bRun = r;
+            sel->bOff = o;
+            if (g.ActiveId == id) ImGui::KeepAliveID(id);
+        } else {
+            sel->dragging = false;
+            if (g.ActiveId == id) ImGui::ClearActiveID();
+        }
+    }
+
+    bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !io.WantTextInput;
+    if (focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false)) {
+        sel->aRun = 0;
+        sel->aOff = 0;
+        sel->bRun = last;
+        sel->bOff = (int)runs[last].text.size();
+    }
+    if (focused && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        sel->clear();
+        return false;
+    }
+
+    // Bornes ordonnées, ramenées au contenu de cette image (il a pu changer : réponse en cours).
+    auto clampPos = [&](int& r, int& o) {
+        r = std::clamp(r, 0, last);
+        o = std::clamp(o, 0, (int)runs[r].text.size());
+    };
+    int sr = sel->aRun, so = sel->aOff, er = sel->bRun, eo = sel->bOff;
+    clampPos(sr, so);
+    clampPos(er, eo);
+    if (er < sr || (er == sr && eo < so)) {
+        std::swap(sr, er);
+        std::swap(so, eo);
+    }
+
+    std::string text;
+    const ImU32 hl = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
+    for (int k = sr; k <= er; ++k) {
+        const SelRun& r = runs[k];
+        int a = k == sr ? so : 0, b = k == er ? eo : (int)r.text.size();
+        if (k > sr && r.brk) text += r.brk == 2 ? '\t' : '\n';
+        if (b > a) text.append(r.text, a, b - a);
+        float x0 = r.pos.x + (a > 0 ? r.font->CalcTextSizeA(r.size, FLT_MAX, 0.0f, r.text.c_str(), r.text.c_str() + a).x : 0.0f);
+        float x1 = r.pos.x + r.font->CalcTextSizeA(r.size, FLT_MAX, 0.0f, r.text.c_str(), r.text.c_str() + b).x;
+        if (b == a && k > sr && k < er) x1 = x0 + r.size * 0.3f;  // ligne vide au milieu : un repère
+        if (x1 > x0) {
+            r.dl->PushClipRect(ImVec2(r.clip.x, r.clip.y), ImVec2(r.clip.z, r.clip.w), true);
+            r.dl->AddRectFilled(ImVec2(x0, r.pos.y), ImVec2(x1, r.pos.y + r.h), hl);
+            r.dl->PopClipRect();
+        }
+    }
+    sel->text = std::move(text);
+
+    if (focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false) && !sel->text.empty()) {
+        ImGui::SetClipboardText(sel->text.c_str());
+        return true;
+    }
+    return false;
 }
 
 void selectableText(const char* id, const std::string& text, float width, ImFont* font) {

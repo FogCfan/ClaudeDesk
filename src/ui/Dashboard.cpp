@@ -167,6 +167,21 @@ void App::drawPageSwitch() {
             ImGui::SetTooltip("Concevoir un projet et son équipe d'agents à partir d'une description (Ctrl+4)\n"
                               "● = Claude est en train de concevoir");
     }
+    {
+        // Comptes d'IA : un compte en pause après un refus (429…) ou sans clé se signale d'un point.
+        std::string al = "Comptes";
+        int64_t nowS = util::nowUnix();
+        int down = 0;
+        for (const prov::Account& a : hub_.book().accounts)
+            if (a.enabled && (hub_.ledger().health(a.id).cooldownUntil > nowS || !hub_.usable(a))) ++down;
+        if (down) al += "  ◌ " + std::to_string(down);
+        al += "###accountspage";
+        if (pageButton(al.c_str(), page_ == 4, "page4")) page_ = 4;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Comptes d'IA (Claude, gratuits, locaux, payants), budgets, abonnements et routage "
+                              "automatique des tâches (Ctrl+5)%s",
+                              down ? "\n◌ = comptes en pause ou à compléter" : "");
+    }
     if (pageButton(dash_ ? "⧉ Rattacher" : "⧉", false, "")) {
         if (dash_) closeDashboardWindow();
         else openDashboardWindow();

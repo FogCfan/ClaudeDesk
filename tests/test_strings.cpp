@@ -23,6 +23,12 @@ TEST_CASE("utilitaires texte") {
     CHECK(util::base64Encode({'M', 'a', 'n'}) == "TWFu");
     CHECK(util::base64Encode({'M', 'a'}) == "TWE=");
     CHECK(util::base64Encode({'M'}) == "TQ==");
+    CHECK(util::base64Decode("TWFu") == std::vector<uint8_t>{'M', 'a', 'n'});
+    CHECK(util::base64Decode("TWE=") == std::vector<uint8_t>{'M', 'a'});
+    CHECK(util::base64Decode("TQ==") == std::vector<uint8_t>{'M'});
+    std::vector<uint8_t> all(256);
+    for (int i = 0; i < 256; ++i) all[i] = (uint8_t)i;
+    CHECK(util::base64Decode(util::base64Encode(all)) == all);
     CHECK(util::humanTokens(12345) == "12,3 k");
     CHECK(util::newUuid().size() == 36);
     CHECK(util::unixFromIso("1970-01-01T00:01:00.000Z") == 60);
@@ -65,6 +71,11 @@ TEST_CASE("SessionConfig -> arguments") {
     CHECK_FALSE(d.needsRestartComparedTo(c));  // le modèle se change à chaud
     d.effort = "low";
     CHECK(d.needsRestartComparedTo(c));
+    claude::SessionConfig acc = c;
+    acc.account = "groq";
+    CHECK(acc.needsRestartComparedTo(c));  // autre compte d'IA = autre environnement
+    CHECK(nlohmann::json(acc).get<claude::SessionConfig>().account == "groq");
+    CHECK_FALSE(nlohmann::json(c).contains("account"));
 
     nlohmann::json j = c;
     auto back = j.get<claude::SessionConfig>();

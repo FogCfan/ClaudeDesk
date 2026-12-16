@@ -119,6 +119,19 @@ const Alias kModels[] = {{"haiku", "Haiku"}, {"sonnet", "Sonnet"}, {"opus", "Opu
 // Hôte : relie le moteur aux conversations de l'application
 // ---------------------------------------------------------------------------
 
+// « Bash : git status », « Edit : src/x.cpp » : une demande d'autorisation en une ligne (journal, compte rendu).
+std::string permissionSummary(const claude::PermissionRequest& p) {
+    std::string what;
+    for (const char* k : {"command", "file_path", "notebook_path", "path", "url", "pattern"})
+        if (p.input.is_object() && p.input.contains(k) && p.input[k].is_string()) {
+            what = p.input[k].get<std::string>();
+            break;
+        }
+    if (what.empty()) what = p.description;
+    what = util::firstLine(what, 140);
+    return what.empty() ? p.toolName : p.toolName + " : " + what;
+}
+
 class AppOrchHost : public claude::OrchestratorHost {
 public:
     explicit AppOrchHost(App& a) : app(a) {}
@@ -265,10 +278,14 @@ public:
             cfg.chrome = opt.chrome;
             s.applyConfig(cfg);
         }
+        // Compte d'IA de la tâche (voie demandée par le cerveau, sinon politique de routage) : relance si besoin.
+        app.orchPrepareAccount(*oc, opt.lane, opt.brain, opt.model);
         if (oc->meta.status.empty() || oc->meta.status == "idea") oc->meta.status = "active";
         if (!app.sendText(*oc, text, {}, false)) return false;  // plafond de dépenses API : l'orchestrateur se met en pause
         return s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
     }
+
+    std::string lanesNote() override { return app.orchLanesNote(); }
 
     claude::ParticipantStatus status(const std::string& id) override {
         claude::ParticipantStatus st;
@@ -277,7 +294,10 @@ public:
         auto& s = *oc->session;
         st.exists = true;
         st.busy = s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting || s.queuedMessages > 0;
+        // Tour refusé par la passerelle, renvoi sur Claude en attente : la tâche continue, ce n'est pas une fin.
+        if (app.fallbackPending(s.localId)) st.busy = true;
         st.needsHuman = !s.permissions.empty();
+        if (st.needsHuman) st.pendingTool = permissionSummary(s.permissions.front());
         st.stopped = s.state == claude::SessionState::Stopped;
         st.turns = s.stats.turns;
         st.costUsd = s.stats.costUsd;
@@ -290,6 +310,8 @@ public:
         st.cacheReadTokens = s.stats.cacheReadTokens;
         st.cacheWriteTokens = s.stats.cacheWriteTokens;
         st.outputTokens = s.stats.outputTokens;
+        st.interrupts = s.interruptCount;
+        st.account = app.orchAccountOf(s, &st.freeAccount);
         if (!st.busy) {
             st.lastText = claude::lastTurnText(s.entries);
             st.reportText = claude::finalTurnText(s.entries);
@@ -367,6 +389,10 @@ public:
             if (oc->session->state == claude::SessionState::Busy) oc->session->interrupt();
     }
 
+    void forceStop(const std::string& id) override {
+        if (OpenConversation* oc = find(id)) oc->session->stop(false);  // en arrière-plan : l'interface ne se fige pas
+    }
+
     void onEvent(const std::string& text, bool important) override {
         if (important) app.toast("Orchestrateur : " + text);
         if (OpenConversation* oc = find(app.orch_ ? app.orch_->brainConvId : std::string()))
@@ -432,6 +458,22 @@ bool App::loadOrchestrator(ws::Folder* project) {
             }
         }
     }
+    // Conversation du cerveau absente du disque (arrêt juste après une rotation, avant la correction qui l'écrit
+    // aussitôt) : on reprend la plus récente conversation « Orchestrateur » du projet, sinon la prochaine relance
+    // en crée une. Sans cela la page reste sur « introuvable » et on ne peut plus lui écrire.
+    if (!orch_->brainConvId.empty() && !workspace_.findConversation(orch_->brainConvId).second) {
+        const ws::ConversationMeta* best = nullptr;
+        for (auto& m : project->conversations)
+            if (m.title == "Orchestrateur" && (!best || m.updated > best->updated)) best = &m;
+        std::string lost = orch_->brainConvId;
+        orch_->brainConvId = best ? best->id : std::string();
+        orch_->changed = true;
+        toast("Conversation de l'orchestrateur " + lost.substr(0, 8) + " introuvable : " +
+                  (best ? "reprise de la plus récente (" + best->id.substr(0, 8) + ")."
+                        : std::string("une neuve sera créée à la relance.")),
+              true);
+        saveOrchestrator();
+    }
     orchSeenQuestion_ = orch_->questionSeq;
     return true;
 }
@@ -459,6 +501,40 @@ void App::orchestratorResume() {
     if (!orch_) return;
     AppOrchHost h(*this);
     orch_->resume(h);
+    saveOrchestrator();
+}
+
+void App::autoApproveAgents() {
+    if (!orch_) return;
+    const std::string policy = orch_->settings.agentApprovals;
+    if (policy != "edits" && policy != "all") return;
+    AppOrchHost h(*this);
+    for (auto& t : orch_->tasks) {
+        if (!t.sent || t.done || t.convId.empty()) continue;  // seulement les tâches en cours, pas vos discussions
+        OpenConversation* oc = nullptr;
+        for (auto& o : open_)
+            if (o->session->localId == t.convId) oc = o.get();
+        if (!oc || oc->session->permissions.empty()) continue;
+        auto& s = *oc->session;
+        const auto reqs = s.permissions;  // respondPermission retire la demande de la liste
+        for (auto& p : reqs) {
+            claude::AgentApproval a = claude::agentApprovalFor(policy, p.toolName);
+            if (a == claude::AgentApproval::Allow) {
+                s.respondPermission(p.requestId, true);
+                orch_->logEvent(h, "✓ " + t.agent + " : autorisé d'office — " + permissionSummary(p));
+            } else if (a == claude::AgentApproval::AnswerAlone) {
+                s.respondPermission(p.requestId, false, claude::kAgentAloneAnswer);
+                orch_->logEvent(h, t.agent + " posait une question : renvoyée à l'agent pour qu'il décide seul.");
+            }
+        }
+    }
+}
+
+void App::orchestratorInterruptAgent(const std::string& agent, const std::string& reason) {
+    if (!orch_) return;
+    AppOrchHost h(*this);
+    std::string err = orch_->interruptAgent(h, agent, reason, false);
+    if (!err.empty()) toast(agent + " : rien à interrompre — " + err + ".");
     saveOrchestrator();
 }
 
@@ -509,20 +585,28 @@ void App::orchestratorRefreshBrain() {
 bool App::orchestratorHoldChat(OpenConversation& oc, const std::string& text,
                                const std::vector<claude::ImageAttachment>& images) {
     if (!orch_) return false;
-    auto& s = *oc.session;
+    const std::string id = oc.session->localId;
     // Un message déjà retenu : les suivants attendent derrière lui (ordre conservé).
     if (orchHeldChat_.empty()) {
         AppOrchHost h(*this);
         if (orch_->holdChatForRotation(h).empty()) return false;
+        // Récap déjà à jour : la conversation neuve est créée sur-le-champ et reprend le brouillon de l'ancienne,
+        // qui contient encore ce message (sendDraft ne le vide qu'après) — il ne doit pas y réapparaître.
+        if (orch_->brainConvId != id)
+            if (OpenConversation* n = h.find(orch_->brainConvId); n && n->draft == text) {
+                n->draft.clear();
+                n->replaceDraft.clear();
+                n->hasReplace = true;
+            }
     }
-    orchHeldChat_.push_back({s.localId, text, images, now_});
+    orchHeldChat_.push_back({id, text, images, now_});
     pushActivity(oc, ActivityKind::Info, "Votre message partira après le récap de l'orchestrateur (cache expiré).");
     saveOrchestrator();
     return true;
 }
 
 void App::flushHeldBrainChat() {
-    if (orchHeldChat_.empty()) return;
+    if (orchHeldChat_.empty() || orchForcePreparing_) return;
     AppOrchHost h(*this);
     std::string target;
     if (!orch_->chatRotationPending()) {
@@ -533,6 +617,7 @@ void App::flushHeldBrainChat() {
         // Récap bloqué : mieux vaut un message cher qu'un message perdu.
         orch_->cancelChatRotation();
         target = orch_->brainConvId;
+        if (!orch_->brainRotating()) rotating_.erase(target);  // la prochaine rotation relancera son récap
         toast("Récap de l'orchestrateur trop long : votre message part dans la conversation actuelle.", true);
     } else {
         return;
@@ -604,6 +689,7 @@ void App::tickOrchestrator() {
         }
     }
     if (localRt_) localRt_->tick(util::nowUnix());
+    autoApproveAgents();  // avant le tick : une demande réglée d'office ne passe pas pour une attente de l'humain
     orch_->tick(h);
     flushHeldBrainChat();  // message direct retenu le temps du récap du cerveau
     // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
@@ -2029,6 +2115,12 @@ void App::drawOrchestratorSettings() {
                     o.changed = true;
                 }
             }
+            changedIf(ImGui::Checkbox("L'orchestrateur peut interrompre un agent", &o.settings.brainInterrupts));
+            ImGui::SameLine();
+            ui::helpMarker("Activé : l'orchestrateur peut arrêter la tâche d'un agent (@@INTERROMPRE) quand elle est\n"
+                           "devenue inutile, part dans une mauvaise direction ou s'emballe (durée, appels, coût).\n"
+                           "Le travail partiel n'est pas intégré ; le journal note chaque interruption et sa raison.\n"
+                           "Vous pouvez toujours interrompre un agent vous-même : bouton « Arrêter » de sa carte.");
             changedIf(ImGui::Checkbox("Comptes rendus au fil de l'eau", &o.settings.rollingReports));
             ImGui::SameLine();
             ui::helpMarker("Activé : dès qu'un agent termine alors que d'autres travaillent encore, l'orchestrateur reçoit\n"
@@ -2219,6 +2311,29 @@ void App::drawOrchestratorSettings() {
             }
             ImGui::SeparatorText("Permissions");
             modeCombo("Mode des agents", o.settings.workerMode);
+            {
+                // Ce que le mode des agents n'a pas tranché seul (fichier hors du dossier, commande jugée à confirmer…)
+                const char* items[] = {"Me demander", "Accepter les modifs", "Tout accepter"};
+                const char* ids[] = {"ask", "edits", "all"};
+                int cur = o.settings.agentApprovals == "ask" ? 0 : o.settings.agentApprovals == "all" ? 2 : 1;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Demandes des agents");
+                ui::sameLineIfFits(ImGui::GetFontSize() * 22);
+                if (ui::segmented("##approvals", &cur, items, 3)) {
+                    o.settings.agentApprovals = ids[cur];
+                    o.changed = true;
+                }
+                ImGui::SameLine();
+                ui::helpMarker("Quand un agent demande une autorisation (ce que son mode n'a pas décidé seul : un fichier\n"
+                               "hors de son dossier, une commande jugée à confirmer…) :\n"
+                               "  • Me demander : l'agent attend votre décision (conversation, tableau de bord).\n"
+                               "  • Accepter les modifs : les modifications de fichiers sont accordées d'office ;\n"
+                               "    les commandes attendent encore votre décision.\n"
+                               "  • Tout accepter : toute demande est accordée d'office.\n"
+                               "Hors « Me demander », une question d'agent lui est renvoyée : il décide seul et la signale\n"
+                               "dans son compte rendu. Chaque accord est noté au journal. Les refus du mode auto et des\n"
+                               "hooks du projet (garde-fous) restent des refus.");
+            }
             if (o.settings.brainReadOnly) {  // mode réellement appliqué (brainPermissionMode), réglage conservé
                 std::string forced = "dontAsk";
                 ImGui::BeginDisabled();
@@ -2425,6 +2540,10 @@ App::AgentView App::agentView(const std::string& name) {
                 break;
             default: v.label = "Intégration", v.icon = "◌", v.color = pal.link; break;
         }
+    } else if (t && t->sent && !t->done && !t->stopNote.empty()) {
+        spin("Interruption…", pal.warn);
+        v.since = t->stopAt;
+        v.detail = t->forced ? "processus arrêté" : t->stopNote;
     } else if (t && t->sent && !t->done) {
         if (st.needsHuman) v.label = "Vous attend", v.icon = "⚠", v.color = pal.warn, v.attention = true;
         else if (st.busy) {
@@ -2445,6 +2564,10 @@ App::AgentView App::agentView(const std::string& name) {
             v.label = "En file", v.icon = "◌", v.color = pal.link;
         }
         if (v.detail.empty()) v.detail = t->waitReason;
+    } else if (t && t->done && !t->stopNote.empty()) {
+        v.label = t->stopBy == "orchestrateur" ? "Interrompu par l'orchestrateur" : "Interrompu à votre demande";
+        v.icon = "✗", v.color = pal.warn;
+        v.detail = t->stopNote;
     } else if (t && t->failed) {
         v.label = !t->integNote.empty() ? "Échec d'intégration" : "Échec", v.icon = "✗", v.color = pal.err;
         if (!t->integNote.empty()) v.detail = "travail non intégré (sauvegardé avant sa prochaine tâche)";
@@ -2508,10 +2631,13 @@ void App::drawOrchestratorTeam(bool compact) {
         ImGui::BeginChild("##agent", ImVec2(cw, ch), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor(2);
-        // Nom + ouvrir
+        // Nom + arrêter (tâche en cours ou en file) + ouvrir
+        const bool stoppable = o.canInterrupt(chf->name);
+        const float btnPad = ImGui::GetStyle().FramePadding.x * 2;
+        const float stopW = stoppable ? ImGui::CalcTextSize("Arrêter").x + btnPad + ImGui::GetStyle().ItemSpacing.x : 0.0f;
         ImGui::PushFont(fontBold, 0.0f);
         std::string name = chf->name;
-        float nameW = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Ouvrir").x - ImGui::GetStyle().FramePadding.x * 2 - 8;
+        float nameW = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Ouvrir").x - btnPad - stopW - 8;
         while (name.size() > 4 && ImGui::CalcTextSize(name.c_str()).x > nameW) name = util::truncateUtf8(name, name.size() - 4);
         ImGui::TextUnformatted(name.c_str());
         ImGui::PopFont();
@@ -2523,7 +2649,16 @@ void App::drawOrchestratorTeam(bool compact) {
             ImGui::EndTooltip();
         }
         ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize("Ouvrir").x -
-                                                               ImGui::GetStyle().FramePadding.x * 2));
+                                                               btnPad - stopW));
+        if (stoppable) {
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
+            if (ImGui::SmallButton("Arrêter")) requestAgentStop(chf->name);
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Interrompre la tâche de cet agent (les autres continuent).\n"
+                                  "L'orchestrateur reçoit son compte rendu, marqué interrompu, avec votre raison.");
+            ImGui::SameLine();
+        }
         if (ImGui::SmallButton("Ouvrir")) {
             std::string id = v.convId.empty() ? host.openAgent(chf->name, {}) : v.convId;
             if (host.ensureOpen(id)) focusConversation(indexOfConversation(id));
@@ -2662,9 +2797,120 @@ void App::drawOrchestratorDiscussion() {
         ImGui::TextColored(pal.warn, "Conversation de l'orchestrateur introuvable.");
         return;
     }
-    ImGui::PushID(oc->session->localId.c_str());
+    // Bascule vers une conversation neuve (rotation de contexte) : elle doit se voir, pas seulement se lire.
+    const std::string& id = oc->session->localId;
+    if (!orchBrainShown_.empty() && orchBrainShown_ != id && oc->meta.continues == orchBrainShown_) {
+        orchBrainSwitchedAt_ = now_;
+        orchShowPrevRecap_ = false;
+        oc->scrollToBottom = true;
+        oc->focusEditor = true;
+        toast("Orchestrateur : la discussion continue dans une nouvelle conversation (suite résumée de la précédente).");
+    }
+    orchBrainShown_ = id;
+    // Récap en cours avant de repartir à neuf (votre message retenu, ou compte rendu de l'équipe) : on est encore
+    // sur l'ancienne conversation, qui va être remplacée.
+    bool preparing = orch_->brainRotating() || (orch_->chatRotationPending() && rotating_.count(id) > 0);
+    if (orchForcePreparing_) {
+        preparing = true;
+        if (orchHeldChat_.empty())
+            orchHeldChat_.push_back({id, "Peux-tu ajouter au rapport une section sur la consommation ?", {}, now_ - 14});
+    }
+    if (preparing && orchRotateSince_ < 0) orchRotateSince_ = now_;
+    if (!preparing) orchRotateSince_ = -1;
+    drawBrainRotationBanner(*oc, preparing);
+    ImGui::PushID(id.c_str());
+    if (preparing) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);  // l'ancienne s'efface
     drawConversation(*oc);
+    if (preparing) ImGui::PopStyleVar();
     ImGui::PopID();
+}
+
+void App::drawBrainRotationBanner(OpenConversation& oc, bool preparing) {
+    const auto& pal = ui::palette();
+    const float fs = ImGui::GetFontSize();
+    const std::string& prevId = oc.meta.continues;
+    if (!preparing && prevId.empty()) return;
+
+    // Mise en évidence : pendant le récap, et ~20 s après la bascule (ou tant que la conversation neuve est vide).
+    double sinceSwitch = orchBrainSwitchedAt_ < 0 ? 1e9 : now_ - orchBrainSwitchedAt_;
+    bool fresh = !preparing && (sinceSwitch < 20.0 || oc.session->entries.empty() || !orchHeldChat_.empty());
+
+    if (!preparing && !fresh) {
+        // Rappel discret et permanent : cette conversation est la suite d'une autre.
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(pal.dim, "↻ Suite de la conversation %s (résumée dans son contexte)", prevId.substr(0, 8).c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton(orchShowPrevRecap_ ? "Masquer le récap" : "Récap")) orchShowPrevRecap_ = !orchShowPrevRecap_;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Ouvrir la précédente")) {
+            AppOrchHost h(*this);
+            if (h.ensureOpen(prevId)) focusConversation(indexOfConversation(prevId));
+        }
+    } else {
+        const ImVec4 c = preparing ? pal.warn : pal.ok;
+        float glow = 0.5f + 0.5f * std::sin((float)now_ * 4.0f);
+        if (preparing || sinceSwitch < 6.0) ui::anim::markBusy();
+        float pulse = preparing ? 0.55f + 0.45f * glow : sinceSwitch < 6.0 ? 0.6f + 0.4f * glow : 0.8f;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(c.x, c.y, c.z, 0.10f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(c.x, c.y, c.z, pulse));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ImGui::GetStyle().FrameRounding + 3);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 2.0f);
+        ImGui::BeginChild("##brainrot", ImVec2(0, 0),
+                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+        ImGui::PushTextWrapPos(0.0f);
+        if (preparing) {
+            ui::spinner((float)now_, c);
+            ImGui::SameLine();
+            ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.15f);
+            ImGui::TextColored(c, "Nouvelle conversation en préparation");
+            ImGui::PopFont();
+            ImGui::SameLine();
+            double since = orchHeldChat_.empty() ? orchRotateSince_ : orchHeldChat_.front().since;
+            ImGui::TextColored(pal.dim, "· récap en cours depuis %s",
+                               util::humanDuration((int64_t)std::max(0.0, now_ - since)).c_str());
+            ImGui::TextUnformatted("Le contexte de l'orchestrateur est froid (cache expiré) ou trop chargé : cette conversation "
+                                   "est résumée, puis la discussion continuera dans une conversation neuve qui reçoit ce récap. "
+                                   "Ce qui est affiché en dessous est l'ancienne conversation : la réponse n'y arrivera pas.");
+        } else {
+            ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.15f);
+            ImGui::TextColored(c, "↻ Nouvelle conversation");
+            ImGui::PopFont();
+            ImGui::SameLine();
+            ImGui::TextColored(pal.dim, "· suite de %s, résumée dans son contexte (notes du projet et objectif rappelés)",
+                               prevId.substr(0, 8).c_str());
+        }
+        if (!orchHeldChat_.empty()) {
+            ImGui::TextColored(pal.accent, preparing ? "Votre message partira dans la nouvelle conversation dès qu'elle sera prête :"
+                                                     : "Votre message part dès que l'orchestrateur est disponible :");
+            for (auto& m : orchHeldChat_)
+                ImGui::TextColored(pal.dim, "   « %s »", util::firstLine(m.text, 160).c_str());
+        }
+        if (!preparing) {
+            if (ImGui::SmallButton(orchShowPrevRecap_ ? "Masquer le récap" : "Voir le récap de la précédente"))
+                orchShowPrevRecap_ = !orchShowPrevRecap_;
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Ouvrir la précédente")) {
+                AppOrchHost h(*this);
+                if (h.ensureOpen(prevId)) focusConversation(indexOfConversation(prevId));
+            }
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
+    }
+    if (orchShowPrevRecap_ && !preparing && !prevId.empty()) {
+        auto [folder, meta] = workspace_.findConversation(prevId);
+        std::string recap = meta ? util::trim(meta->recap) : std::string();
+        ImGui::BeginChild("##prevrecap", ImVec2(0, std::min(fs * 12, ImGui::GetContentRegionAvail().y * 0.4f)),
+                          ImGuiChildFlags_Borders);
+        ImGui::PushTextWrapPos(0.0f);
+        if (recap.empty()) ImGui::TextDisabled("Récap de la conversation précédente indisponible.");
+        else ImGui::TextUnformatted(recap.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
+    }
+    ImGui::Spacing();
 }
 
 void App::drawOrchestratorPage() {

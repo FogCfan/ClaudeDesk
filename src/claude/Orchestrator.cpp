@@ -100,6 +100,7 @@ void parseDelegationHeader(const std::string& header, Delegation& d) {
         std::string v = util::toLower(cleanName(tok.substr(eq + 1)));
         if (k == "modele" || k == "model") d.model = v;
         else if (k == "effort") d.effort = v;
+        else if (k == "voie" || k == "compte" || k == "lane" || k == "account") d.lane = v;
     }
 }
 
@@ -171,7 +172,16 @@ int indentOf(const std::string& line) {
 // Une réponse du cerveau qui change la suite (sinon : simple discussion avec l'humain).
 bool hasDirectives(const Directives& d) {
     return !d.delegations.empty() || !d.newAgents.empty() || !d.localTasks.empty() || !d.localTaskErrors.empty() ||
-           d.needHuman || d.finished || d.pause || d.push;
+           d.needHuman || d.finished || d.pause || d.push || !d.interrupts.empty();
+}
+
+// Réponse dont les seules directives sont des @@INTERROMPRE : l'état de l'orchestration ne change pas (une question
+// en attente reste posée).
+bool onlyInterrupts(const Directives& d) {
+    if (d.interrupts.empty()) return false;
+    Directives rest = d;
+    rest.interrupts.clear();
+    return !hasDirectives(rest);
 }
 
 // « - [ ] x », « - [x] x », « [ ] x » : choix explicite.
@@ -365,8 +375,9 @@ std::string cleanAgentName(const std::string& name) {
 
 Directives parseDirectives(const std::string& text) {
     Directives d;
-    enum class Mode { None, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask } mode = Mode::None;
+    enum class Mode { None, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt } mode = Mode::None;
     Delegation cur;
+    AgentInterrupt stopCur;
     std::string newName;
     std::string body;
     auto flush = [&] {
@@ -380,6 +391,12 @@ Directives parseDirectives(const std::string& text) {
                 break;
             case Mode::NewAgent:
                 if (!newName.empty()) d.newAgents.push_back({newName, b});
+                break;
+            case Mode::Interrupt:
+                if (!stopCur.agent.empty()) {
+                    stopCur.reason = util::trim(stopCur.reason + (stopCur.reason.empty() || b.empty() ? "" : "\n") + b);
+                    d.interrupts.push_back(stopCur);
+                }
                 break;
             case Mode::Pause:
                 d.pause = true;
@@ -415,6 +432,7 @@ Directives parseDirectives(const std::string& text) {
         }
         mode = Mode::None;
         cur = Delegation{};
+        stopCur = AgentInterrupt{};
         newName.clear();
         body.clear();
     };
@@ -438,6 +456,19 @@ Directives parseDirectives(const std::string& text) {
                 flush();
                 mode = Mode::Delegate;
                 parseDelegationHeader(afterKeyword(t), cur);
+                continue;
+            }
+            if (util::startsWith(k, "@@interromp") || util::startsWith(k, "@@interrupt")) {
+                // « @@INTERROMPRE <agent> [| raison] », la raison peut aussi suivre sur les lignes du bloc.
+                flush();
+                mode = Mode::Interrupt;
+                std::string head = afterKeyword(t);
+                size_t bar = head.find('|');
+                if (bar != std::string::npos) {
+                    stopCur.reason = util::trim(head.substr(bar + 1));
+                    head = head.substr(0, bar);
+                }
+                stopCur.agent = cleanAgentName(head);
                 continue;
             }
             if (newAgentKey(k)) {
@@ -1077,6 +1108,7 @@ void Orchestrator::snapshotQuota(OrchestratorHost& h) {
     quota7d_ = h.utilization("seven_day");
     reset5h_ = h.resetsAt("five_hour");
     snapNow_ = h.now();
+    lanesNote_ = h.lanesNote();
 }
 
 std::string Orchestrator::remoteRepoName(const std::string& dir) const {
@@ -1296,6 +1328,7 @@ std::string Orchestrator::budgetNotes() const {
         n += ". Chacun de tes tours relit toute ta discussion : réponses brèves, pas de relectures inutiles.";
     }
     if (std::string oc = observedCostsNote(); !oc.empty()) n += "\n" + oc;
+    if (!lanesNote_.empty()) n += "\n" + lanesNote_;
     std::string models;
     for (auto& m : usableModels(settings.allowedModels, blockedModels)) models += (models.empty() ? "" : ", ") + m;
     n += "\nModèles autorisés : " + (models.empty() ? std::string("tous") : models);
@@ -1363,6 +1396,16 @@ std::string Orchestrator::brainPrompt() const {
     std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
                                  settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds,
                                  brainPushes());
+    if (settings.brainInterrupts)
+        p += "\n\n## Interrompre un agent\n"
+             "@@INTERROMPRE <nom exact de l'agent>\n<raison, en une phrase>\n@@FIN\n"
+             "arrête sa tâche en cours (et annule celles en file pour lui). À réserver aux cas où la laisser finir "
+             "gaspillerait du budget ou gênerait l'équipe : elle est devenue inutile (un autre compte rendu l'a rendue "
+             "caduque, l'humain a changé d'avis), elle part manifestement dans une mauvaise direction, ou elle s'emballe "
+             "(« Toujours en cours » : durée, appels et coût sans rapport avec la tâche). Dans le doute, laisse-la finir. "
+             "Son travail partiel n'est pas intégré ; tu reçois son compte rendu marqué INTERROMPUE. Tu peux, dans la "
+             "même réponse, confier à cet agent une tâche corrigée (@@DELEGUER) : elle part dès que l'interruption est "
+             "faite. L'humain peut lui aussi interrompre un agent : son compte rendu le dit, avec sa raison.";
     if (!settings.browserAgents.empty()) {
         p += "\n\n## Agents équipés du navigateur (🌐)\n";
         for (auto& a : settings.browserAgents) p += "- " + a + "\n";
@@ -1796,6 +1839,138 @@ void Orchestrator::interruptAll(OrchestratorHost& h) {
     changed = true;
 }
 
+bool isFileEditTool(const std::string& t) {
+    return t == "Edit" || t == "Write" || t == "MultiEdit" || t == "NotebookEdit";
+}
+
+AgentApproval agentApprovalFor(const std::string& policy, const std::string& tool) {
+    if (policy != "edits" && policy != "all") return AgentApproval::Ask;
+    if (tool == "AskUserQuestion") return AgentApproval::AnswerAlone;  // personne ne répondrait : l'orchestration attendrait
+    if (policy == "all" || isFileEditTool(tool)) return AgentApproval::Allow;
+    return AgentApproval::Ask;
+}
+
+const char* const kAgentAloneAnswer =
+    "Pas de réponse humaine pendant l'orchestration : décide toi-même selon ta fiche et la tâche (choix le plus sûr et "
+    "réversible), poursuis, et signale la question avec ton choix dans **Reste / bloquant** du compte rendu.";
+
+bool Orchestrator::canInterrupt(const std::string& agent) const {
+    for (auto& t : tasks)
+        if (t.agent == agent && !t.done && !t.integrating && !t.viaLocal && t.stopNote.empty()) return true;
+    return false;
+}
+
+std::string Orchestrator::interruptAgent(OrchestratorHost& h, const std::string& agent, const std::string& reason,
+                                         bool byBrain) {
+    const std::string why = util::trim(reason).empty() ? std::string("sans raison donnée") : util::trim(reason);
+    int running = 0, queued = 0;
+    bool integrating = false, local = false, pending = false;
+    for (auto& t : tasks) {
+        if (t.agent != agent || t.done) continue;
+        if (t.integrating) {  // le travail est fini et en cours de fusion : on ne l'abandonne pas en plein vol
+            integrating = true;
+            continue;
+        }
+        if (t.viaLocal) {  // voie locale (modèle local) : elle va à son terme
+            local = true;
+            continue;
+        }
+        if (!t.stopNote.empty()) {
+            pending = true;
+            continue;
+        }
+        t.stopBy = byBrain ? "orchestrateur" : "humain";
+        t.stopNote = why;
+        t.stopAt = h.now();
+        changed = true;
+        if (!t.sent) {  // en file : annulée avant de partir
+            t.done = t.failed = true;
+            t.doneAt = h.now();
+            t.report = "Tâche annulée avant son départ.";
+            t.reported = byBrain;  // le cerveau le sait déjà ; l'humain, lui, le lui apprend au prochain compte rendu
+            if (!t.localId.empty()) localTaskDone[t.localId] = false;
+            ++queued;
+            continue;
+        }
+        ParticipantStatus st = h.status(t.convId);
+        if (st.busy) h.interrupt(t.convId);
+        else finishStopped(h, t, st);  // tour déjà fini ou processus arrêté : relevée tout de suite
+        ++running;
+    }
+    if (running + queued == 0) {
+        if (integrating) return "son travail est fini et en cours d'intégration (fusion, vérification) : il va à son terme";
+        if (local) return "sa tâche tourne dans la voie locale, qui ne s'interrompt pas";
+        if (pending) return "son interruption est déjà en cours";
+        return "aucune tâche en cours ni en file";
+    }
+    std::string what = running ? "tâche interrompue" : "";
+    if (queued) what += (what.empty() ? "" : ", ") + std::to_string(queued) + " tâche(s) en file annulée(s)";
+    addLog(&h, "⛔ " + agent + " : " + what + (byBrain ? " par l'orchestrateur" : " à votre demande") + " — " + why + ".",
+           !byBrain || running > 0);
+    return {};
+}
+
+void Orchestrator::finishStopped(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st, bool announce) {
+    t.done = t.failed = true;
+    t.reported = false;
+    t.doneAt = h.now();
+    changed = true;
+    refreshFiles(h, t);
+    std::string partial = st.turns > t.turnsAtSend ? util::trim(!util::trim(st.reportText).empty() ? st.reportText : st.lastText)
+                                                   : std::string();
+    t.report = partial.empty() ? "(tour coupé avant tout compte rendu)"
+                               : "(tour coupé — ce que l'agent avait écrit jusque-là)\n" + partial;
+    if (!t.priorReport.empty()) t.report = t.priorReport + "\n\n— Puis, pendant la correction —\n" + t.report;
+    if (!st.freeAccount) spentUsd += std::max(0.0, st.costUsd - t.costAtSend);
+    // Isolation : rien n'est committé ni fusionné ; le worktree est recalé avant sa prochaine tâche, son contenu
+    // sauvegardé dans une branche orch/rejet/….
+    if (t.isolated) integ.finish(t.agent);
+    if (announce)
+        addLog(&h, "⛔ " + t.agent + " : tâche coupée depuis sa conversation, comptée comme interrompue (non intégrée).", true);
+    else
+        addLog(&h, t.agent + " : interruption faite" + std::string(t.forced ? " (processus arrêté, l'interruption ne suffisait pas)" : "") +
+                       ", compte rendu au prochain message de l'orchestrateur.");
+}
+
+void Orchestrator::collectStopped(OrchestratorHost& h) {
+    for (auto& t : tasks) {
+        if (!t.sent || t.done || t.integrating || t.stopNote.empty()) continue;
+        ParticipantStatus st = h.status(t.convId);
+        if (st.exists && st.busy) {
+            // L'interruption n'a pas pris (commande longue, processus bloqué) : au bout de 30 s, le processus est
+            // arrêté ; la conversation repartira (--resume) au prochain message.
+            if (!t.forced && t.stopAt > 0 && h.now() - t.stopAt >= 30) {
+                t.forced = true;
+                changed = true;
+                h.forceStop(t.convId);
+            }
+            continue;
+        }
+        finishStopped(h, t, st);
+    }
+}
+
+void Orchestrator::applyInterrupts(OrchestratorHost& h, const Directives& d) {
+    if (d.interrupts.empty()) return;
+    std::vector<std::string> names;
+    for (auto& a : h.agents()) names.push_back(a.name);
+    for (auto& ai : d.interrupts) {
+        if (!settings.brainInterrupts) {
+            teamNotes_.push_back("@@INTERROMPRE " + ai.agent + " ignoré : l'humain n'autorise pas l'orchestrateur à "
+                                 "interrompre un agent.");
+            continue;
+        }
+        int idx = matchAgent(ai.agent, names);
+        if (idx < 0) {
+            teamNotes_.push_back("@@INTERROMPRE : agent « " + ai.agent + " » inconnu, rien n'a été interrompu.");
+            continue;
+        }
+        if (std::string err = interruptAgent(h, names[idx], ai.reason, true); !err.empty())
+            teamNotes_.push_back("@@INTERROMPRE " + names[idx] + " sans effet : " + err + ".");
+    }
+    changed = true;
+}
+
 void Orchestrator::finishThenPause(OrchestratorHost& h) {
     if (!running()) return;
     pause("les agents finissent leur tâche en cours ; aucune nouvelle tâche ne partira");
@@ -1845,11 +2020,18 @@ std::string Orchestrator::progressSection(int64_t now) const {
     for (auto& t : tasks) {
         if (!t.done || t.reported) continue;
         any = true;
-        r += "## " + t.agent + (t.failed ? " — ÉCHEC" : !t.guardNote.empty() ? " — INTERROMPUE" : " — terminé");
+        r += "## " + t.agent +
+             (!t.stopNote.empty() ? (t.stopBy == "orchestrateur" ? " — INTERROMPUE (à ta demande)" : " — INTERROMPUE PAR L'HUMAIN")
+              : t.failed          ? " — ÉCHEC"
+              : !t.guardNote.empty() ? " — INTERROMPUE"
+                                     : " — terminé");
         if (!t.model.empty() || !t.effort.empty())
             r += " (" + (t.model.empty() ? std::string("modèle par défaut") : t.model) +
                  (t.effort.empty() ? "" : ", effort " + t.effort) + ")";
         r += "\n**Tâche :** " + util::firstLine(t.task, 200) + "\n";
+        if (!t.account.empty())
+            r += "_Servie par le compte « " + t.account + "»" +
+                 (t.freeAccount ? " (gratuit : son coût ci-dessous est l'équivalent Claude, hors budget)" : "") + "._\n";
         if (t.calls > 0)
             r += "_Coût : " + (t.cost > 0 ? "≈ " + util::formatUsd(t.cost) + " équiv. API · " : std::string()) +
                  std::to_string(t.calls) + " appels · contexte final " + kTokens(t.contextEnd) + " · " +
@@ -1861,6 +2043,20 @@ std::string Orchestrator::progressSection(int64_t now) const {
         if (!t.guardNote.empty())
             r += "**⚠ Interrompue par ClaudeDesk : " + t.guardNote +
                  ".** Le travail est partiel : vérifie l'état, puis confie la suite en tâches plus petites et plus ciblées.\n";
+        if (!t.stopNote.empty()) {
+            if (t.stopBy == "orchestrateur")
+                r += "**Interrompue par ton @@INTERROMPRE : " + t.stopNote + ".**";
+            else
+                r += "**Interrompue par l'humain : " + t.stopNote +
+                     ".** Ne la relance pas telle quelle : tiens compte de sa raison ; si elle ne suffit pas à décider de "
+                     "la suite, demande-lui (@@HUMAIN).";
+            if (!t.sent) r += " Elle n'était pas encore partie.";
+            else if (t.isolated)
+                r += " Son travail partiel n'est PAS intégré (sauvegardé dans une branche orch/rejet/… avant sa prochaine tâche).";
+            else
+                r += " Ses modifications partielles restent dans le dossier : fais-les vérifier avant de bâtir dessus.";
+            r += "\n";
+        }
         if (!t.integNote.empty()) r += t.integNote + "\n";
         if (std::string c = concurrentEditsNote(t); !c.empty())
             r += "**⚠ Modifiés par d'autres agents pendant cette tâche :** " + c +
@@ -1893,6 +2089,8 @@ std::string Orchestrator::progressSection(int64_t now) const {
             const AgentLane* l = integ.findLane(t.agent);
             running += "travail fini, en intégration (" +
                        std::string(l ? agentStageId(l->stage) : "?") + ")";
+        } else if (t.sent && !t.stopNote.empty()) {
+            running += "interruption en cours (" + t.stopNote + ")";
         } else if (t.sent) {
             int64_t mins = t.sentAt > 0 && now > t.sentAt ? (now - t.sentAt) / 60 : 0;
             running += "au travail depuis " + std::to_string(mins) + " min";
@@ -2093,6 +2291,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
 bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     SendOptions opt{brainPermissionMode(), clampModel(settings.brainModel, usableModels(settings.allowedModels, blockedModels)),
                     clampEffort(settings.brainEffort, settings.maxEffort), settings.leanAgents};
+    opt.brain = true;
     // Avant d'écrire au cerveau : s'il est trop chargé, ou froid (cache expiré pendant que l'équipe travaillait ou
     // pendant une pause), il repart d'une conversation neuve — le message attend la fin du récap (voir tick).
     // Réglages du cerveau (prompt, outils en lecture seule) tenus à jour : sans effet s'ils n'ont pas changé.
@@ -2358,7 +2557,7 @@ void Orchestrator::resume(OrchestratorHost& h) {
 // rouvertes ; une tâche dont le tour n'a pas abouti (processus disparu) repart via dispatch.
 void Orchestrator::reviveTasks(OrchestratorHost& h) {
     for (auto& t : tasks) {
-        if (!t.sent || t.done || t.viaLocal) continue;
+        if (!t.sent || t.done || t.viaLocal || !t.stopNote.empty()) continue;
         h.ensureOpen(t.convId);
         ParticipantStatus st = h.status(t.convId);
         if (!st.busy && st.turns <= t.turnsAtSend) t.sent = false;
@@ -2444,6 +2643,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
         addLog(&h, "Abonnement détecté : le budget devient une part du quota de 5 h.", true);
     }
+    collectStopped(h);
     if (state != OrchState::Idle) tickIsolation(h);
     tickPush(h);
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
@@ -2485,6 +2685,12 @@ void Orchestrator::tick(OrchestratorHost& h) {
             if (st.exists && !st.busy && st.turns > brainTurnsAtSend_) {
                 addBrainCost(st.costUsd - brainCostAtSend_);
                 Directives rd = parseDirectives(st.lastText);
+                if (onlyInterrupts(rd)) {  // interruption décidée en discutant : la question reste posée
+                    applyInterrupts(h, rd);
+                    brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
+                    brainCostAtSend_ = st.costUsd;
+                    break;
+                }
                 // @@ATTENDRE compte ici : le cerveau a pris la réponse (« C'est noté… ») et attend l'équipe. Sans cela,
                 // la question restait affichée alors qu'il y avait répondu (vu sur Harvest : « Réponse 1 » ignorée).
                 if (!hasDirectives(rd) && !rd.wait) {
@@ -2601,6 +2807,7 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     Directives d = parseDirectives(st.lastText);
     if (!d.needHuman && d.delegations.empty() && d.localTasks.empty() && d.localTaskErrors.empty()) {
         if (d.push) startPush(h, d.pushNote);
+        applyInterrupts(h, d);
         brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
         brainCostAtSend_ = st.costUsd;
         if (d.finished && !util::trim(d.summary).empty()) finalSummary = d.summary;
@@ -2617,6 +2824,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     Directives d = parseDirectives(text);
     changed = true;
     if (d.push) startPush(h, d.pushNote);
+    applyInterrupts(h, d);
     absorbLocalTasks(h, d);
     brainSeenTurns_ = h.status(brainConvId).turns;
     // Propositions restées sans décision par le formulaire (l'humain a répondu dans la conversation) : caduques.
@@ -2680,6 +2888,12 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         nudges_ = 0;
         state = OrchState::Working;
         if (tasksInFlight() == 0) sendReport(h, false);
+        return;
+    }
+    if (d.delegations.empty() && !d.interrupts.empty() && tasksInFlight() == 0) {
+        // @@INTERROMPRE seul (tâches en file annulées, plus rien en cours) : le compte rendu suivant part aussitôt.
+        nudges_ = 0;
+        state = OrchState::Working;
         return;
     }
     if (d.delegations.empty() && tasksInFlight() > 0) {
@@ -3094,6 +3308,7 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         t.localSpec = del.localSpec;
         t.tests = del.tests;
         t.branch = del.branch;
+        t.lane = del.lane;
         int idx = matchAgent(del.agent, names);
         if (!del.branch.empty() && (!validTaskBranch(del.branch) || del.branch == integ.target)) {
             t.agent = idx >= 0 ? names[idx] : del.agent;
@@ -3320,7 +3535,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                   std::string(projectKindFromId(settings.projectKind) == ProjectKind::Software ? "dépôt" : "dossier") +
                   " et poursuis sans refaire.)_\n\n" + msg;
         if (!h.send(id, msg,
-                    SendOptions{settings.workerMode, model, effort, settings.leanAgents, browser})) {
+                    SendOptions{settings.workerMode, model, effort, settings.leanAgents, browser, t.lane})) {
             t.done = t.failed = true;
             t.report = "Envoi impossible (Claude Code introuvable ?).";
             addLog(&h, t.agent + " : envoi impossible.", true);
@@ -3333,9 +3548,16 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         lastActiveAt_ = (double)h.now();
         ++active;
         changed = true;
+        {
+            ParticipantStatus sent = h.status(id);
+            t.account = sent.account;
+            t.freeAccount = sent.freeAccount;
+            t.interruptsAtSend = sent.interrupts;
+        }
         std::string tag;
         if (!model.empty() || !effort.empty())
             tag = " [" + (model.empty() ? std::string("défaut") : model) + (effort.empty() ? "" : " · " + effort) + "]";
+        if (!t.account.empty()) tag += " via " + t.account;
         addLog(&h, "→ " + t.agent + tag + " : " + util::firstLine(t.task, 100));
     }
 }
@@ -3446,7 +3668,7 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
                     "\nNe committe pas et ne change pas de branche : ClaudeDesk conclut le merge et refait l'intégration. "
                     "Termine par le compte rendu : **Fait**, **Vérifié**, **Fichiers**, **Reste / bloquant**.";
                 if (!h.send(t.convId, msg,
-                            SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent)})) {
+                            SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane})) {
                     finishTask(true, "**Intégration : ÉCHEC** — correction impossible à envoyer à l'agent.");
                     break;
                 }
@@ -3475,7 +3697,7 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
 
 void Orchestrator::collectTasks(OrchestratorHost& h) {
     for (auto& t : tasks) {
-        if (!t.sent || t.done || t.integrating) continue;
+        if (!t.sent || t.done || t.integrating || !t.stopNote.empty()) continue;
         if (t.viaLocal) {
             collectLocal(h, t);
             continue;
@@ -3490,7 +3712,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
         }
         if (st.needsHuman && !t.notifiedHuman) {
             t.notifiedHuman = true;
-            addLog(&h, t.agent + " attend votre autorisation.", true);
+            addLog(&h, t.agent + " attend votre autorisation" + (st.pendingTool.empty() ? "" : " : " + st.pendingTool) + ".", true);
         }
         // Mesures en direct (affichées sur la carte de l'agent, transmises au cerveau)
         if (st.apiCalls >= t.callsAtSend) {
@@ -3517,6 +3739,15 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             }
             continue;
         }
+        // Tour coupé par l'humain depuis la conversation de l'agent (Échap, bouton Arrêter) : une interruption, pas
+        // une fin de tâche — son travail partiel n'est pas intégré, le cerveau l'apprend comme tel.
+        if (st.interrupts > t.interruptsAtSend && t.guardNote.empty()) {
+            t.stopBy = "humain";
+            t.stopNote = "coupée depuis sa conversation";
+            t.stopAt = h.now();
+            finishStopped(h, t, st, true);
+            continue;
+        }
         // Tour fini sur « je rendrai le résultat une fois le run terminé » (commande en arrière-plan) : sous
         // `claude -p` ce résultat n'arrive jamais. Mesuré sur E7 Twin : deux cycles perdus ainsi, chacun relancé par
         // le cerveau. ClaudeDesk relance l'agent lui-même, une fois, sans passer par le cerveau.
@@ -3530,7 +3761,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
                               "avec un délai maximal), puis termine par le compte rendu demandé : **Fait**, **Vérifié**, "
                               "**Fichiers**, **Reste / bloquant**.";
             if (h.send(t.convId, msg,
-                       SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent)})) {
+                       SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane})) {
                 t.turnsAtSend = st.turns;
                 addLog(&h, "↻ " + t.agent + " a rendu la main avant la fin de sa commande en arrière-plan : "
                            "ClaudeDesk lui demande d'attendre le résultat.");
@@ -3546,8 +3777,9 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             if (!t.priorReport.empty())
                 t.report = t.priorReport + "\n\n— Après correction demandée par ClaudeDesk (" + std::to_string(t.fixRounds) +
                            ") —\n" + t.report;
-            spentUsd += std::max(0.0, st.costUsd - t.costAtSend);
-            addLog(&h, "✓ " + t.agent + " a terminé.");
+            // Compte gratuit ou local : le coût affiché est l'équivalent Claude, il ne consomme pas le budget.
+            if (!st.freeAccount) spentUsd += std::max(0.0, st.costUsd - t.costAtSend);
+            addLog(&h, "✓ " + t.agent + " a terminé" + (t.account.empty() ? std::string() : " (via " + t.account + ")") + ".");
         } else {
             t.failed = true;
             t.report = "(le processus de l'agent s'est arrêté avant la fin du tour)";
@@ -3789,6 +4021,7 @@ json Orchestrator::toJson() const {
                       {"outAtSend", t.outAtSend}, {"calls", t.calls}, {"cacheRead", t.cacheRead},
                       {"cacheWrite", t.cacheWrite}, {"output", t.output}, {"contextEnd", t.contextEnd}, {"cost", t.cost},
                       {"guardNote", t.guardNote}, {"followedUp", t.followedUp},
+                      {"stopNote", t.stopNote}, {"stopBy", t.stopBy}, {"stopAt", t.stopAt}, {"forced", t.forced},
                       {"localId", t.localId}, {"localType", t.localType},
                       {"localDeps", t.localDeps}, {"localSpec", t.localSpec}, {"viaLocal", t.viaLocal},
                       {"localTried", t.localTried}, {"localAttempts", t.localAttempts}, {"localRouting", t.localRouting},
@@ -3796,7 +4029,7 @@ json Orchestrator::toJson() const {
                       {"claudeAttempts", t.claudeAttempts}, {"frozenAtSend", t.frozenAtSend}, {"usageAtSend", t.usageAtSend},
                       {"lastFailure", t.lastFailure}, {"integrating", t.integrating}, {"fixRounds", t.fixRounds}, {"isolated", t.isolated},
                       {"tests", t.tests}, {"integNote", t.integNote}, {"priorReport", t.priorReport},
-                      {"branch", t.branch}});
+                      {"branch", t.branch}, {"lane", t.lane}, {"account", t.account}, {"freeAccount", t.freeAccount}});
         json jf = json::array();
         for (auto& f : t.files) jf.push_back({f.path, f.time});
         if (!jf.empty()) jt.back()["files"] = jf;
@@ -3818,6 +4051,7 @@ json Orchestrator::toJson() const {
               {"maxParallel", s.maxParallel},
               {"rollingReports", s.rollingReports},
               {"allowNewAgents", s.allowNewAgents},
+              {"brainInterrupts", s.brainInterrupts},
               {"maxAgents", s.maxAgents},
               {"visualChecks", s.visualChecks}, {"projectKind", s.projectKind},
               {"browserAgents", s.browserAgents},
@@ -3826,6 +4060,7 @@ json Orchestrator::toJson() const {
               {"createRemote", s.createRemote},
               {"remoteName", s.remoteName},
               {"workerMode", s.workerMode},
+              {"agentApprovals", s.agentApprovals},
               {"brainMode", s.brainMode},
               {"budgetMode", s.budgetMode},
               {"maxCostUsd", s.maxCostUsd},
@@ -3915,6 +4150,7 @@ void Orchestrator::fromJson(const json& j) {
     st.maxParallel = s.value("maxParallel", st.maxParallel);
     st.rollingReports = s.value("rollingReports", st.rollingReports);
     st.allowNewAgents = s.value("allowNewAgents", st.allowNewAgents);
+    st.brainInterrupts = s.value("brainInterrupts", st.brainInterrupts);
     st.maxAgents = std::max(0, s.value("maxAgents", st.maxAgents));
     st.visualChecks = s.value("visualChecks", st.visualChecks);
     st.projectKind = s.value("projectKind", st.projectKind);
@@ -3927,6 +4163,7 @@ void Orchestrator::fromJson(const json& j) {
     st.createRemote = s.value("createRemote", st.createRemote);
     st.remoteName = s.value("remoteName", st.remoteName);
     st.workerMode = s.value("workerMode", st.workerMode);
+    st.agentApprovals = s.value("agentApprovals", st.agentApprovals);
     st.brainMode = s.value("brainMode", st.brainMode);
     st.budgetMode = s.value("budgetMode", st.budgetMode);
     st.maxCostUsd = s.value("maxCostUsd", st.maxCostUsd);
@@ -4020,6 +4257,10 @@ void Orchestrator::fromJson(const json& j) {
         t.contextEnd = jt.value("contextEnd", (int64_t)0);
         t.cost = jt.value("cost", 0.0);
         t.guardNote = jt.value("guardNote", std::string());
+        t.stopNote = jt.value("stopNote", std::string());
+        t.stopBy = jt.value("stopBy", std::string());
+        t.stopAt = jt.value("stopAt", (int64_t)0);
+        t.forced = jt.value("forced", false);
         t.localId = jt.value("localId", std::string());
         t.localType = jt.value("localType", std::string());
         for (auto& dep : jt.value("localDeps", json::array()))
@@ -4042,6 +4283,9 @@ void Orchestrator::fromJson(const json& j) {
         t.fixRounds = jt.value("fixRounds", 0);
         t.tests = jt.value("tests", "");
         t.branch = jt.value("branch", "");
+        t.lane = jt.value("lane", "");
+        t.account = jt.value("account", "");
+        t.freeAccount = jt.value("freeAccount", false);
         t.integNote = jt.value("integNote", "");
         t.priorReport = jt.value("priorReport", "");
         for (auto& f : jt.value("files", json::array()))

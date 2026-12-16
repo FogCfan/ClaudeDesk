@@ -89,6 +89,13 @@ add_library(desk_core STATIC
     src/claude/LocalLane.cpp
     src/claude/QuotaPacer.cpp
     src/claude/LocalRuntime.cpp
+    src/providers/Catalog.cpp
+    src/providers/Accounts.cpp
+    src/providers/Ledger.cpp
+    src/providers/Translate.cpp
+    src/providers/Gateway.cpp
+    src/providers/Router.cpp
+    src/providers/Hub.cpp
     src/workspace/Workspace.cpp
     src/app/Settings.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
@@ -96,8 +103,15 @@ if(WIN32)
     target_sources(desk_core PRIVATE src/claude/Process.cpp)
     target_link_libraries(desk_core PUBLIC crypt32)  # DPAPI : clé API chiffrée (ChildEnv.cpp)
     target_link_libraries(desk_core PUBLIC ws2_32)   # sockets : serveur local des modes d'économie (LocalHttp.cpp)
+    # Passerelle des comptes d'IA : client HTTPS vers les fournisseurs (WinHTTP, fourni par Windows)
+    target_sources(desk_core PRIVATE src/providers/Upstream_win.cpp)
+    target_link_libraries(desk_core PUBLIC winhttp)
 else()
     target_sources(desk_core PRIVATE src/claude/Process_posix.cpp)
+    # Passerelle des comptes d'IA : client HTTPS vers les fournisseurs (libcurl, fourni par macOS)
+    find_package(CURL REQUIRED)
+    target_sources(desk_core PRIVATE src/providers/Upstream_curl.cpp)
+    target_link_libraries(desk_core PUBLIC CURL::libcurl)
 endif()
 target_include_directories(desk_core PUBLIC src)
 target_link_libraries(desk_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
@@ -112,6 +126,7 @@ add_executable(ClaudeDesk
     src/ui/Markdown.cpp
     src/ui/ConversationView.cpp
     src/ui/PromptEditor.cpp
+    src/ui/ClipboardImage.cpp
     src/ui/UsagePanel.cpp
     src/ui/ConfigPanel.cpp
     src/ui/WorkspacePanel.cpp
@@ -121,6 +136,7 @@ add_executable(ClaudeDesk
     src/ui/OrchestratorPanel.cpp
     src/ui/LocalModesPanel.cpp
     src/ui/DesignerPanel.cpp
+    src/ui/AccountsPanel.cpp
     src/ui/Tutorial.cpp
     src/ui/LoginPanel.cpp
     src/ui/BillingPanel.cpp
@@ -178,7 +194,9 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_local_lane.cpp
         tests/test_lane_bench.cpp
         tests/test_pacer.cpp
-        tests/test_usage.cpp)
+        tests/test_usage.cpp
+        tests/test_providers.cpp
+        tests/test_gateway_e2e.cpp)
     target_include_directories(desk_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(desk_tests PRIVATE desk_core)
     desk_warnings(desk_tests)

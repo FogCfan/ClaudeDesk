@@ -28,6 +28,7 @@ std::string firstLine(std::string_view s, size_t maxBytes = 80);
 std::string sanitizeFileName(std::string_view name);
 
 std::string base64Encode(const std::vector<uint8_t>& data);
+std::vector<uint8_t> base64Decode(std::string_view s);  // ignore les caractères hors alphabet
 
 // Horodatage ISO-8601 local (2026-11-04T10:12:00) et secondes Unix.
 int64_t nowUnix();
