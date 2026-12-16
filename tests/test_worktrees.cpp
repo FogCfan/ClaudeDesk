@@ -280,3 +280,88 @@ TEST_CASE("worktrees : conflit d'ajouts purs ou de modifications") {
     CHECK_FALSE(conflictsArePureInsertions("<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n"));  // pas diff3
     CHECK_FALSE(conflictsArePureInsertions("pas de conflit\n"));
 }
+
+TEST_CASE("worktrees : commande de préparation lancée une fois par worktree neuf") {
+    Repo repo;
+    Integrator in;
+    in.settings.enabled = true;
+    in.settings.verifyCommand = "exit 0";
+#ifdef _WIN32
+    in.settings.setupCommand = "echo prepare>>prepare.log";
+#else
+    in.settings.setupCommand = "echo prepare >> prepare.log";
+#endif
+    repo.write(".gitignore", "prepare.log\n");
+    repo.git({"add", "-A"});
+    repo.git({"commit", "-q", "-m", "ignore"});
+    in.begin(repo.path());
+    REQUIRE(until(in, repo.runner, [&] { return in.repo != Integrator::Repo::Checking; }));
+    REQUIRE(in.ready());
+    CHECK(util::trim(repo.read("prepare.log", in.integDir())) == "prepare");  // intégration préparée aussi
+    REQUIRE(ready(in, repo.runner, "01 Zones"));
+    std::string wd = in.agentWorkDir("01 Zones");
+    CHECK(in.lane("01 Zones").setupDone);
+    CHECK(util::trim(repo.read("prepare.log", wd)) == "prepare");  // une seule ligne
+    // Tâche suivante : recalage, sans relancer la préparation.
+    in.submit("01 Zones", "Rien", "");
+    REQUIRE(until(in, repo.runner, [&] { return in.lane("01 Zones").stage == AgentStage::NoChange; }));
+    in.finish("01 Zones");
+    REQUIRE(ready(in, repo.runner, "01 Zones"));
+    CHECK(util::trim(repo.read("prepare.log", wd)) == "prepare");  // une seule ligne
+
+    // Préparation en échec : le worktree passe en erreur, avec le code.
+    in.settings.setupCommand = "exit 3";
+    in.lane("02 Mine");
+    until(in, repo.runner, [&] { return in.prepare("02 Mine") || in.lane("02 Mine").stage == AgentStage::Error; });
+    CHECK(in.lane("02 Mine").stage == AgentStage::Error);
+    CHECK(in.lane("02 Mine").detail.find("code 3") != std::string::npos);
+}
+
+TEST_CASE("worktrees : branche d'expérience committée sans fusion, reprise, puis retour sur orch/<agent>") {
+    Repo repo;
+    Integrator in;
+    in.settings.enabled = true;
+    in.settings.verifyCommand = "exit 0";
+    in.begin(repo.path());
+    REQUIRE(until(in, repo.runner, [&] { return in.repo != Integrator::Repo::Checking; }));
+    const std::string a = "03 Resolution";
+
+    // Tâche 1 sur exp/tuiles : branche créée depuis l'intégration, travail committé, pas fusionné.
+    REQUIRE(until(in, repo.runner, [&] { return in.prepare(a, "exp/tuiles"); }));
+    std::string wd = in.agentWorkDir(a);
+    CHECK(util::trim(repo.git({"branch", "--show-current"}, wd).output) == "exp/tuiles");
+    repo.write("tuiles.txt", "v1\n", wd);
+    in.submit(a, "Tuiles v1", "");
+    REQUIRE(until(in, repo.runner, [&] { return in.lane(a).stage == AgentStage::Branched; }));
+    CHECK(in.lane(a).commit.size() == 8);
+    CHECK(repo.git({"log", "-1", "--format=%s", "exp/tuiles"}).output.find("Tuiles v1") != std::string::npos);
+    CHECK_FALSE(fs::exists(util::pathFromUtf8(in.integDir()) / "tuiles.txt"));
+    CHECK_FALSE(fs::exists(repo.dir / "tuiles.txt"));
+
+    // Tâche 2 sur la même branche : reprise telle quelle (pas de recalage ni de branche de sauvegarde).
+    in.finish(a);
+    REQUIRE(until(in, repo.runner, [&] { return in.prepare(a, "exp/tuiles"); }));
+    CHECK(repo.read("tuiles.txt", wd) == "v1\n");
+    repo.write("tuiles.txt", "v2\n", wd);
+    in.submit(a, "Tuiles v2", "");
+    REQUIRE(until(in, repo.runner, [&] { return in.lane(a).stage == AgentStage::Branched; }));
+    CHECK(repo.git({"show", "exp/tuiles:tuiles.txt"}).output == "v2\n");
+    CHECK(repo.git({"branch", "--list", "orch/rejet/*"}).output.empty());
+
+    // Tâche normale : retour sur orch/<agent>, recalé sur l'intégration (sans le travail de l'expérience).
+    in.finish(a);
+    REQUIRE(ready(in, repo.runner, a));
+    CHECK(util::trim(repo.git({"branch", "--show-current"}, wd).output) == in.lane(a).branch);
+    CHECK_FALSE(fs::exists(util::pathFromUtf8(wd) / "tuiles.txt"));
+    // Adoption : l'agent fusionne l'expérience dans son worktree, circuit normal.
+    CHECK(repo.git({"merge", "--squash", "exp/tuiles"}, wd).ok());
+    in.submit(a, "Adopter exp/tuiles", "");
+    REQUIRE(until(in, repo.runner, [&] { return in.lane(a).stage == AgentStage::Integrated; }));
+    CHECK(fs::exists(util::pathFromUtf8(in.integDir()) / "tuiles.txt"));
+
+    // Sauvegarde : la branche de travail survit à un redémarrage.
+    Integrator back;
+    back.fromJson(in.toJson());
+    CHECK(back.lane(a).onBranch.empty());
+    CHECK(back.lane(a).setupDone == in.lane(a).setupDone);
+}

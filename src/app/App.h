@@ -24,11 +24,13 @@
 #include "claude/Orchestrator.h"
 #include "claude/ProjectKind.h"
 #include "claude/UsageTracker.h"
+#include "providers/Hub.h"
 #include "ui/Markdown.h"
 #include "workspace/Workspace.h"
 
 struct SDL_Window;
 struct SDL_Renderer;
+struct SDL_Texture;
 struct ImFont;
 struct ImGuiContext;
 
@@ -109,6 +111,7 @@ struct OpenConversation {
     bool showSearch = false;
     bool focusSearch = false;
     std::set<int> selectable;          // entrées affichées en mode « sélection de texte » (clés < 0 : « tout afficher » des outils)
+    ui::TextSelection textSel;         // sélection à la souris dans le rendu des messages (owner = index de l'entrée)
     bool hasTextSelection() const { return !selectable.empty() && *selectable.rbegin() >= 0; }
     void clearTextSelection() { selectable.erase(selectable.lower_bound(0), selectable.end()); }
     std::set<int> expanded;            // outils / réflexions dépliés
@@ -245,6 +248,10 @@ private:
         double budgetEnd = -1, tolEnd = -1, ceiling = -1;  // positions sur la barre (part de la fenêtre)
         double others = 0;                                  // usage hors orchestration affiché par la barre
         bool released = false;
+        // ENTRÉE (posée par l'appelant) : le budget est limité, même si son allocation vaut 0 parce
+        // qu'un repère épinglé a été dépassé. Sans cela, la barre n'affichait plus aucun repère de
+        // budget et il devenait impossible de le redéplacer.
+        bool limited = false;
         bool any() const { return budgetEnd >= 0 || tolEnd >= 0 || ceiling >= 0; }
     };
     void drawSessionBar(double used, double base, double spent, double allowance, double tolerance, double ceiling,
@@ -258,6 +265,9 @@ private:
         double budget = -1, tol = -1, ceiling = -1;
     } sessionBarGeom_;
     void scriptSessionBarDrag();
+    // --panel selection : glisser simulé (événements ImGui) sur la réponse d'exemple, puis clic droit.
+    void scriptTextSelection();
+    ImVec4 scriptSelBox_{0, 0, 0, 0};  // rectangle de la réponse d'exemple (image précédente)
     void scriptDesignerExchangeTest();  // --panel designer:echange-cache
     void drawOrchestratorQuestion();
     void drawOrchestratorPauseNote();  // pause décidée par l'orchestrateur (@@PAUSE)
@@ -292,6 +302,11 @@ private:
     OpenConversation* openConversation(const std::string& id, bool focus = true);
     OpenConversation* openImported(const claude::HistorySession& hs, ws::Folder* folder);
     void closeConversation(int index);
+    // Fermeture au début de la frame suivante : l'appelant (envoi d'un message, tick de l'orchestrateur) peut encore
+    // tenir une référence sur l'ancienne conversation quand une rotation la remplace.
+    void closeConversationLater(const std::string& id);
+    void closeDeferredConversations();
+    std::vector<std::string> closeLater_;
     bool orchKeepsAlive(const OpenConversation& oc) const;  // agent suivi par l'orchestrateur : jamais coupé
     int firstVisibleTab() const;
     void releaseHiddenTabs();
@@ -317,9 +332,21 @@ private:
     void clearFlash(const std::string& key);
     ImVec4 flashColor(const std::string& key);  // w = intensité (0 : aucun signal)
     void tickAttention();
-    void saveConversation(OpenConversation& oc);
+    void saveConversation(OpenConversation& oc, bool evenEmpty = false);  // evenEmpty : suite d'une rotation, encore vide
     void saveAll();
     void sendDraft(OpenConversation& oc);
+    // Ctrl+V d'une image (capture d'écran, « Copier l'image ») dans une conversation : jointe au prochain message.
+    bool pasteClipboardImage(OpenConversation& oc);
+    // Vignettes des images jointes (PNG), créées à la demande ; libérées quand plus aucun brouillon ne les porte.
+    struct AttachThumb {
+        SDL_Texture* tex = nullptr;
+        int w = 0, h = 0;
+        bool failed = false;
+    };
+    std::map<std::string, AttachThumb> thumbs_;
+    double thumbsSwept_ = 0;
+    const AttachThumb* attachmentThumb(const claude::ImageAttachment& a);
+    void sweepThumbs(bool all = false);
     // `remember` = false : ne pas ajouter le texte à l'historique des prompts (envois automatiques).
     bool sendText(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images = {},
                   bool remember = true);
@@ -403,6 +430,13 @@ private:
     void orchestratorStopAgents(AgentStop mode, bool closing);
     void drawQuitDialog();
     void drawStopAgentsItems();
+    // Interrompre UN agent (bouton « Arrêter » de sa carte, menu du panneau Projets, Fichier › Arrêter les agents) :
+    // confirmation + raison facultative, transmise à l'orchestrateur avec le compte rendu (Orchestrator::interruptAgent).
+    void requestAgentStop(const std::string& agent);
+    void drawAgentStopDialog();
+    void orchestratorInterruptAgent(const std::string& agent, const std::string& reason);
+    // Demandes d'autorisation des agents au travail : réponse d'office selon OrchestratorSettings::agentApprovals.
+    void autoApproveAgents();
     void enterBackground();
     void leaveBackground(const std::string& why);
     void tickBackground();
@@ -527,6 +561,54 @@ private:
     bool authRestartPending_ = false;         // des processus tournent encore avec l'ancienne facturation
 
     // --- Designer (DesignerPanel.cpp) : projet + équipe d'agents + orchestrateur conçus à partir d'une description ---
+    // --- Comptes d'IA (src/providers, UI : src/ui/AccountsPanel.cpp) ---------------------------------------------
+    // Plusieurs comptes et fournisseurs (Claude, gratuits, locaux, payants), passerelle locale, routage automatique
+    // des tâches selon la disponibilité et le coût, abonnements. Page 4 « Comptes » (Ctrl+5).
+    void initAccounts();
+    void tickAccounts();
+    // Bascules sur Claude en attente (passerelle sans compte disponible) : appliquées juste après la lecture des
+    // processus, AVANT l'orchestrateur — sinon il voit l'agent au repos sans tour terminé et clôt sa tâche en échec
+    // pendant que Claude refait le travail (vu le 16/12 sur AIDGE MountAIn : compte rendu perdu, tâche relancée).
+    void applyPendingFallbacks();
+    bool fallbackPending(const std::string& localId) const;
+    std::vector<claude::EnvOverride> sessionEnvironment(claude::ClaudeSession& s);
+    prov::RouteRequest routeRequestFor(const OpenConversation& oc) const;
+    void setConversationAccount(OpenConversation& oc, const std::string& account);  // choix manuel ("" = auto)
+    void onProviderUnavailable(claude::ClaudeSession& s);
+    bool accountTurnFinished(claude::ClaudeSession& s);  // false = coût fictif (passerelle) : pas une dépense API
+    void routeOneShot(claude::OneShot& j, prov::Role role, const std::string& model, bool confidential);
+    bool oneShotFinished(claude::OneShot& j);            // idem pour les récaps, synthèses…
+    void refreshAccountUsage(const std::string& accountId);
+    bool folderConfidential(const ws::Folder* f) const;
+    // Orchestrateur : choisit le compte d'une tâche (voie demandée, rôle) avant l'envoi ; relance la session si le
+    // compte change. Compte servant (nom, gratuit ?) pour les comptes rendus ; note des voies pour le cerveau.
+    void orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model);
+    std::string orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount) const;
+    std::string orchLanesNote();
+    std::string sessionAccountLabel(const claude::ClaudeSession& s) const;
+    void drawAccountsPage();
+    void drawAccountsOverview(float width);
+    void drawAccountsList(float width);
+    void drawAccountCard(prov::Account& a, float width);
+    void drawClaudeDefaultCard(float width);
+    void drawAccountEditor();
+    void drawAddAccount();
+    void drawSubscriptions(float width);
+    void drawRoutingSettings(float width);
+    void drawAccountsJournal(float width);
+    void drawAccountChip(OpenConversation& oc);        // barre sous le fil : compte de la conversation
+    void drawAccountsUsageSection();                    // panneau Usage : comptes en une ligne chacun
+    prov::Hub hub_;
+    std::map<std::string, prov::RouteDecision> sessionRoutes_;  // conversation → dernière décision
+    int accountsTab_ = 0;                // 0 Vue d'ensemble, 1 Comptes, 2 Abonnements, 3 Routage, 4 Journal
+    std::string accountEditing_;         // compte dont la fiche est ouverte
+    std::string accountKeyDraft_, accountKeyError_;
+    bool accountAdding_ = false;
+    std::string accountModelFilter_;
+    std::string subEditing_;             // abonnement en cours d'édition
+    double accountsLastTick_ = 0;
+    std::vector<std::string> pendingFallbacks_;  // conversations à renvoyer sur Claude (hors lecture du processus)
+
     void drawDesignerPage();
     // Carte de choix d'un type de projet (Designer, accueil) ; renvoie true au clic.
     bool drawKindCard(claude::ProjectKind k, bool selected, float width, float height);
@@ -574,6 +656,8 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     bool running_ = true;
     bool showQuitDialog_ = false;
+    std::string agentStopTarget_;   // agent à interrompre : fenêtre de confirmation ouverte tant qu'il est non vide
+    char agentStopReason_[400] = {};
     bool backgroundQuit_ = false;   // fenêtre cachée : fermeture quand les agents ont fini
     double lastBackgroundBeat_ = 0;
     bool launchResumeDone_ = false;
@@ -663,6 +747,14 @@ private:
     std::string dataDir_;          // dossier de données (settings.json, usage.json, local-modes/)
     std::string orchProject_;      // chemin UTF-8 du projet piloté
     bool orchShowDiscussion_ = false;
+    // Rotation du cerveau, rendue visible dans la discussion : bandeau « en préparation » pendant le récap, puis
+    // bandeau « nouvelle conversation » (suite de la précédente) une fois la bascule faite.
+    std::string orchBrainShown_;            // conversation du cerveau affichée à la frame précédente
+    double orchRotateSince_ = -1;           // début du récap de rotation observé (-1 : aucun)
+    double orchBrainSwitchedAt_ = -1;       // moment de la dernière bascule vue (mise en évidence)
+    bool orchShowPrevRecap_ = false;        // récap de la conversation précédente déplié
+    bool orchForcePreparing_ = false;       // capture --panel orchestrator:rotation (rien n'est envoyé)
+    void drawBrainRotationBanner(OpenConversation& oc, bool preparing);
     bool orchShowBilan_ = false;             // page Orchestrateur : sélectionner l'onglet « Bilan »        // page Orchestrateur : afficher la discussion (onglet)
     double orchLastSave_ = 0;
     int orchSeenQuestion_ = -1;              // dernière question signalée (ouverture de la fenêtre)

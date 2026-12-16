@@ -2,12 +2,16 @@
 // (Ctrl+C/V/X/Z/Y/A, Ctrl+flèches, Maj+sélection, souris, double-clic…),
 // barre rapide (modèle, effort, mode, pièces jointes) et autocomplétion « / ».
 #include <algorithm>
+#include <cstdio>
+#include <set>
 
+#include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "ui/ClipboardImage.h"
 #include "ui/Icons.h"
 #include "ui/Theme.h"
 #include "util/Strings.h"
@@ -112,6 +116,11 @@ void App::drawQuickBar(OpenConversation& oc) {
             ImGui::EndPopup();
         }
     }
+    // Compte d'IA qui sert la conversation (Claude, gratuit, local…) : visible dès qu'un autre compte existe
+    if (!hub_.book().accounts.empty()) {
+        first = false;
+        drawAccountChip(oc);
+    }
     // Mode de permission (changé à chaud)
     static std::string pendingBypass;
     {
@@ -163,7 +172,7 @@ void App::drawQuickBar(OpenConversation& oc) {
                     for (auto& f : files) attachFile(*o, f);
         });
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Joindre des images ou des fichiers (glisser-déposer marche aussi)");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Joindre des images ou des fichiers (glisser-déposer marche aussi)\nCtrl+V : coller une capture d'écran");
     // Mémoire du projet : bascule
     {
         const char* label = oc.injectContext ? "✓ Mémoire###qmem" : "Mémoire###qmem";
@@ -201,20 +210,144 @@ void App::drawQuickBar(OpenConversation& oc) {
 
     // Pièces jointes
     if (!oc.attachments.empty()) {
+        const float th = ImGui::GetFrameHeight() * 1.6f;  // hauteur des vignettes
         for (size_t i = 0; i < oc.attachments.size(); ++i) {
             ImGui::PushID((int)i);
-            if (i > 0) ui::sameLineIfFits(ImGui::CalcTextSize(oc.attachments[i].name.c_str()).x + ImGui::GetFontSize() * 2);
-            ui::badge(oc.attachments[i].name.c_str(), pal.link);
+            const auto& a = oc.attachments[i];
+            const AttachThumb* t = attachmentThumb(a);
+            float tw = t ? th * (float)t->w / (float)std::max(1, t->h) : 0.0f;
+            tw = std::min(tw, th * 2.5f);
+            float itemW = t ? tw : ImGui::CalcTextSize(a.name.c_str()).x + ImGui::GetFontSize();
+            if (i > 0) ui::sameLineIfFits(itemW + ImGui::GetFontSize() * 1.5f);
+            if (t) {
+                ImGui::BeginGroup();
+                ImGui::Image((ImTextureID)(intptr_t)t->tex, ImVec2(tw, th));
+                ImGui::EndGroup();
+                if (ImGui::IsItemHovered()) {
+                    ImGui::BeginTooltip();
+                    float big = ImGui::GetFontSize() * 24;
+                    float k = std::min(1.0f, big / (float)std::max(t->w, t->h));
+                    ImGui::Image((ImTextureID)(intptr_t)t->tex, ImVec2(t->w * k, t->h * k));
+                    ImGui::TextDisabled("%s · %d × %d", a.name.c_str(), t->w, t->h);
+                    ImGui::EndTooltip();
+                }
+            } else {
+                ui::badge(a.name.c_str(), pal.link);
+            }
             ImGui::SameLine(0, 2);
             if (ImGui::SmallButton("×")) {
                 oc.attachments.erase(oc.attachments.begin() + i);
                 ImGui::PopID();
                 break;
             }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Retirer cette pièce jointe");
             ImGui::PopID();
         }
     }
     oc.quickBarHeight = ImGui::GetCursorPosY() - y0;
+}
+
+void App::scriptTextSelection() {
+    if (optPanel_ != "selection" || scriptSelBox_.z <= scriptSelBox_.x) return;
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigInputTrickleEventQueue = false;
+    const ImVec4 b = scriptSelBox_;
+    const float lh = ImGui::GetTextLineHeightWithSpacing();
+    // Du milieu de la première ligne (« mesurée ») jusqu'au milieu de la liste.
+    ImVec2 from(b.x + (b.z - b.x) * 0.22f, b.y + lh * 0.5f);
+    ImVec2 to(b.x + (b.z - b.x) * 0.30f, b.y + lh * 3.6f);
+    double t0 = optAfter_ - 2.5, t = now_;
+    if (t < t0) return;
+    static int phase = 0;
+    if (t < t0 + 0.4) {
+        io.AddMousePosEvent(from.x, from.y);
+    } else if (t < t0 + 0.8) {
+        io.AddMousePosEvent(from.x, from.y);
+        if (phase == 0) io.AddMouseButtonEvent(0, true), phase = 1;
+    } else if (t < t0 + 1.6) {
+        float k = (float)std::min(1.0, (t - t0 - 0.8) / 0.6);
+        io.AddMousePosEvent(from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k);
+    } else if (t < t0 + 1.9) {
+        io.AddMousePosEvent(to.x, to.y);
+        if (phase == 1) io.AddMouseButtonEvent(0, false), phase = 2;
+    } else {
+        io.AddMousePosEvent(to.x, to.y);
+        if (phase == 2) {
+            io.AddMouseButtonEvent(1, true);
+            phase = 3;
+        } else if (phase == 3) {
+            io.AddMouseButtonEvent(1, false);
+            phase = 4;
+            for (auto& oc : open_)
+                if (oc->textSel.active()) std::fprintf(stderr, "SELECTION=[%s]\n", oc->textSel.text.c_str());
+        }
+    }
+}
+
+bool App::pasteClipboardImage(OpenConversation& oc) {
+    if (!ui::clipboardHasImage()) return false;
+    ui::ClipboardImage img;
+    std::string err;
+    constexpr size_t kMax = 5 * 1024 * 1024;  // limite des images de l'API, en octets décodés
+    if (!ui::readClipboardImage(img, kMax * 3 / 4, err)) {  // base64 : +33 %
+        toast("Capture non jointe : " + (err.empty() ? std::string("presse-papiers illisible") : err) + ".", true);
+        return false;
+    }
+    // Nom lisible et unique dans le brouillon : « Capture 21-14-05.png », « Capture 21-14-05 (2).png »…
+    int64_t t = util::nowUnix();
+    int m = util::localMinuteOfDay(t);
+    char hms[16];
+    std::snprintf(hms, sizeof hms, "%02d-%02d-%02d", m / 60, m % 60, (int)(t % 60));
+    std::string base = std::string("Capture ") + hms;
+    std::string name = base + ".png";
+    for (int n = 2; std::any_of(oc.attachments.begin(), oc.attachments.end(), [&](auto& a) { return a.name == name; }); ++n)
+        name = base + " (" + std::to_string(n) + ").png";
+    oc.attachments.push_back({"image/png", util::base64Encode(img.png), name});
+    std::string dims = std::to_string(img.width) + " × " + std::to_string(img.height);
+    if (img.width != img.srcWidth)
+        dims += " (réduite depuis " + std::to_string(img.srcWidth) + " × " + std::to_string(img.srcHeight) + ")";
+    toast("Capture jointe : " + dims + ".");
+    return true;
+}
+
+const App::AttachThumb* App::attachmentThumb(const claude::ImageAttachment& a) {
+    if (a.mediaType != "image/png" || !renderer_ || ImGui::GetCurrentContext() != mainCtx_) return nullptr;
+    std::string key = a.name + "|" + std::to_string(a.base64.size()) + "|" + a.base64.substr(0, 64) +
+                      a.base64.substr(a.base64.size() > 64 ? a.base64.size() - 64 : 0);
+    auto it = thumbs_.find(key);
+    if (it == thumbs_.end()) {
+        AttachThumb t;
+        SDL_Surface* s = ui::decodePng(util::base64Decode(a.base64));
+        if (s) {
+            t.tex = SDL_CreateTextureFromSurface(renderer_, s);
+            t.w = s->w;
+            t.h = s->h;
+            SDL_DestroySurface(s);
+        }
+        t.failed = !t.tex;
+        it = thumbs_.emplace(key, t).first;
+    }
+    return it->second.failed ? nullptr : &it->second;
+}
+
+void App::sweepThumbs(bool all) {
+    if (thumbs_.empty()) return;
+    if (!all && now_ - thumbsSwept_ < 5.0) return;
+    thumbsSwept_ = now_;
+    std::set<std::string> used;
+    if (!all)
+        for (auto& oc : open_)
+            for (auto& a : oc->attachments)
+                used.insert(a.name + "|" + std::to_string(a.base64.size()));
+    for (auto it = thumbs_.begin(); it != thumbs_.end();) {
+        std::string prefix = it->first.substr(0, it->first.find('|', it->first.find('|') + 1));
+        if (all || !used.count(prefix)) {
+            if (it->second.tex) SDL_DestroyTexture(it->second.tex);
+            it = thumbs_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void App::drawSlashPopup(OpenConversation& oc, const std::string& prefix) {
@@ -288,6 +421,17 @@ void App::drawPromptEditor(OpenConversation& oc) {
             oc.draft = oc.replaceDraft;
             oc.hasReplace = true;
         }
+    }
+
+    // Ctrl+V d'une image (capture d'écran…) : jointe au message. Du texte dans le presse-papiers passe avant (collage
+    // normal de l'éditeur). Actif dès que la conversation a le focus, pas seulement l'éditeur.
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        bool pasteKey = (io.KeyCtrl && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_V, false)) ||
+                        (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Insert, false));
+        if (pasteKey && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !SDL_HasClipboardText() &&
+            pasteClipboardImage(oc))
+            oc.focusEditor = true;
     }
 
     // Boutons Envoyer / Arrêter compacts (icônes) à droite de l'éditeur

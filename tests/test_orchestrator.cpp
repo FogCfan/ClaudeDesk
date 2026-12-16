@@ -30,6 +30,15 @@ TEST_CASE("orchestrateur : directives @@DELEGUER / @@HUMAIN / @@TERMINE") {
     CHECK(d.delegations[0].task == "Installe la toolchain.\nCritère : `e7twin doctor` vert.");
     CHECK(d.delegations[1].agent == "04 Simulateur Renode");
     CHECK(d.delegations[1].task == "Spike Renode.");
+    CHECK(d.delegations[0].lane.empty());
+    // Compte d'IA de la tâche : voie= (ou compte=)
+    Directives v = parseDirectives("@@DELEGUER 03 Docs | modele=haiku voie=gratuit\nRelis.\n@@FIN\n"
+                                   "@@DELEGUER 04 UI | compte=groq-2 effort=low\nFais.\n@@FIN");
+    REQUIRE(v.delegations.size() == 2);
+    CHECK(v.delegations[0].lane == "gratuit");
+    CHECK(v.delegations[0].model == "haiku");
+    CHECK(v.delegations[1].lane == "groq-2");
+    CHECK(v.delegations[1].effort == "low");
     CHECK_FALSE(d.finished);
     CHECK_FALSE(d.needHuman);
 
@@ -223,6 +232,12 @@ struct FakeHost : OrchestratorHost {
     CommandRunner* git = nullptr;
     CommandRunner* gitRunner() override { return git; }
     void interrupt(const std::string& id) override { interrupted.push_back(id); }
+    std::vector<std::string> forced;
+    void forceStop(const std::string& id) override {
+        forced.push_back(id);
+        convs[id].st.busy = false;
+        convs[id].st.stopped = true;
+    }
     std::map<std::string, std::vector<FileEdit>> edits;
     std::vector<FileEdit> editsSince(const std::string& id, int64_t since) override {
         std::vector<FileEdit> out;
@@ -2833,4 +2848,271 @@ TEST_CASE("orchestrateur : réglages et consigne préparés pour la session suiv
     CHECK(h.convs["brain"].received[0].find("Propose un agent 07 CI.") != std::string::npos);
     CHECK(back.preparedNote().empty());
     CHECK(o.applyPrepared(nlohmann::json::parse("{}")).empty());
+}
+
+TEST_CASE("isolation : noms de branche d'expérience acceptés") {
+    CHECK(validTaskBranch("exp/tuiles"));
+    CHECK(validTaskBranch("exp/entree-16x9_v2"));
+    CHECK_FALSE(validTaskBranch(""));
+    CHECK_FALSE(validTaskBranch("orch/integration"));
+    CHECK_FALSE(validTaskBranch("exp/../main"));
+    CHECK_FALSE(validTaskBranch("exp/a b"));
+    CHECK_FALSE(validTaskBranch("-f"));
+    CHECK_FALSE(validTaskBranch("exp/"));
+}
+
+TEST_CASE("isolation : branche= fait travailler l'agent sur une expérience, committée sans fusion") {
+    IsoRepo repo;
+    FakeHost h;
+    h.projDir = util::pathToUtf8(repo.dir);
+    h.git = &repo.runner;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("### Branches d'expérience") != std::string::npos);
+    h.answer("brain", "@@DELEGUER 01 Modèle | modele=haiku branche=exp/Tuiles-416\nessayer les tuiles\n@@FIN");
+    REQUIRE(spin(o, h, [&] { return h.convs["conv:01 Modèle"].received.size() == 1; }));
+    CHECK(o.tasks[0].branch == "exp/Tuiles-416");  // casse gardée
+    const std::string& task = h.convs["conv:01 Modèle"].received[0];
+    CHECK(task.find("`exp/Tuiles-416`") != std::string::npos);
+    CHECK(task.find("PAS fusionné") != std::string::npos);
+    util::writeFileAtomic(util::pathFromUtf8(h.lastAgentCwd) / "tuiles.txt", "t\n");
+    h.answer("conv:01 Modèle", "**Fait** : tuiles");
+    REQUIRE(spin(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    const std::string rep = h.convs["brain"].received[1];
+    CHECK(rep.find("**Branche** : travail committé sur `exp/Tuiles-416`") != std::string::npos);
+    CHECK(rep.find("NON fusionné") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(repo.dir / "tuiles.txt"));
+    CHECK(repo.git({"log", "-1", "--format=%s", "exp/Tuiles-416"}).output.find("01 Modèle") != std::string::npos);
+
+    // Nom réservé : refusé sans envoi.
+    h.answer("brain", "@@DELEGUER 01 Modèle | branche=orch/integration\nx\n@@FIN");
+    REQUIRE(spin(o, h, [&] {
+        for (auto& t : o.tasks)
+            if (t.branch == "orch/integration" && t.done) return true;
+        return false;
+    }));
+}
+
+// --- Interrompre un agent précis (humain : carte de l'agent ; cerveau : @@INTERROMPRE) -------------------------------
+
+TEST_CASE("orchestrateur : @@INTERROMPRE analysé (raison en tête ou dans le bloc)") {
+    Directives d = parseDirectives("Je coupe.\n@@INTERROMPRE 02 Build | piste abandonnée\n@@FIN\n"
+                                   "@@INTERROMPRE `03 Check`\nfaite par 01 entre-temps\n@@FIN\n@@ATTENDRE\n@@FIN");
+    REQUIRE(d.interrupts.size() == 2);
+    CHECK(d.interrupts[0].agent == "02 Build");
+    CHECK(d.interrupts[0].reason == "piste abandonnée");
+    CHECK(d.interrupts[1].agent == "03 Check");
+    CHECK(d.interrupts[1].reason == "faite par 01 entre-temps");
+    CHECK(d.wait);
+    CHECK_FALSE(d.empty());
+}
+
+TEST_CASE("orchestrateur : l'humain interrompt un agent, les autres continuent") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.tasks.size() == 2);
+    CHECK(o.canInterrupt("02 Build"));
+    CHECK_FALSE(o.canInterrupt("03 Check"));  // aucune tâche
+    CHECK(o.interruptAgent(h, "03 Check", "", false) == "aucune tâche en cours ni en file");
+
+    CHECK(o.interruptAgent(h, "02 Build", "fausse piste", false).empty());
+    REQUIRE(h.interrupted.size() == 1);
+    CHECK(h.interrupted[0] == "conv:02 Build");
+    CHECK_FALSE(o.canInterrupt("02 Build"));  // interruption en cours
+    CHECK(o.interruptAgent(h, "02 Build", "", false) == "son interruption est déjà en cours");
+    o.tick(h);
+    CHECK_FALSE(o.tasks[1].done);  // tant que le tour n'est pas coupé
+
+    // Le tour s'arrête (texte partiel) ; 01 travaille encore : compte rendu intermédiaire au cerveau.
+    size_t before = h.convs["brain"].received.size();
+    h.answer("conv:02 Build", "Je commençais à installer…", 0.2);
+    o.tick(h);
+    REQUIRE(o.tasks[1].done);
+    CHECK(o.tasks[1].failed);
+    CHECK(o.tasks[1].stopBy == "humain");
+    CHECK_FALSE(o.tasks[0].done);
+    REQUIRE(h.convs["brain"].received.size() == before + 1);
+    const std::string& rep = h.convs["brain"].received.back();
+    CHECK(rep.find("02 Build — INTERROMPUE PAR L'HUMAIN") != std::string::npos);
+    CHECK(rep.find("fausse piste") != std::string::npos);
+    CHECK(rep.find("Je commençais à installer") != std::string::npos);
+    CHECK(rep.find("01 Modèle** — au travail") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : @@INTERROMPRE puis nouvelle tâche pour le même agent") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("@@INTERROMPRE") != std::string::npos);
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : a");
+    o.tick(h);  // compte rendu intermédiaire : 02 travaille encore
+    REQUIRE(o.state == OrchState::Thinking);
+    h.answer("brain", "b est caduque.\n@@INTERROMPRE 02 | rendue inutile par 01\n@@FIN\n@@DELEGUER 02\nc\n@@FIN");
+    o.tick(h);
+    REQUIRE(h.interrupted.size() == 1);
+    REQUIRE(o.tasks.size() == 2);  // la tâche de 01, déjà rapportée, est purgée par la délégation
+    CHECK(o.tasks[0].stopBy == "orchestrateur");
+    CHECK_FALSE(o.tasks[1].sent);  // attend la fin de l'interruption
+    CHECK(o.tasks[1].waitReason == "attend la fin de sa tâche précédente");
+    CHECK(h.convs["conv:02 Build"].received.size() == 1);
+    h.answer("conv:02 Build", "", 0.1);
+    o.tick(h);
+    CHECK(o.tasks[0].done);
+    CHECK(o.tasks[1].sent);
+    REQUIRE(h.convs["conv:02 Build"].received.size() == 2);
+    CHECK(h.convs["conv:02 Build"].received[1].find("c") != std::string::npos);
+    h.answer("conv:02 Build", "**Fait** : c");
+    o.tick(h);
+    const std::string& rep = h.convs["brain"].received.back();
+    CHECK(rep.find("INTERROMPUE (à ta demande)") != std::string::npos);
+    CHECK(rep.find("rendue inutile par 01") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : interrompre annule aussi les tâches en file") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 1;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN");
+    o.tick(h);
+    REQUIRE_FALSE(o.tasks[1].sent);
+    CHECK(o.interruptAgent(h, "02 Build", "plus besoin", false).empty());
+    CHECK(o.tasks[1].done);
+    CHECK_FALSE(o.tasks[1].reported);  // l'orchestrateur l'apprendra
+    CHECK(h.interrupted.empty());
+    h.answer("conv:01 Modèle", "**Fait** : a");
+    o.tick(h);
+    CHECK(h.convs.count("conv:02 Build") == 0);  // jamais partie
+    const std::string& rep = h.convs["brain"].received.back();
+    CHECK(rep.find("plus besoin") != std::string::npos);
+    CHECK(rep.find("pas encore partie") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : tâche coupée depuis la conversation = interrompue par l'humain") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.tick(h);
+    auto& a = h.convs["conv:01 Modèle"];
+    a.st.interrupts = 1;  // Échap dans sa conversation
+    h.answer("conv:01 Modèle", "Début du travail", 0.1);
+    o.tick(h);
+    REQUIRE(o.tasks[0].done);
+    CHECK(o.tasks[0].stopBy == "humain");
+    CHECK(h.convs["brain"].received.back().find("INTERROMPUE PAR L'HUMAIN") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : interruption sans effet → processus arrêté au bout de 30 s") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.tick(h);
+    CHECK(o.interruptAgent(h, "01 Modèle", "", false).empty());
+    h.t += 10;
+    o.tick(h);
+    CHECK(h.forced.empty());
+    h.t += 25;
+    o.tick(h);
+    REQUIRE(h.forced.size() == 1);
+    o.tick(h);  // processus arrêté : relevée au passage suivant
+    CHECK(h.forced.size() == 1);
+    CHECK(o.tasks[0].done);
+    CHECK(o.tasks[0].forced);
+}
+
+TEST_CASE("orchestrateur : @@INTERROMPRE refusé si l'humain ne l'autorise pas") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    o.settings.brainInterrupts = false;
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("@@INTERROMPRE") == std::string::npos);
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : a");
+    o.tick(h);
+    h.answer("brain", "@@INTERROMPRE 02\nstop\n@@FIN\n@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    CHECK(h.interrupted.empty());
+    CHECK(o.tasks[1].stopNote.empty());
+    h.answer("conv:02 Build", "**Fait** : b");
+    o.tick(h);
+    CHECK(h.convs["brain"].received.back().find("n'autorise pas l'orchestrateur à interrompre") != std::string::npos);
+
+    // Réglage persisté
+    Orchestrator r;
+    r.fromJson(o.toJson());
+    CHECK_FALSE(r.settings.brainInterrupts);
+}
+
+TEST_CASE("orchestrateur : demandes d'autorisation des agents réglées d'office") {
+    CHECK(agentApprovalFor("ask", "Edit") == AgentApproval::Ask);
+    CHECK(agentApprovalFor("ask", "AskUserQuestion") == AgentApproval::Ask);
+    CHECK(agentApprovalFor("edits", "Write") == AgentApproval::Allow);
+    CHECK(agentApprovalFor("edits", "NotebookEdit") == AgentApproval::Allow);
+    CHECK(agentApprovalFor("edits", "Bash") == AgentApproval::Ask);
+    CHECK(agentApprovalFor("edits", "AskUserQuestion") == AgentApproval::AnswerAlone);
+    CHECK(agentApprovalFor("all", "Bash") == AgentApproval::Allow);
+    CHECK(agentApprovalFor("all", "WebFetch") == AgentApproval::Allow);
+    CHECK(agentApprovalFor("all", "AskUserQuestion") == AgentApproval::AnswerAlone);
+    CHECK(agentApprovalFor("", "Edit") == AgentApproval::Ask);  // valeur inconnue : l'humain décide
+
+    Orchestrator o;
+    CHECK(o.settings.agentApprovals == "edits");  // défaut : modifications acceptées
+    o.settings.agentApprovals = "all";
+    Orchestrator r;
+    r.fromJson(o.toJson());
+    CHECK(r.settings.agentApprovals == "all");
+}
+
+// ---------------------------------------------------------------------------
+// Bascule sur Claude après un refus de la passerelle des comptes d'IA (16/12, AIDGE MountAIn)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("orchestrateur : tour refusé par la passerelle puis renvoyé sur Claude, la tâche attend le vrai compte rendu") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 1;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02\nPrépare la mesure.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.tasks.size() == 1);
+    auto& c = h.convs["conv:02 Build"];
+    REQUIRE(c.received.size() == 1);
+
+    // La passerelle refuse le tour (« 400 Aucun compte disponible ») : aucun tour compté, renvoi sur Claude en
+    // attente — l'hôte (AppOrchHost::status, App::fallbackPending) le présente comme toujours occupé.
+    c.st.lastText = "API Error: 400 [ClaudeDesk] Aucun compte disponible pour cette conversation";
+    c.st.busy = true;
+    o.tick(h);
+    CHECK_FALSE(o.tasks[0].done);
+    CHECK_FALSE(o.tasks[0].failed);
+
+    // Claude refait le tour et rend son compte rendu : c'est lui qui est relevé.
+    h.answer("conv:02 Build", "**Fait** : mesure préparée.");
+    o.tick(h);
+    REQUIRE(o.tasks.size() >= 1);
+    CHECK(o.tasks[0].done);
+    CHECK_FALSE(o.tasks[0].failed);
+    CHECK(o.tasks[0].report.find("mesure préparée") != std::string::npos);
+    CHECK(o.tasks[0].report.find("Aucun compte disponible") == std::string::npos);
 }

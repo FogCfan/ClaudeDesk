@@ -208,6 +208,101 @@ void App::drawStopAgentsItems() {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Les réponses en cours sont coupées et l'état est gardé : « Reprendre » relance\n"
                           "chaque tâche interrompue là où elle en était.");
+
+    // Un seul agent : ceux qui ont une tâche en cours ou en file.
+    std::vector<std::string> stoppable;
+    if (orch_)
+        if (ws::Folder* pf = orchProjectFolder())
+            for (auto& ch : pf->children)
+                if (orch_->canInterrupt(ch->name)) stoppable.push_back(ch->name);
+    if (ImGui::BeginMenu("Interrompre un agent", !stoppable.empty())) {
+        for (auto& a : stoppable)
+            if (ImGui::MenuItem(a.c_str())) requestAgentStop(a);
+        ImGui::EndMenu();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(stoppable.empty() ? "Aucun agent n'a de tâche en cours ou en file."
+                                            : "Coupe la tâche d'un seul agent ; les autres continuent et l'orchestrateur\n"
+                                              "reçoit son compte rendu, marqué interrompu, avec votre raison.");
+}
+
+void App::requestAgentStop(const std::string& agent) {
+    agentStopTarget_ = agent;
+    agentStopReason_[0] = 0;
+}
+
+void App::drawAgentStopDialog() {
+    if (agentStopTarget_.empty()) return;
+    const char* kTitle = "Interrompre un agent";
+    // Tâche finie (ou orchestration fermée) pendant que la fenêtre était ouverte : plus rien à interrompre.
+    if (!orch_ || !orch_->canInterrupt(agentStopTarget_)) {
+        if (ImGui::IsPopupOpen(kTitle)) toast(agentStopTarget_ + " n'a plus de tâche à interrompre.");
+        agentStopTarget_.clear();
+        return;
+    }
+    const auto& pal = ui::palette();
+    const float em = ImGui::GetFontSize();
+    const claude::OrchTask* task = nullptr;  // la tâche en cours prime sur celles en file
+    int queued = 0;
+    for (auto& t : orch_->tasks) {
+        if (t.agent != agentStopTarget_ || t.done) continue;
+        if (!t.sent) ++queued;
+        if (!task || (t.sent && !task->sent)) task = &t;
+    }
+    if (!ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.42f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(em * 30, vp->WorkSize.x - 32), 0));
+    bool open = true;
+    if (!ImGui::BeginPopupModal(kTitle, &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        if (!open) agentStopTarget_.clear();
+        return;
+    }
+    ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.15f);
+    ImGui::TextWrapped("Interrompre %s ?", agentStopTarget_.c_str());
+    ImGui::PopFont();
+    ImGui::PushTextWrapPos(0);
+    if (task) {
+        ImGui::TextColored(task->sent ? pal.accent : pal.link, "%s", task->sent ? "Au travail" : "En file");
+        ImGui::SameLine();
+        ImGui::TextUnformatted(util::firstLine(task->task, 160).c_str());
+    }
+    std::string effect = task && task->sent
+        ? std::string("Son tour est coupé. ") +
+              (task->isolated ? "Son travail partiel n'est pas intégré : il est sauvegardé dans une branche orch/rejet/… "
+                                "avant sa prochaine tâche."
+                              : "Ses modifications partielles restent dans le dossier.")
+        : std::string("La tâche est retirée de la file avant de partir.");
+    if (queued > (task && !task->sent ? 1 : 0)) effect += " Ses autres tâches en file sont aussi annulées.";
+    effect += " Les autres agents continuent ; l'orchestrateur reçoit le compte rendu, marqué interrompu, avec votre "
+              "raison, et décide de la suite.";
+    ImGui::TextColored(pal.dim, "%s", effect.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, em * 0.2f));
+    ImGui::TextUnformatted("Raison (facultative, transmise à l'orchestrateur)");
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::InputTextMultiline("##raison", agentStopReason_, sizeof(agentStopReason_), ImVec2(-1, em * 3.4f));
+    bool confirmKey = ImGui::IsItemFocused() && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter);
+    ImGui::TextDisabled("ex. « fausse piste, on garde le 320 × 320 » · Ctrl+Entrée pour valider");
+    ImGui::Dummy(ImVec2(0, em * 0.2f));
+    const float pad = ImGui::GetStyle().FramePadding.x * 2, sp = ImGui::GetStyle().ItemSpacing.x;
+    const float bw1 = ImGui::CalcTextSize("Annuler").x + pad, bw2 = ImGui::CalcTextSize("Interrompre").x + pad;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - bw1 - bw2 - sp));
+    bool cancel = ImGui::Button("Annuler") || ImGui::IsKeyPressed(ImGuiKey_Escape);
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(pal.err.x, pal.err.y, pal.err.z, 0.75f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.err);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+    bool confirm = ImGui::Button("Interrompre") || confirmKey;
+    ImGui::PopStyleColor(3);
+    if (confirm) orchestratorInterruptAgent(agentStopTarget_, agentStopReason_);
+    if (confirm || cancel) {
+        agentStopTarget_.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+    if (!open) agentStopTarget_.clear();
 }
 
 void App::drawQuitDialog() {

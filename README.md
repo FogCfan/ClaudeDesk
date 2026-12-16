@@ -63,7 +63,7 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
 - Repère discret « ── hh:mm ── » dans le fil à chaque changement de minute.
 - La barre des tâches clignote quand Claude a fini ou attend une décision.
 
-### Quatre pages : Cockpit, Tableau de bord, Orchestrateur, Designer
+### Cinq pages : Cockpit, Tableau de bord, Orchestrateur, Designer, Comptes
 - **Cockpit** (Ctrl+1) : la page principale décrite ci-dessus.
 - **Tableau de bord des conversations** (Ctrl+2) : toutes les conversations ouvertes en cartes, triées
   par urgence (⚠ attend votre décision, en cours, prête, en veille). Chaque carte montre l'état et la durée,
@@ -75,6 +75,25 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
 - **Orchestrateur** (Ctrl+3) : le chef de projet automatique et son équipe (voir plus bas). Quand une
   orchestration existe, le tableau de bord l'affiche en tête (carte « Orchestration » + équipe).
 - **Designer** (Ctrl+4) : conçoit un projet et son équipe d'agents à partir d'une description (voir plus bas).
+- **Comptes** (Ctrl+5) : comptes d'IA, budgets, abonnements et routage automatique (voir plus bas).
+
+### Comptes d'IA : plusieurs fournisseurs, routage automatique, économie
+Inspiré de [free-claude-code](https://github.com/alishahryar1/free-claude-code). Claude Code reste le moteur ;
+ClaudeDesk change seulement le compte qui lui répond, conversation par conversation :
+- **Plusieurs comptes**, sur plusieurs fournisseurs : votre compte Claude, d'autres abonnements Claude (jeton
+  `claude setup-token`) ou clés API, offres **gratuites** (NVIDIA NIM, Groq, Cerebras, Gemini, OpenRouter,
+  GitHub Models), modèles **locaux** (llama.cpp, Ollama, LM Studio), fournisseurs **payants** bon marché (DeepSeek,
+  GLM, Kimi, MiniMax) ou un service compatible OpenAI / Anthropic de votre choix. Plusieurs comptes d'un même
+  fournisseur cumulent leurs quotas.
+- Une **passerelle locale** (127.0.0.1, jeton secret) traduit l'API de Claude vers celle du fournisseur, flux et
+  appels d'outils compris, et bascule sur le compte suivant en cas de refus ; si plus aucun ne répond, le message
+  repart sur Claude.
+- **Routage** : *Claude seulement*, *Économie* (récaps et tâches simples sur les gratuits) ou *Économie max*.
+  L'orchestrateur choisit aussi un compte par tâche (`voie=gratuit`, `voie=<compte>`), quel que soit le mode de routage. Un **projet confidentiel**
+  ne part jamais vers une offre qui peut entraîner ses modèles.
+- **Usage et budgets** de chaque compte (débit, quotas du jour, budget mensuel des comptes payants, pauses),
+  **économie du mois** (ce que le travail fait ailleurs aurait coûté sur Claude), **abonnements** (prix, échéances,
+  valeur tirée). Clés chiffrées sur le PC, jamais transmises à Claude Code. Détails : `docs/multi-fournisseurs/00-spec.md`.
 
 ### Usage en direct (équivalent de `/usage`)
 - Limites du forfait : fenêtre de 5 h et semaine, % utilisé, heure de réinitialisation,
@@ -318,7 +337,7 @@ F1 dans l'application affiche la liste complète.
 | Ctrl+F | Rechercher dans la conversation |
 | Ctrl+Maj+C | Copier la dernière réponse |
 | Ctrl+Maj+R | Générer le récap |
-| Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4 | Cockpit / tableau de bord / orchestrateur / designer |
+| Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4 / Ctrl+5 | Cockpit / tableau de bord / orchestrateur / designer / comptes |
 | Ctrl+Maj+D | Tableau de bord dans une fenêtre séparée |
 | Maj+F1 | Guide de démarrage |
 | Ctrl+S | Tout enregistrer |
@@ -343,6 +362,8 @@ src/
                               tâches, comptes rendus au fil de l'eau, budget, rotation
                Designer       conception projet + équipe : prompts, analyse JSON,
                               validation, fichiers de départ, réglages de l'orchestrateur
+  providers/   Catalog, Accounts (comptes, abonnements, politique), Ledger (usage par compte),
+               Translate (Messages ⇄ Chat Completions), Gateway (passerelle locale), Router, Hub
   workspace/   Workspace      arborescence des projets sur disque + contexte injecté
   app/         App (boucle SDL, actions), AppMenus, Settings
   ui/          ConversationView, PromptEditor, PermissionPanel, UsagePanel,

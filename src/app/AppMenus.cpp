@@ -132,6 +132,7 @@ void App::drawMenuBar() {
         }
         if (ImGui::MenuItem("Orchestrateur (agents automatiques)", "Ctrl+3", page_ == 2)) page_ = 2;
         if (ImGui::MenuItem("Designer (concevoir un projet et son équipe)", "Ctrl+4", page_ == 3)) page_ = 3;
+        if (ImGui::MenuItem("Comptes d'IA, budgets et abonnements", "Ctrl+5", page_ == 4)) page_ = 4;
         ImGui::Separator();
         if (ImGui::BeginMenu("Mode d'énergie")) {
             for (int m : {EnergyAuto, EnergyPerformance, EnergyBalanced, EnergySaver}) {
@@ -374,6 +375,7 @@ void App::drawShortcutTables() {
                       {"Ctrl+2", "Tableau de bord des conversations"},
                       {"Ctrl+3", "Orchestrateur"},
                       {"Ctrl+4", "Designer"},
+                      {"Ctrl+5", "Comptes d'IA, budgets et abonnements"},
                       {"Ctrl+Maj+D", "Tableau de bord dans une fenêtre séparée"}});
     section("Application", {{"Ctrl+S", "Tout enregistrer"},
                             {"Ctrl+,", "Configuration"},

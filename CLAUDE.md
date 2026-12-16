@@ -27,8 +27,16 @@ Code, commentaires et textes d'interface en **français**.
   `ApiLimits` dans settings.json (jour, mois, alerte %, blocage). Au plafond : `apiSendAllowed` retient le message
   (fenêtre « Limite de dépenses API » : abonnement / envoyer quand même jusqu'à minuit / plafonds) et l'orchestrateur
   se met en pause (`orchPausedForApi_`). Panneau Usage : `drawApiCreditSection` ; test `--panel apilimit`),
-  `History`, `Transcript`, `UsageTracker` (rate_limit_event + rapport de `/usage` : `claude -p "/usage"` est une commande locale, gratuite,
-  qui répond même limite atteinte → `usage_report.rate_limits`), `OneShot` (récaps),
+  `History`, `Transcript`, `UsageTracker` (rate_limit_event + rapport de `/usage` : `claude -p "/usage"` est une commande locale,
+  gratuite (coût 0 vérifié), qui répond même limite atteinte.
+  ⚠ Le CLI n'émet AUCUN événement `usage_report` (vérifié en 2.1.232) : `/usage` rend son rapport comme un simple TEXTE
+  d'assistant (« Current session: 40% used · resets Dec 8 at 3pm (Europe/Paris) »). D'où `onUsageText`, qui lit ce texte ;
+  `onUsageReport` reste essayé d'abord, au cas où une version future rétablirait le JSON. Sans ce repli, l'actualisation
+  tournait sans jamais rien mettre à jour, et EN SILENCE (le chemin automatique passe `silent`) : l'usage restait figé des
+  heures. Tests : `tests/test_usage.cpp` (format verbatim).
+  ⚠ Toujours lire `RateWindow::current(now)` et jamais `utilization` : une fenêtre dont `resetsAt` est passé est repartie
+  de 0. `AppOrchHost::utilization` prenait la valeur brute — l'orchestrateur se croyait à 90 % d'une fenêtre expirée depuis
+  la veille et n'allouait plus aucun budget, pendant que le panneau affichait 0 %), `OneShot` (récaps),
   `Designer` (conception projet + équipe d'agents à partir d'une description : prompts, JSON, validation, fichiers de départ),
   `ProjectKind` (types de projets — logiciel, idées et concept, analyse de données, rapport/audit, hybride, auto, question :
   ClaudeDesk n'est PAS réservé aux développeurs. Le type règle le Designer, le prompt de l'orchestrateur (« Nature du
@@ -65,7 +73,11 @@ Code, commentaires et textes d'interface en **français**.
   `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans
   `<dépôt>.agents/<agent>` (branche `orch/<agent>`), fusion squash + vérification (commande du projet, sinon `Verifier`
   CMake, filtre `tests=` des délégations) dans `<dépôt>.agents/_integration` (branche `orch/integration`), avance
-  rapide de la branche de l'humain seulement si son arbre est propre. Une tâche isolée n'est « done » qu'après
+  rapide de la branche de l'humain seulement si son arbre est propre. Commande de préparation
+  (`IsolationSettings::setupCommand`) lancée une fois par worktree neuf, agents et `_integration`. Branches
+  d'expérience : `branche=exp/x` dans une délégation (`Delegation::branch`, `validTaskBranch`) fait travailler l'agent
+  sur cette branche (créée depuis l'intégration ou reprise), committée sans fusion (`AgentStage::Branched`, ligne
+  **Branche** du compte rendu) ; l'adoption passe par une tâche normale qui `git merge --squash` la branche. Une tâche isolée n'est « done » qu'après
   l'intégration (`OrchTask::integrating`) ; conflit / tests rouges renvoyés à l'agent (`tickIsolation`). États sur les
   cartes : `App::agentView` (`detail`, `since`), ligne `drawIntegrationLine`. Spec `docs/worktrees/00-spec.md`, banc
   `docs/worktrees/banc/creer_banc.py` (+ `--orchestrate -` : objectif et réglages enregistrés))
@@ -98,6 +110,20 @@ Code, commentaires et textes d'interface en **français**.
   rafraîchi toutes les 2 s ; une instance lancée sur le MÊME dossier de données dépose `arriere-plan.reveil` et se
   ferme (l'autre rouvre sa fenêtre). Conversations coupées par « Sauvegarder » : `Settings::resumeConversations`.
   Tests : `--panel quitter` (capture), `--close interrompre|fond|sauver` (choix appliqué sans souris)).
+  Interrompre UN agent : bouton « Arrêter » de sa carte (équipe), menu du panneau Projets, Fichier › Arrêter les agents ›
+  Interrompre un agent → fenêtre `drawAgentStopDialog` (raison facultative) → `Orchestrator::interruptAgent` ; le cerveau
+  le peut aussi par `@@INTERROMPRE <agent> [| raison] … @@FIN` (réglage `brainInterrupts`, défaut oui). Tâche marquée
+  `stopNote`/`stopBy`, relevée par `collectStopped` dès que le tour s'arrête (processus arrêté par `forceStop` après 30 s
+  sans effet), JAMAIS intégrée (`integ.finish` → sauvegarde orch/rejet/…) ; tâches en file annulées. Une tâche coupée
+  depuis sa conversation (Échap) est reconnue par `ClaudeSession::interruptCount` et traitée de même. Capture :
+  `--panel orchestrator:arreter`.
+  Demandes d'autorisation des agents (ce que leur mode, même « auto », renvoie à `can_use_tool`) :
+  `OrchestratorSettings::agentApprovals` "ask" | "edits" (défaut : Edit/Write/MultiEdit/NotebookEdit accordés) | "all",
+  appliqué par `App::autoApproveAgents` (tâches en cours seulement, avant `orch_->tick`), chaque accord au journal ;
+  hors "ask", une AskUserQuestion d'agent est refusée avec `kAgentAloneAnswer` (décider seul, le signaler au compte
+  rendu). Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus. ⚠ « Auto mode is
+  unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage
+  de ClaudeDesk n'y peut rien.
   `DesignerPanel` (page 3 « Designer », Ctrl+4 : Décrire → Clarifier → Ajuster → Créer ; brouillon `designer.json`).
 - **Modes d'économie slow / ultra low** (branche `feature/local-modes`, docs `docs/local-modes/` : 00 architecture,
   01 plan, 02 utilisation, 03 démo et banc) : modèle local Qwen via llama-server (`C:\llm`, 127.0.0.1 seulement).
@@ -110,6 +136,20 @@ Code, commentaires et textes d'interface en **français**.
   --margin --reserve --horizon --budget`. Banc sans quota : `CLAUDEDESK_LANE_BENCH=<modèle> desk_tests -tc="banc de la voie*"`.
   ⚠ Avec `ANTHROPIC_API_KEY` dans l'environnement et la facturation sur « auto », une instance de test facture la clé
   API (pas de fenêtre de 5 h) : `"authMode": "subscription"` dans son settings.json.
+- `src/providers` — **comptes d'IA multiples** (spec `docs/multi-fournisseurs/00-spec.md`, inspiré de free-claude-code) :
+  `Catalog` (fournisseurs, niveaux haiku/sonnet/opus, prix de référence), `Accounts` (`AccountBook` : comptes,
+  abonnements, `RoutingPolicy` ; `<data>/accounts.json`, clés `<data>/accounts/<id>.key` en DPAPI), `Ledger` (usage par
+  compte, pauses, quotas ; `<data>/accounts-usage.json`), `Translate` (Messages ⇄ Chat Completions, flux SSE),
+  `Upstream_win` (WinHTTP) / `Upstream_curl` (macOS), `Gateway` (passerelle 127.0.0.1 : routes, secours, pauses ;
+  plus aucun compte → 400 marqué `[ClaudeDesk]`), `Router` (politique, niveaux, confidentialité, voies), `Hub` (façade :
+  environnement d'un processus, usage des autres comptes Claude, journal). Environnement par processus :
+  `ClaudeSession::envProvider`, `OneShot::extraEnv` → `Process::extraEnv`. App : `src/ui/AccountsPanel.cpp` (page 4
+  « Comptes », Ctrl+5 ; `sessionEnvironment`, `onProviderUnavailable` → renvoi sur Claude différé dans `tickAccounts`,
+  `accountTurnFinished` : coût d'un tour passé par la passerelle = équivalent Claude, JAMAIS compté dans ApiBudget ;
+  `routeOneShot` pour les récaps ; `orchPrepareAccount`/`orchLanesNote` pour l'orchestrateur, `voie=` dans
+  `@@DELEGUER`). `SessionConfig::account` ("" = auto), `Folder::confidential` (menu du projet). Captures :
+  `--panel comptes[:comptes|:abonnements|:routage|:journal|:ajout|:fiche]`. Banc sans quota : faux fournisseur
+  `docs/multi-fournisseurs/banc/faux_fournisseur.py` + compte `ollama` pointé dessus dans une instance isolée.
 - `src/workspace` — `Workspace` : vrais dossiers + `_dossier.json` + `*.conv.json`, corbeille, `buildContext`
 - `src/util` — chemins, chaînes, fichiers
 - `tests/` — doctest (`desk_tests`) : protocole, workspace, chaînes, modèles

@@ -137,6 +137,24 @@ TEST_CASE("limite de 5 h : ni refus de modèle ni réponse") {
     CHECK(s.entries[0].text.find("8:30am") != std::string::npos);
 }
 
+TEST_CASE("comptes d'IA : la passerelle sans compte disponible ne compte pas de tour") {
+    ClaudeSession s;
+    s.config.model = "haiku";
+    int unavailable = 0, refused = 0, auth = 0;
+    s.onProviderUnavailable = [&](ClaudeSession&) { ++unavailable; };
+    s.onModelRefused = [&](ClaudeSession&) { ++refused; };
+    s.onAuthError = [&](ClaudeSession&) { ++auth; };
+    const char* msg = "API Error: 400 [ClaudeDesk] Aucun compte disponible pour cette conversation — Groq : clé manquante";
+    s.handleLine(std::string(R"({"type":"assistant","message":{"id":"g1","model":"<synthetic>","role":"assistant","type":"message","content":[{"type":"text","text":")") + msg + R"("}]},"session_id":"s","error":"invalid_request"})");
+    s.handleLine(std::string(R"({"type":"result","subtype":"success","is_error":true,"total_cost_usd":0,"result":")") + msg + R"(","session_id":"s"})");
+    CHECK(unavailable == 1);
+    CHECK(refused == 0);
+    CHECK(auth == 0);
+    CHECK(s.providerUnavailable);
+    CHECK(s.providerError.rfind("Aucun compte disponible", 0) == 0);
+    CHECK(s.stats.turns == 0);
+}
+
 TEST_CASE("accès aux modèles : l'ancienne observation erronée d'Opus est ignorée") {
     ModelAccessBook book;
     book.fromJson(nlohmann::json::parse(R"({"opus":{"access":2,"plan":"pro","when":1},"fable":{"access":2,"plan":"pro","when":1}})"));

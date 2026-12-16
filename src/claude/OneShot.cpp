@@ -8,6 +8,7 @@ namespace claude {
 
 bool OneShot::start(const std::string& exe, const std::string& model, const std::string& prompt, const std::string& cwd) {
     process_ = std::make_unique<Process>();
+    process_->extraEnv = extraEnv;
     std::vector<std::string> args = {"-p", "--output-format", streamJson ? "stream-json" : "json",
                                      "--no-session-persistence", "--strict-mcp-config"};
     if (!defaultTools) args.insert(args.end(), {"--tools", ""});

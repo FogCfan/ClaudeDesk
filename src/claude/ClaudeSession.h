@@ -96,12 +96,21 @@ public:
     // Le dernier tour a été refusé : limite d'usage du compte atteinte ("five_hour" / "seven_day" ; vide sinon).
     // Le tour ne compte pas (l'orchestrateur le renverra après la réinitialisation). Effacé au prochain tour réussi.
     std::string usageLimited;
+    // Le dernier tour a été refusé par la passerelle des comptes d'IA (« [ClaudeDesk] Aucun compte disponible… ») :
+    // ne compte pas ; l'application bascule la conversation sur Claude et renvoie le message.
+    bool providerUnavailable = false;
+    std::string providerError;
+    // Environnement propre au processus (compte d'IA : passerelle, jeton d'un autre abonnement…), demandé à chaque
+    // démarrage du processus. Vide = environnement commun (facturation Claude par défaut).
+    std::function<std::vector<EnvOverride>(ClaudeSession&)> envProvider;
+    std::string accountLabel;  // compte qui sert la conversation (affichage), renseigné par l'application
 
     // Callbacks (optionnels)
     std::function<void(const nlohmann::json&)> onRateLimit;
     std::function<void(ClaudeSession&)> onTurnFinished;
     std::function<void(ClaudeSession&)> onAuthError;  // tour refusé : pas (ou plus) connecté
     std::function<void(ClaudeSession&)> onModelRefused;  // tour refusé à cause du modèle (voir modelRefused)
+    std::function<void(ClaudeSession&)> onProviderUnavailable;  // voir providerUnavailable
     std::function<void(ClaudeSession&)> onUsageLimit;    // tour refusé : limite d'usage atteinte (voir usageLimited)
     // Un vrai modèle a répondu (identifiant résolu, ex. claude-opus-5-5) : l'accès est confirmé.
     std::function<void(ClaudeSession&, const std::string&)> onModelAnswered;
@@ -109,6 +118,8 @@ public:
     // --- Actions ---
     void send(const std::string& text, const std::vector<ImageAttachment>& images = {});
     void interrupt();
+    // Interruptions envoyées depuis l'ouverture de la session (l'orchestrateur y reconnaît une tâche coupée à la main).
+    int interruptCount = 0;
     void setModel(const std::string& model);
     void setPermissionMode(const std::string& mode);
     // Applique une nouvelle configuration ; redémarre le processus (avec --resume) si besoin.

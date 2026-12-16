@@ -100,6 +100,7 @@ void Workspace::loadFolderMeta(Folder& f) {
     f.recapTime = j.value("recapTime", (int64_t)0);
     f.icon = j.value("icon", "");
     f.projectKind = j.value("projectKind", "");
+    f.confidential = j.value("confidential", false);
 }
 
 bool Workspace::saveFolderMeta(Folder* f) {
@@ -110,6 +111,7 @@ bool Workspace::saveFolderMeta(Folder* f) {
               {"recapTime", f->recapTime},
               {"icon", f->icon}};
     if (f->isProject && !f->projectKind.empty()) j["projectKind"] = f->projectKind;
+    if (f->isProject && f->confidential) j["confidential"] = true;
     return util::writeFileAtomic(f->path / kMetaFile, j.dump(2));
 }
 
