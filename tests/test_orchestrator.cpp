@@ -184,8 +184,10 @@ struct FakeHost : OrchestratorHost {
     std::vector<std::string> brainTools;
     std::vector<std::string> interrupted;
     std::vector<std::string> brainRules;
+    std::vector<std::string> brainDirs;
     std::string openBrain(const std::string& hint, const std::string& sp, const std::vector<std::string>& tools,
-                          const std::vector<std::string>& rules) override {
+                          const std::vector<std::string>& rules, const std::vector<std::string>& dirs) override {
+        brainDirs = dirs;
         brainPrompt = sp;
         brainTools = tools;
         brainRules = rules;
@@ -237,6 +239,13 @@ struct FakeHost : OrchestratorHost {
         forced.push_back(id);
         convs[id].st.busy = false;
         convs[id].st.stopped = true;
+    }
+    std::map<std::string, std::vector<FileEdit>> reads;
+    std::vector<FileEdit> readsSince(const std::string& id, int64_t since) override {
+        std::vector<FileEdit> out;
+        for (auto& f : reads[id])
+            if (f.time >= since) out.push_back(f);
+        return out;
     }
     std::map<std::string, std::vector<FileEdit>> edits;
     std::vector<FileEdit> editsSince(const std::string& id, int64_t since) override {
@@ -2150,7 +2159,10 @@ TEST_CASE("orchestrateur : compte rendu = message final, et fichiers modifiés p
     const std::string& r = h.convs["brain"].received[1];
     CHECK(r.find("Je lance la suite.") == std::string::npos);
     CHECK(r.find("**Fait** : 521 passed.") != std::string::npos);
-    CHECK(r.find("Modifiés par d'autres agents pendant cette tâche :** `e7twin/check.py` (02 Build)") != std::string::npos);
+    // 03 n'a pas lu check.py : du code modifié ailleurs, rappelé à part (ses tests ont pu porter dessus).
+    CHECK(r.find("Modifiés par d'autres agents") == std::string::npos);
+    CHECK(r.find("Code modifié ailleurs pendant la tâche") != std::string::npos);
+    CHECK(r.find("`e7twin/check.py` (02 Build)") != std::string::npos);
     REQUIRE(o.tasks[0].agent == "03 Check");
     REQUIRE(o.tasks[0].files.size() == 1);
     CHECK(o.tasks[0].files[0].path == "build/pytest.txt");
@@ -3115,4 +3127,248 @@ TEST_CASE("orchestrateur : tour refusé par la passerelle puis renvoyé sur Clau
     CHECK_FALSE(o.tasks[0].failed);
     CHECK(o.tasks[0].report.find("mesure préparée") != std::string::npos);
     CHECK(o.tasks[0].report.find("Aucun compte disponible") == std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// Retours de l'orchestrateur d'AIDGE (17/12) : consultation, coûts, réservations, tâches de fond, comptes rendus
+// ---------------------------------------------------------------------------
+
+TEST_CASE("orchestrateur : fichiers lus, motifs de réservation") {
+    Entry r;
+    r.kind = EntryKind::ToolUse, r.toolName = "Read", r.time = 200;
+    r.toolInput = "{\n  \"file_path\": \"C:\\\\Dev\\\\P\\\\docs\\\\FAITS.md\"\n}";
+    Entry w = r;
+    w.toolName = "Edit", w.toolInput = "{\n  \"file_path\": \"C:\\\\Dev\\\\P\\\\src\\\\a.cpp\"\n}";
+    auto reads = fileReadsSince({r, w}, 0, "C:/Dev/P");
+    REQUIRE(reads.size() == 1);
+    CHECK(reads[0].path == "docs/FAITS.md");
+    CHECK(fileEditsSince({r, w}, 0, "C:/Dev/P")[0].path == "src/a.cpp");
+
+    CHECK(pathMatchesPattern("docs/FAITS.md", "docs\\faits.md"));
+    CHECK(pathMatchesPattern("src/mine/**", "src/mine/a/b.cpp"));
+    CHECK(pathMatchesPattern("src/*.cpp", "src/a.cpp"));
+    CHECK_FALSE(pathMatchesPattern("src/*.cpp", "src/x/a.cpp"));
+    CHECK(pathMatchesPattern("docs/rapport", "docs/rapport/sortie/x.pdf"));  // dossier sans joker
+    CHECK(pathMatchesPattern("docs/", "docs/PLAN.md"));
+    CHECK_FALSE(pathMatchesPattern("docs/PLAN.md", "docs/PLAN.md.bak"));
+    CHECK(pathPatternsOverlap("docs/FAITS.md", "docs/**"));
+    CHECK(pathPatternsOverlap("src/mine/**", "src/*/x.cpp"));
+    CHECK_FALSE(pathPatternsOverlap("docs/FAITS.md", "docs/PISTES.md"));
+    CHECK_FALSE(pathPatternsOverlap("src/a/**", "src/b/**"));
+}
+
+TEST_CASE("orchestrateur : fichiers= et @@TACHE_DE_FOND analysés") {
+    Directives d = parseDirectives("@@DELEGUER 02 Build | modele=haiku fichiers=docs/FAITS.md,src/Mine/** effort=low\nX.\n@@FIN\n"
+                                   "@@TACHE_DE_FOND 03 Check | delai=6h\n```bash\npython eval.py --full\n```\n@@FIN\n"
+                                   "@@TÂCHE DE FOND\nmake bench\n@@FIN\n"
+                                   "@@TACHE_LOCALE\n{\"id\":\"t1\"}\n@@FIN");
+    REQUIRE(d.delegations.size() == 1);
+    CHECK(d.delegations[0].model == "haiku");
+    CHECK(d.delegations[0].effort == "low");
+    REQUIRE(d.delegations[0].reserve.size() == 2);
+    CHECK(d.delegations[0].reserve[1] == "src/Mine/**");
+    REQUIRE(d.jobs.size() == 2);
+    CHECK(d.jobs[0].agent == "03 Check");
+    CHECK(d.jobs[0].timeoutMinutes == 360);
+    CHECK(d.jobs[0].command == "python eval.py --full");
+    CHECK(d.jobs[1].agent.empty());
+    CHECK(d.jobs[1].command == "make bench");
+    // @@TACHE_LOCALE reste une tâche typée (le mot-clé commence pareil).
+    CHECK(d.localTasks.size() + d.localTaskErrors.size() == 1);
+    CHECK_FALSE(d.empty());
+}
+
+TEST_CASE("orchestrateur : un fichier réservé met en file la tâche qui le réclame aussi") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle | fichiers=docs/FAITS.md\nA.\n@@FIN\n"
+                      "@@DELEGUER 02 Build | fichiers=docs/**\nB.\n@@FIN\n"
+                      "@@DELEGUER 03 Check | fichiers=src/check.py\nC.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.tasks.size() == 3);
+    CHECK(o.tasks[0].sent);
+    CHECK(h.convs["conv:01 Modèle"].received[0].find("Fichiers réservés pour cette tâche** : `docs/FAITS.md`") !=
+          std::string::npos);
+    CHECK_FALSE(o.tasks[1].sent);  // docs/** recoupe docs/FAITS.md
+    CHECK(o.tasks[1].waitReason.find("réservé par 01 Modèle") != std::string::npos);
+    CHECK(o.tasks[2].sent);
+    h.answer("conv:01 Modèle", "**Fait** : A.");
+    o.tick(h);
+    CHECK(o.tasks[1].sent);  // la réservation est levée
+    // Sauvegarde
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.tasks[1].reserve == std::vector<std::string>{"docs/**"});
+}
+
+TEST_CASE("orchestrateur : alerte de concurrence limitée à ce que la tâche a lu, modifié ou réservé") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA.\n@@FIN\n@@DELEGUER 02 Build\nB.\n@@FIN");
+    o.tick(h);
+    h.reads["conv:02 Build"] = {{"src/lire_dual.py", 1002}};
+    h.edits["conv:01 Modèle"] = {{"docs/PISTES.md", 1005}, {"src/lire_dual.py", 1006}};
+    h.t = 1010;
+    h.answer("conv:02 Build", "**Fait** : B.");
+    o.tick(h);
+    const std::string& r = h.convs["brain"].received.back();
+    CHECK(r.find("`src/lire_dual.py` (01 Modèle, lu par cette tâche)") != std::string::npos);
+    CHECK(r.find("PISTES.md") == std::string::npos);  // document qu'elle n'a pas lu : tu
+}
+
+TEST_CASE("orchestrateur : les comptes gratuits sont hors des coûts observés") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA.\n@@FIN\n@@DELEGUER 02 Build\nB.\n@@FIN\n@@DELEGUER 03 Check\nC.\n@@FIN");
+    o.tick(h);
+    for (auto* a : {"conv:01 Modèle", "conv:02 Build"}) h.convs[a].st.apiCalls = 10;
+    h.convs["conv:03 Check"].st.apiCalls = 10;
+    h.convs["conv:03 Check"].st.freeAccount = true;
+    h.answer("conv:01 Modèle", "Fait A.", 0.3);
+    h.answer("conv:02 Build", "Fait B.", 0.3);
+    h.answer("conv:03 Check", "Fait C.", 5.0);
+    for (auto& t : o.tasks)
+        if (t.agent == "03 Check") t.freeAccount = true;  // relevé à l'envoi dans l'appli
+    o.tick(h);
+    o.tick(h);
+    const std::string& rep = h.convs["brain"].received.back();
+    CHECK(rep.find("≈ 0,3000 $ sur 2 tâches") != std::string::npos);
+    CHECK(rep.find("Hors moyennes : 1 tâche(s) servie(s) par un compte gratuit") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : compte rendu sans doublon « [Erreur] » du même texte") {
+    auto mk = [](EntryKind k, const std::string& t) {
+        Entry e;
+        e.kind = k, e.text = t;
+        return e;
+    };
+    std::vector<Entry> e = {mk(EntryKind::User, "tâche"), mk(EntryKind::Assistant, "**Fait** : rapport."),
+                            mk(EntryKind::Error, "**Fait** : rapport.")};
+    CHECK(finalTurnText(e) == "**Fait** : rapport.");
+    CHECK(lastTurnText(e) == "**Fait** : rapport.");
+    e.back().text = "Délai dépassé";
+    CHECK(lastTurnText(e).find("[Erreur] Délai dépassé") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : commandes de consultation listées, worktrees lisibles par le cerveau") {
+    auto& rules = brainReadCommands();
+    for (const char* c : {"Bash(git ls-tree:*)", "Bash(git show:*)", "Bash(git worktree list:*)", "Bash(tail:*)", "Bash(ls:*)"})
+        CHECK(std::find(rules.begin(), rules.end(), c) != rules.end());
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("`git ls-tree`") != std::string::npos);
+    CHECK(h.brainPrompt.find("UNE par appel") != std::string::npos);
+    CHECK(h.brainDirs.empty());  // sans isolation, rien de plus
+    o.settings.isolation.enabled = true;
+    o.integ.repoDir = "C:/Dev/Projet";
+    CHECK(o.brainDirs() == std::vector<std::string>{"C:/Dev/Projet.agents"});
+    CHECK(o.brainPrompt().find("`_captures/`") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : tâche de fond suivie par ClaudeDesk, résultat au compte rendu") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / "claudedesk_test_fond";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    PushRunner run;
+    FakeHost h;
+    h.git = &run;
+    h.projDir = util::pathToUtf8(dir);
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@TACHE_DE_FOND 03 Check | delai=2h\npython eval.py\n@@FIN\n@@ATTENDRE\n@@FIN");
+    run.pending.clear();
+    // La commande ne se termine pas tout de suite : la réponse n'est donnée qu'au poll suivant.
+    run.answers = {};
+    o.tick(h);
+    REQUIRE(o.jobs.size() == 1);
+    CHECK(o.jobs[0].running());
+    CHECK(o.jobs[0].agent == "03 Check");
+    CHECK(o.jobs[0].timeoutMinutes == 120);
+    CHECK(o.jobs[0].output == "_fond/1-03-check.log");
+    REQUIRE(run.commands.size() == 1);
+    CHECK(run.commands[0].find("python eval.py") != std::string::npos);
+    CHECK(fs::exists(dir / "_fond" / ".gitignore"));
+    CHECK(o.state == OrchState::Working);  // @@ATTENDRE attend la tâche de fond
+    run.pending.clear();                    // toujours en cours
+    o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 1);
+    // Reprise après une pause : la tâche de fond est rappelée au cerveau.
+    CHECK(o.jobsRunning() == 1);
+    // Fin : sortie écrite par la commande, résultat transmis.
+    util::writeFileAtomic(dir / "_fond" / "1-03-check.log", "époque 1\nprécision 0,91\n");
+    run.pending[o.jobs[0].op] = CommandResult{0, "", "", 3600};
+    o.tick(h);
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    const std::string& r = h.convs["brain"].received[1];
+    CHECK(r.find("Tâche de fond n° 1 (03 Check) — terminée (code 0)") != std::string::npos);
+    CHECK(r.find("précision 0,91") != std::string::npos);
+    CHECK(o.jobs.empty());  // rapportée
+    // Désactivées : refus expliqué au cerveau.
+    o.settings.backgroundJobs = false;
+    h.answer("brain", "@@TACHE_DE_FOND\nmake\n@@FIN\n@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    CHECK(o.jobs.empty());
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("orchestrateur : compte rendu long enregistré en entier, extrait transmis") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / "claudedesk_test_cr";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    FakeHost h;
+    h.projDir = util::pathToUtf8(dir);
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.reportMaxChars = 1000;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA.\n@@FIN");
+    o.tick(h);
+    std::string longReport = "Préambule.\n" + std::string(3000, 'x') + "\n**Fait** : A fini.";
+    h.answer("conv:01 Modèle", longReport);
+    o.tick(h);
+    const std::string& r = h.convs["brain"].received.back();
+    REQUIRE(!o.tasks.empty());
+    REQUIRE(!o.tasks[0].reportFile.empty());
+    CHECK(r.find("Texte complet : `" + o.tasks[0].reportFile + "`") != std::string::npos);
+    std::string saved;
+    CHECK(util::readFile(dir / util::pathFromUtf8(o.tasks[0].reportFile), saved));
+    CHECK(saved.find(longReport) != std::string::npos);
+    CHECK(fs::exists(dir / ".claudedesk" / "comptes-rendus" / ".gitignore"));
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("util : lien de dossier (jonction sous Windows)") {
+    namespace fs = std::filesystem;
+    fs::path root = fs::temp_directory_path() / "claudedesk_test_lien";
+    std::error_code ec;
+    fs::remove(root / "wt" / "_captures", ec);  // le lien d'abord : remove_all pourrait le traverser
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "projet" / "_captures");
+    fs::create_directories(root / "wt");
+    std::string err;
+    REQUIRE_MESSAGE(util::linkDirectory(root / "projet" / "_captures", root / "wt" / "_captures", &err), err);
+    CHECK(util::isDirectoryLink(root / "wt" / "_captures"));
+    CHECK_FALSE(util::isDirectoryLink(root / "projet" / "_captures"));
+    CHECK(util::writeFileAtomic(root / "wt" / "_captures" / "a.png", "img"));
+    std::string got;
+    CHECK(util::readFile(root / "projet" / "_captures" / "a.png", got));
+    CHECK(got == "img");
+    fs::remove(root / "wt" / "_captures", ec);  // retire le lien seul
+    CHECK(fs::exists(root / "projet" / "_captures" / "a.png"));
+    fs::remove_all(root, ec);
 }

@@ -69,12 +69,35 @@ Code, commentaires et textes d'interface en **français**.
   l'avance rapide exige un arbre propre) ;
   coût du cerveau suivi à part (`brainSpentUsd`, `addBrainCost`) et annoncé dans `budgetNotes` avec les coûts
   observés par modèle/effort (`observedCostsNote`, part de fenêtre via `windowPerUsd`) ;
-  comptes rendus coupés au milieu par `clipReport`),
+  comptes rendus coupés au milieu par `clipReport` (défaut 2 000 caractères ; texte complet enregistré par
+  `saveFullReport` dans `<projet>/.claudedesk/comptes-rendus/`, chemin donné au cerveau sous l'extrait) ;
+  notes de budget abrégées sous les comptes rendus (`budgetNotes(true)`) ; `observedCostsNote` exclut les tâches des
+  comptes gratuits (`OrchTask::freeAccount`, coût fictif sans cache) ; `finalTurnText`/`lastTurnText` ignorent une
+  entrée d'erreur qui répète le texte final (passerelle → compte rendu en double « [Erreur] »).
+  Retours de l'orchestrateur d'AIDGE (17/12) : `brainReadCommands()` = liste exacte, reprise dans le prompt
+  (`brainCommandList`, consigne « UNE commande par appel », sans `;`/`&&`) : git status/log/diff --stat|--name-only/
+  show/ls-tree/worktree list/branch --list, gh run list/view, ls/tail/head/wc ; avec l'isolation, le cerveau lit les
+  worktrees des agents (`brainDirs()` → `--add-dir <dépôt>.agents`, 5e argument de `OrchestratorHost::openBrain`).
+  Réservations : `fichiers=a,b/**` dans `@@DELEGUER` (`Delegation::reserve`, `OrchTask::reserve`) → une tâche dont un
+  motif recoupe celui d'une tâche en cours attend (`reservationConflict`, `pathPatternsOverlap`) ; l'agent est prévenu.
+  Alerte de concurrence (`concurrentEditsNote`) : seulement les fichiers que la tâche a lus (`readsSince` →
+  `fileReadsSince`), modifiés ou réservés ; code modifié ailleurs en une ligne à part ; documents non lus tus.
+  Tâches de fond : `@@TACHE_DE_FOND [<agent>] | delai=6h … @@FIN` (`JobRequest`, réglages `backgroundJobs`, défaut
+  oui, et `jobTimeoutHours`) → `startJob` lance la commande (Git Bash sous Windows, sinon cmd.exe ; `/bin/sh` ailleurs)
+  par `gitRunner()` dans le dossier de l'agent, sortie `<projet>/_fond/<n>-<agent>.log` ; `tickJobs` relève la fin
+  (code, 15 dernières lignes) ; `jobsSection` : en cours dans « Toujours en cours » et aux reprises, terminées au compte
+  rendu suivant ; @@ATTENDRE attend aussi les tâches de fond ; en isolation, l'agent qui l'héberge ne reçoit pas de
+  tâche avant sa fin. Une tâche de fond rechargée depuis le JSON n'est plus suivie (signalé au cerveau).
+  Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste** au lieu de l'attendre),
   `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans
   `<dépôt>.agents/<agent>` (branche `orch/<agent>`), fusion squash + vérification (commande du projet, sinon `Verifier`
   CMake, filtre `tests=` des délégations) dans `<dépôt>.agents/_integration` (branche `orch/integration`), avance
   rapide de la branche de l'humain seulement si son arbre est propre. Commande de préparation
-  (`IsolationSettings::setupCommand`) lancée une fois par worktree neuf, agents et `_integration`. Branches
+  (`IsolationSettings::setupCommand`) lancée une fois par worktree neuf, agents et `_integration`. Dossiers partagés
+  (`IsolationSettings::sharedDirs`, défaut `_captures`) : `linkSharedDirs` pose dans chaque worktree d'agent un lien
+  vers le dossier du projet principal (`util::linkDirectory` : jonction NTFS sans droit particulier, lien symbolique
+  ailleurs) et l'exclut par `/<chemin>` dans info/exclude (sans « / » final ; vérifié : git voit la jonction comme un
+  dossier). ⚠ Ne jamais `remove_all` un dossier qui contient une jonction : retirer le lien d'abord (`fs::remove`). Branches
   d'expérience : `branche=exp/x` dans une délégation (`Delegation::branch`, `validTaskBranch`) fait travailler l'agent
   sur cette branche (créée depuis l'intégration ou reprise), committée sans fusion (`AgentStage::Branched`, ligne
   **Branche** du compte rendu) ; l'adoption passe par une tâche normale qui `git merge --squash` la branche. Une tâche isolée n'est « done » qu'après

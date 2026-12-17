@@ -45,6 +45,9 @@ struct Delegation {
     // Compte d'IA (`voie=` ou `compte=`) : "" / auto = routage de ClaudeDesk, "claude", "gratuit", "local", ou le nom
     // d'un compte (src/providers).
     std::string lane;
+    // Fichiers réservés (`fichiers=a,b/**`) : motifs de chemins relatifs. Une tâche qui en réclame un déjà réservé par
+    // une tâche en cours attend sa fin (file d'attente) ; l'agent sait qu'il est seul à les modifier.
+    std::vector<std::string> reserve;
     // Tâche typée (@@TACHE_LOCALE) : son id et son type ; `rejected` = refusée par la validation (motif).
     std::string localId, localType, rejected;
     std::vector<std::string> localDeps;  // tâches typées préalables (depends_on)
@@ -70,8 +73,17 @@ struct AgentInterrupt {
     std::string reason;
 };
 
+// @@TACHE_DE_FOND [<agent>] [| delai=<durée>] … @@FIN : une longue commande (entraînement, évaluation) lancée et suivie
+// par ClaudeDesk, sortie dans `_fond/`, sans immobiliser d'agent ; son résultat part au compte rendu suivant.
+struct JobRequest {
+    std::string agent;    // dossier de travail de cet agent ("" = dossier du projet)
+    std::string command;  // corps du bloc
+    int timeoutMinutes = 0;  // 0 = défaut (OrchestratorSettings::jobTimeoutHours)
+};
+
 struct Directives {
     std::vector<Delegation> delegations;
+    std::vector<JobRequest> jobs;            // @@TACHE_DE_FOND
     std::vector<AgentInterrupt> interrupts;  // @@INTERROMPRE
     std::vector<NewAgent> newAgents;
     bool finished = false;
@@ -88,7 +100,7 @@ struct Directives {
     std::vector<std::string> localTaskErrors;  // blocs @@TACHE_LOCALE illisibles
     bool empty() const {
         return delegations.empty() && newAgents.empty() && localTasks.empty() && localTaskErrors.empty() && !finished &&
-               !needHuman && !pause && !push && interrupts.empty();
+               !needHuman && !pause && !push && interrupts.empty() && jobs.empty();
     }
 };
 
@@ -125,6 +137,12 @@ struct FileEdit {
 };
 // Modifications de fichiers faites depuis `since` (secondes Unix), dans l'ordre.
 std::vector<FileEdit> fileEditsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd);
+// Fichiers lus (outil Read) depuis `since`, même format.
+std::vector<FileEdit> fileReadsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd);
+// Motif de chemin (`*` = un niveau, `**` = plusieurs, `?`, « dossier/ » = tout le dossier ; casse et « \ » ignorés).
+bool pathMatchesPattern(const std::string& pattern, const std::string& path);
+// Deux motifs de réservation peuvent-ils désigner un même fichier ? (prudent : dans le doute, oui)
+bool pathPatternsOverlap(const std::string& a, const std::string& b);
 
 // Découpe une réponse du cerveau pour l'affichage : texte libre et blocs de directives.
 struct TextSegment {
@@ -207,8 +225,10 @@ public:
     // Ouvre (ou crée) la conversation du cerveau / d'un agent ; renvoie son id ("" = échec).
     // `tools` : outils autorisés au cerveau (vide = tous) ; `allowRules` : règles toujours permises (--allowedTools,
     // ex. « Bash(git status:*) ») — avec le mode dontAsk, toute autre commande est refusée.
+    // `addDirs` : dossiers lisibles en plus du projet (--add-dir), ex. les worktrees des agents.
     virtual std::string openBrain(const std::string& convHint, const std::string& systemPrompt,
-                                  const std::vector<std::string>& tools, const std::vector<std::string>& allowRules) = 0;
+                                  const std::vector<std::string>& tools, const std::vector<std::string>& allowRules,
+                                  const std::vector<std::string>& addDirs) = 0;
     // `cwd` non vide : dossier de travail exigé (worktree de l'agent) — une conversation existante qui travaille
     // ailleurs est remplacée par une neuve dans ce dossier (Claude Code range les sessions par dossier).
     virtual std::string openAgent(const std::string& agent, const std::string& convHint, const std::string& cwd = {}) = 0;
@@ -234,6 +254,9 @@ public:
     // Fichiers modifiés dans cette conversation depuis `since` (fileEditsSince) : ClaudeDesk signale au cerveau les
     // modifications faites par d'autres agents pendant une tâche (tests passés sur du code qui changeait, conflits).
     virtual std::vector<FileEdit> editsSince(const std::string& /*convId*/, int64_t /*since*/) { return {}; }
+    // Fichiers lus dans cette conversation depuis `since` (fileReadsSince) : l'alerte ne porte que sur ce que la tâche
+    // a lu, modifié ou réservé.
+    virtual std::vector<FileEdit> readsSince(const std::string& /*convId*/, int64_t /*since*/) { return {}; }
     // Fin de phase : récaps de ces conversations, SANS les fermer (mémoire cowork à jour ; une rotation ultérieure
     // repartira d'un récap déjà prêt). L'hôte ignore celles dont le récap est à jour.
     virtual void recapConversations(const std::vector<std::string>& /*convIds*/) {}
@@ -280,6 +303,10 @@ struct OrchestratorSettings {
     // Le cerveau peut interrompre la tâche d'un agent (@@INTERROMPRE) : devenue inutile, partie dans une mauvaise
     // direction, ou qui s'emballe. Son travail partiel n'est pas intégré.
     bool brainInterrupts = true;
+    // Tâches de fond (@@TACHE_DE_FOND) : le cerveau confie une longue commande à ClaudeDesk, qui la lance dans le
+    // dossier d'un agent (sortie dans `_fond/`), la suit et lui rend le résultat ; aucun agent n'attend des heures.
+    bool backgroundJobs = true;
+    int jobTimeoutHours = 12;
     int maxAgents = 12;
     // Vérification visuelle : un changement visible (interface, page, graphique) est livré avec une capture PNG
     // (dossier _captures/ du dépôt, ignoré par git), que l'agent contrôle et que le cerveau peut ouvrir avec Read
@@ -377,8 +404,10 @@ struct OrchestratorSettings {
     // Mesuré sur E7 Twin : contexte fixe d'un agent 29,7 k -> 17,6 k jetons, payé à chaque appel et à chaque
     // nouvelle conversation (rotation). Les agents n'ont besoin ni des skills, ni de sous-agents, ni des MCP.
     bool leanAgents = true;
-    // Comptes rendus : longueur maximale transmise au cerveau par tâche (caractères)
-    int reportMaxChars = 3000;
+    // Comptes rendus : longueur maximale transmise au cerveau par tâche (caractères). Le texte complet est enregistré
+    // dans `.claudedesk/comptes-rendus/` du projet, que le cerveau lit au besoin : chaque caractère transmis reste dans
+    // son contexte et se relit à chacun de ses tours.
+    int reportMaxChars = 2000;
     // Garde-fous par tâche (0 = désactivé) : au-delà, ClaudeDesk interrompt l'agent et demande de redécouper
     int maxCallsPerTask = 150;         // appels API pendant une seule tâche
     int64_t taskContextLimit = 250000; // contexte atteint pendant une tâche
@@ -465,6 +494,9 @@ struct OrchTask {
     double usageAtSend = -1;             // fenêtre de 5 h à l'envoi (coût appris)
     std::string lastFailure;             // résumé du dernier échec (étape suivante)
     std::vector<FileEdit> files;  // fichiers modifiés pendant la tâche (relevés par ClaudeDesk)
+    std::vector<FileEdit> reads;  // fichiers lus pendant la tâche (non sauvegardé : sert à l'alerte de concurrence)
+    std::vector<std::string> reserve;  // fichiers réservés (`fichiers=`)
+    std::string reportFile;     // compte rendu complet enregistré (chemin relatif au projet), "" = aucun
     // Isolation : tour de l'agent fini, intégration en cours (commit, file, fusion, vérification) ; la tâche n'est
     // « done » qu'après. `fixRounds` : renvois à l'agent (conflit, tests rouges) ; `integNote` : ligne du compte rendu.
     bool isolated = false;      // envoyée dans le worktree de l'agent (sinon : arbre partagé, pas d'intégration)
@@ -482,6 +514,22 @@ struct OrchTask {
     bool reported = false;      // compte rendu transmis au cerveau
     std::string report;
     int64_t sentAt = 0, doneAt = 0;
+};
+
+// Tâche de fond lancée par ClaudeDesk à la demande du cerveau (@@TACHE_DE_FOND).
+struct BackgroundJob {
+    int id = 0;                 // numéro dans l'orchestration (nom du fichier de sortie)
+    std::string agent;          // "" = dossier du projet
+    std::string command, dir;   // commande, dossier où elle tourne
+    std::string output;         // fichier de sortie, relatif au projet (« _fond/3-eval.log »)
+    int timeoutMinutes = 0;
+    int64_t startedAt = 0, endedAt = 0;
+    int exitCode = -1;
+    std::string error;          // délai dépassé, lancement impossible, ClaudeDesk fermé pendant la commande
+    std::string tail;           // dernières lignes de la sortie, à la fin
+    bool reported = false;      // résultat transmis au cerveau
+    int op = -1;                // commande en cours (CommandRunner), non sauvegardé
+    bool running() const { return endedAt == 0; }
 };
 
 struct OrchLogEntry {
@@ -541,6 +589,10 @@ public:
     std::string brainConvId;
     std::map<std::string, std::string> agentConv;  // agent -> conversation utilisée
     std::vector<OrchTask> tasks;                   // tâches en cours, en file, ou terminées pas encore traitées par le cerveau
+    std::vector<BackgroundJob> jobs;               // tâches de fond en cours, et terminées pas encore rapportées
+    int jobSeq = 0;
+    int jobsRunning() const;
+    bool jobNews() const;                          // tâche de fond terminée, résultat pas encore transmis
     // Tâches typées déjà émises (id → type) et leur issue (id → réussie) : validation des dépendances (B4).
     std::map<std::string, std::string> localTaskTypes;
     std::map<std::string, bool> localTaskDone;
@@ -637,6 +689,9 @@ public:
         return settings.brainReadOnly && settings.brainEditDocs && !settings.isolation.enabled;
     }
     std::vector<std::string> brainAllowRules() const;
+    // Dossiers lisibles par le cerveau en plus du projet : les worktrees des agents (isolation), pour voir ce qu'ils
+    // produisent hors de git (captures, PDF, journaux).
+    std::vector<std::string> brainDirs() const;
     std::string brainPermissionMode() const;
     int64_t cacheTtlSeconds() const;
     std::string firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName = {}) const;
@@ -683,7 +738,17 @@ private:
     // Plafond qui met l'orchestration en pause (et qu'il faut repasser pour reprendre) : fenêtre de 5 h = plafond
     // visé moins la marge en ultra low, sinon usagePause ; semaine = weeklyPause. 0 = aucun.
     double pauseLimit(const std::string& window) const;
-    std::string budgetNotes() const;
+    // `brief` : sous un compte rendu, sans les rappels déjà donnés au départ (chaque caractère reste dans son contexte).
+    std::string budgetNotes(bool brief = false) const;
+    // Tâches de fond : lancement, suivi, et ce qui en est dit au cerveau (en cours, terminées).
+    void startJob(OrchestratorHost& h, const JobRequest& req);
+    void tickJobs(OrchestratorHost& h);
+    // `running` : tâches de fond en cours (reprise après une pause) ; sinon celles terminées pas encore rapportées.
+    std::string jobsSection(int64_t now, bool running) const;
+    // Compte rendu complet d'une tâche enregistré dans le projet (le cerveau ne reçoit qu'un extrait).
+    void saveFullReport(OrchestratorHost& h, OrchTask& t);
+    // Fichiers réservés par une autre tâche en cours qui recoupent ceux de `t` : « `x` (02 Build) », "" = libre.
+    std::string reservationConflict(const OrchTask& t) const;
     // Consigne préparée par l'humain (fichier _orchestrateur.suite.json) : jointe une fois au prochain message au cerveau.
     std::string preparedNote_;
     // @@POUSSER : `git push` dans le dossier du projet (une fois en même temps), résultat au compte rendu suivant.

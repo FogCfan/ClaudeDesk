@@ -161,7 +161,8 @@ public:
     }
 
     std::string openBrain(const std::string& hint, const std::string& systemPrompt,
-                          const std::vector<std::string>& tools, const std::vector<std::string>& allowRules) override {
+                          const std::vector<std::string>& tools, const std::vector<std::string>& allowRules,
+                          const std::vector<std::string>& addDirs) override {
         OpenConversation* oc = nullptr;
         if (!hint.empty() && ensureOpen(hint)) oc = find(hint);
         if (!oc) {
@@ -185,13 +186,20 @@ public:
         for (auto& r : s.config.allowedTools)
             if (!ours(r)) allowed.push_back(r);
         allowed.insert(allowed.end(), allowRules.begin(), allowRules.end());
+        // Dossiers lisibles en plus (worktrees des agents, « <dépôt>.agents ») : ceux d'avant sont remplacés, ceux de
+        // l'utilisateur gardés.
+        std::vector<std::string> dirs;
+        for (auto& d : s.config.addDirs)
+            if (!util::endsWith(d, ".agents") && !util::endsWith(d, ".agents/")) dirs.push_back(d);
+        dirs.insert(dirs.end(), addDirs.begin(), addDirs.end());
         if (s.config.systemPrompt != systemPrompt || s.config.systemPromptMode != claude::SystemPromptMode::Append ||
-            s.config.enabledTools != tools || s.config.allowedTools != allowed) {
+            s.config.enabledTools != tools || s.config.allowedTools != allowed || s.config.addDirs != dirs) {
             claude::SessionConfig cfg = s.config;
             cfg.systemPromptMode = claude::SystemPromptMode::Append;
             cfg.systemPrompt = systemPrompt;
             cfg.enabledTools = tools;  // lecture seule : ni tests ni build sur le modèle le plus cher
             cfg.allowedTools = allowed;
+            cfg.addDirs = dirs;
             if (s.processRunning()) s.applyConfig(cfg);
             else s.config = cfg;
         }
@@ -324,6 +332,11 @@ public:
         OpenConversation* oc = find(id);
         if (!oc) return {};
         return claude::fileEditsSince(oc->session->entries, since, oc->session->cwd);
+    }
+    std::vector<claude::FileEdit> readsSince(const std::string& id, int64_t since) override {
+        OpenConversation* oc = find(id);
+        if (!oc) return {};
+        return claude::fileReadsSince(oc->session->entries, since, oc->session->cwd);
     }
 
     double utilization(const std::string& window) override {
@@ -579,7 +592,8 @@ void App::orchestratorRefreshBrain() {
     if (!orch_ || orch_->brainConvId.empty()) return;
     AppOrchHost h(*this);
     // Sans effet si rien n'a changé ; sinon la session repart (--resume, historique gardé) au prochain message.
-    h.openBrain(orch_->brainConvId, orch_->brainPrompt(), orch_->brainTools(), orch_->brainAllowRules());
+    h.openBrain(orch_->brainConvId, orch_->brainPrompt(), orch_->brainTools(), orch_->brainAllowRules(),
+                orch_->brainDirs());
 }
 
 bool App::orchestratorHoldChat(OpenConversation& oc, const std::string& text,
@@ -2121,6 +2135,16 @@ void App::drawOrchestratorSettings() {
                            "devenue inutile, part dans une mauvaise direction ou s'emballe (durée, appels, coût).\n"
                            "Le travail partiel n'est pas intégré ; le journal note chaque interruption et sa raison.\n"
                            "Vous pouvez toujours interrompre un agent vous-même : bouton « Arrêter » de sa carte.");
+            changedIf(ImGui::Checkbox("Tâches de fond (commandes longues)", &o.settings.backgroundJobs));
+            ImGui::SameLine();
+            ui::helpMarker("Activé : l'orchestrateur peut confier une longue commande (entraînement, évaluation…) à\n"
+                           "ClaudeDesk (@@TACHE_DE_FOND), qui la lance dans le dossier d'un agent, écrit sa sortie dans\n"
+                           "_fond/ et lui rend le résultat à la fin. Aucun agent n'attend des heures.\n"
+                           "La commande tourne sans demande d'autorisation : chaque lancement est noté au journal.");
+            if (o.settings.backgroundJobs) {
+                ImGui::SetNextItemWidth(ui::fitItemWidth(160));
+                if (ImGui::SliderInt("Délai maximal par défaut", &o.settings.jobTimeoutHours, 1, 48, "%d h")) o.changed = true;
+            }
             changedIf(ImGui::Checkbox("Comptes rendus au fil de l'eau", &o.settings.rollingReports));
             ImGui::SameLine();
             ui::helpMarker("Activé : dès qu'un agent termine alors que d'autres travaillent encore, l'orchestrateur reçoit\n"
@@ -2298,6 +2322,30 @@ void App::drawOrchestratorSettings() {
                                "Python, liens vers des données ou des modèles non versionnés, réglages locaux (ex. « python\n"
                                "scripts/dev/preparer_worktree.py »). En échec, la tâche n'est pas envoyée et l'erreur est\n"
                                "remontée.");
+                {
+                    // Dossiers partagés : édités comme une liste séparée par des virgules.
+                    // Le texte saisi n'est appliqué qu'en quittant le champ (une virgule tapée ne doit pas disparaître).
+                    static std::string shared;
+                    static bool editing = false;
+                    if (!editing) {
+                        shared.clear();
+                        for (auto& d : o.settings.isolation.sharedDirs) shared += (shared.empty() ? "" : ", ") + d;
+                    }
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+                    ImGui::InputTextWithHint("Dossiers partagés", "ex. _captures, docs/rapport/sortie", &shared);
+                    editing = ImGui::IsItemActive();
+                    if (ImGui::IsItemDeactivatedAfterEdit()) {
+                        o.settings.isolation.sharedDirs.clear();
+                        for (const std::string& p : util::split(shared, ','))
+                            if (!util::trim(p).empty()) o.settings.isolation.sharedDirs.push_back(util::trim(p));
+                        o.changed = true;
+                    }
+                    ImGui::SameLine();
+                    ui::helpMarker("Dossiers non versionnés communs au projet et aux worktrees des agents (un lien dans\n"
+                                   "chaque worktree, une jonction sous Windows) : captures, documents générés… se lisent\n"
+                                   "alors à la racine du projet, par vous comme par l'orchestrateur. Exclus de git.\n"
+                                   "Pris en compte à la préparation suivante de chaque worktree.");
+                }
                 ImGui::SetNextItemWidth(w);
                 if (ImGui::SliderInt("Corrections renvoyées à l'agent", &o.settings.isolation.maxFixRounds, 0, 5))
                     o.changed = true;

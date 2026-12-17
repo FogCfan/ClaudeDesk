@@ -318,7 +318,7 @@ struct SlowHost : OrchestratorHost {
     explicit SlowHost(Bench& bench) : b(bench) {}
     std::vector<AgentInfo> agents() override { return {{"01 Tests", ""}, {"02 Code", ""}}; }
     std::string openBrain(const std::string&, const std::string&, const std::vector<std::string>&,
-                          const std::vector<std::string>&) override {
+                          const std::vector<std::string>&, const std::vector<std::string>&) override {
         st["brain"].exists = true;
         return "brain";
     }
