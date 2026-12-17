@@ -406,6 +406,11 @@ int App::run(int argc, char** argv) {
 }
 
 bool App::init() {
+#ifdef _WIN32
+    // Icône des fenêtres et de la barre des tâches : ressource 1 de l'exe (assets/icon/claudedesk.rc).
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init : %s", SDL_GetError());
         return false;

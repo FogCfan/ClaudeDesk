@@ -144,6 +144,13 @@ add_executable(ClaudeDesk
     src/ui/Icons.cpp
     src/ui/Anim.cpp)
 target_link_libraries(ClaudeDesk PRIVATE desk_core imgui_lib SDL3::SDL3)
+if(WIN32)
+    # Icône de l'application (exe, raccourcis, barre des tâches) : assets/icon/make_icon.py la régénère.
+    target_sources(ClaudeDesk PRIVATE assets/icon/claudedesk.rc)
+    # windres ne déclare pas l'.ico qu'il inclut : sans ceci, une icône régénérée n'est pas reprise.
+    set_source_files_properties(assets/icon/claudedesk.rc PROPERTIES
+        OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/assets/icon/claudedesk.ico)
+endif()
 if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
     set_target_properties(ClaudeDesk PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
