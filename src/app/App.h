@@ -147,6 +147,8 @@ public:
     // Move : fenêtre déplacée (dessine à la cadence choisie).
     enum class LiveEvent { Tick, Resize, Move };
     void onLiveResize(uint32_t windowId, LiveEvent kind);
+    // Barre de titre intégrée : zone sous le pointeur (SDL_HitTestResult), appelée par SDL_SetWindowHitTest.
+    int titleHitTest(SDL_Window* win, int x, int y) const;
 
 private:
     // --- Cycle de vie ---
@@ -271,6 +273,9 @@ private:
     void scriptDesignerExchangeTest();  // --panel designer:echange-cache
     void drawOrchestratorQuestion();
     void drawOrchestratorPauseNote();  // pause décidée par l'orchestrateur (@@PAUSE)
+    // Plus aucun cycle disponible, ou travail confié pendant une pause : rien ne part tant qu'on ne reprend pas.
+    void drawOrchestratorStalledNote();
+    void drawCycleCounter();  // « cycle 18 / 20 », en alerte au dernier cycle
     void drawOrchestratorSettings();
     // Modes d'économie (LocalModesPanel.cpp) : choix du mode, carte « Pilotage », réglages ; bilan de l'orchestration.
     void drawLocalModesChoice(bool settingsLink = true);
@@ -347,6 +352,10 @@ private:
     double thumbsSwept_ = 0;
     const AttachThumb* attachmentThumb(const claude::ImageAttachment& a);
     void sweepThumbs(bool all = false);
+    // Icône de l'application (PNG embarqué, ui/AppIconData.h) en tête de la barre de menus.
+    SDL_Texture* appIconTex_ = nullptr;
+    bool appIconFailed_ = false;
+    SDL_Texture* appIconTexture();
     // `remember` = false : ne pas ajouter le texte à l'historique des prompts (envois automatiques).
     bool sendText(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images = {},
                   bool remember = true);
@@ -701,6 +710,12 @@ private:
     bool showWelcomeModal_ = false;
     float editorRect_[4] = {0, 0, 0, 0};     // zone de l'éditeur (pour la visite guidée)
     float menuBarRect_[4] = {0, 0, 0, 0};
+    // Barre de titre intégrée (Windows) : fenêtre sans bordure, la barre de menus en tient lieu.
+    // Zones de la barre qui déplacent la fenêtre (x début, x fin), relevées à chaque image par drawMenuBar.
+    bool customTitleBar_ = false;
+    float titleDrag_[2][2] = {{0, 0}, {0, 0}};
+    float windowControlsWidth() const;
+    void drawWindowControls(float barX1, float barY0, float barY1);
     float statusBarRect_[4] = {0, 0, 0, 0};
     int editorRectFrame_ = -10;
     float aideMenuRect_[4] = {0, 0, 0, 0};

@@ -2405,9 +2405,13 @@ void Orchestrator::budgetPause(OrchestratorHost& h) {
         if (state != OrchState::UsagePause) resumeState_ = state;
         state = OrchState::UsagePause;
         usageWindow_ = "budget";
-        pauseReason = "budget de cette session atteint (" + budgetLabel() + ") : reprise automatique à la prochaine session de 5 h";
+        int64_t r = h.resetsAt("five_hour");
+        pauseDeadline = r > h.now() ? r : 0;
+        pauseReason = "budget de cette session atteint (" + budgetLabel() +
+                      ") : reprise automatique à la prochaine session de 5 h" +
+                      (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());
         changed = true;
-        addLog(&h, "Pause : " + pauseReason, true);
+        addLog(&h, "Pause : " + pauseReasonAt(h.now()), true);
         recapTeam(h, "pause du budget");
         return;
     }
@@ -2426,9 +2430,10 @@ void Orchestrator::brainPause(OrchestratorHost& h, const std::string& note) {
     resumeState_ = OrchState::Thinking;
     state = OrchState::UsagePause;
     usageWindow_ = "brain";
-    pauseReason = pauseUntil > h.now()
-                      ? "l'orchestrateur s'est mis en pause : reprise automatique à la prochaine session de 5 h (dans " +
-                            util::humanDuration(pauseUntil - h.now()) + ")"
+    pauseDeadline = pauseUntil > h.now() ? pauseUntil : 0;
+    pauseReason = pauseDeadline
+                      ? std::string("l'orchestrateur s'est mis en pause : reprise automatique à la prochaine session de 5 h "
+                                    "(dans ") + kRemaining + ")"
                       : "l'orchestrateur s'est mis en pause : reprise automatique dès la prochaine session de 5 h (ou "
                         "cliquez sur Reprendre)";
     changed = true;
@@ -2466,6 +2471,8 @@ void Orchestrator::pauseFrom(OrchState from, const std::string& reason, Orchestr
     resumeState_ = from;
     state = OrchState::Paused;
     pauseReason = reason;
+    cyclePause_ = false;
+    pausedDirectivesTurn_ = -1;
     changed = true;
     addLog(h, "Pause : " + reason, true);
 }
@@ -2740,7 +2747,17 @@ void Orchestrator::pause(const std::string& reason) {
     if (state != OrchState::UsagePause) resumeState_ = state;
     state = OrchState::Paused;
     pauseReason = reason;
+    cyclePause_ = false;
+    pausedDirectivesTurn_ = -1;
     addLog(nullptr, "Pause : " + reason, true);
+}
+
+std::string Orchestrator::pauseReasonAt(int64_t now) const {
+    std::string s = pauseReason;
+    size_t at = s.find(kRemaining);
+    if (at == std::string::npos) return s;
+    std::string left = pauseDeadline > now ? util::countdown(pauseDeadline - now) : std::string("quelques instants");
+    return s.replace(at, std::char_traits<char>::length(kRemaining), left);
 }
 
 void Orchestrator::limitReached(OrchestratorHost& h, const std::string& win) {
@@ -2754,15 +2771,17 @@ void Orchestrator::limitReached(OrchestratorHost& h, const std::string& win) {
     state = OrchState::UsagePause;
     usageWindow_ = win;
     std::string w = win == "seven_day" ? "quota hebdomadaire" : "session de 5 h";
-    pauseReason = "limite du compte atteinte (" + w + ") : reprise automatique " +
-                  (r > now ? "dans " + util::humanDuration(limitUntil_ - now) : std::string("dans 10 min"));
+    pauseDeadline = limitUntil_;  // réinitialisation inconnue : nouvel essai dans 10 min, décomptés aussi
+    pauseReason = "limite du compte atteinte (" + w + ") : reprise automatique dans " + kRemaining;
     changed = true;
-    addLog(&h, "Pause : " + pauseReason, true);
+    addLog(&h, "Pause : " + pauseReasonAt(now), true);
 }
 
 void Orchestrator::stop() {
     if (state == OrchState::Idle) return;
     state = OrchState::Idle;
+    cyclePause_ = false;
+    pausedDirectivesTurn_ = -1;
     pauseReason.clear();
     pauseNote.clear();
     pauseUntil = 0;
@@ -2776,6 +2795,10 @@ void Orchestrator::resume(OrchestratorHost& h) {
     if (state != OrchState::Paused && state != OrchState::UsagePause) return;
     OrchState to = resumeState_;
     draining_ = false;
+    cyclePause_ = false;
+    std::string waiting = pausedDirectivesTurn_ >= 0 ? pausedDirectives_ : std::string();
+    pausedDirectivesTurn_ = -1;
+    pausedDirectives_.clear();
     resumeOnLaunch = false;
     limitUntil_ = 0;  // reprise (automatique ou à la main) : la limite sera de nouveau signalée si elle tient
     if (to != OrchState::Working && to != OrchState::WaitingHuman) to = OrchState::Thinking;
@@ -2787,6 +2810,16 @@ void Orchestrator::resume(OrchestratorHost& h) {
     state = to;
     changed = true;
     addLog(&h, "Reprise.", true);
+    // Travail confié pendant la pause (tickPaused) : il part maintenant. Sans cela, seule la DERNIÈRE réponse du
+    // cerveau était relue (brainChatReply), et des directives suivies d'une simple discussion étaient perdues.
+    if (to == OrchState::Working && !waiting.empty()) {
+        ParticipantStatus st = h.status(brainConvId);
+        brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
+        brainCostAtSend_ = st.costUsd;
+        addLog(&h, "Travail confié pendant la pause : envoyé à l'équipe.");
+        handleBrainAnswer(h, waiting);
+        return;
+    }
     if (to == OrchState::Thinking) {
         ParticipantStatus st = h.status(brainConvId);
         if (!st.exists) {
@@ -2811,6 +2844,15 @@ void Orchestrator::resume(OrchestratorHost& h) {
             sendBrain(h, msg);
         }
     }
+}
+
+void Orchestrator::addCyclesAndResume(OrchestratorHost& h, int extra) {
+    if (state != OrchState::Paused) return;
+    settings.maxCycles = extra <= 0 ? 0 : std::max(cycle, settings.maxCycles) + extra;
+    addLog(&h, settings.maxCycles == 0 ? std::string("Cycles : plus de limite.")
+                                       : "Cycles : plafond porté à " + std::to_string(settings.maxCycles) + ".",
+           true);
+    resume(h);
 }
 
 // Tâches en vol (les agents travaillent aussi pendant que le cerveau réfléchit ou attend une réponse) : conversations
@@ -2843,13 +2885,20 @@ bool Orchestrator::usageOk(OrchestratorHost& h) {
             state = OrchState::UsagePause;
             usageWindow_ = win;
             std::string w = std::string(win) == "five_hour" ? "fenêtre de 5 h" : "quota hebdomadaire";
-            pauseReason = w + " à " + pct(u) + " (plafond " + pct(limit) + ") : reprise automatique à sa réinitialisation";
+            pauseDeadline = r > h.now() ? r : 0;
+            pauseReason = w + " à " + pct(u) + " (plafond " + pct(limit) + ") : reprise automatique à sa réinitialisation" +
+                          (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());
             changed = true;
-            addLog(&h, "Pause : " + pauseReason, true);
+            addLog(&h, "Pause : " + pauseReasonAt(h.now()), true);
             return false;
         }
     }
     return true;
+}
+
+bool Orchestrator::windowStale(int64_t currentResetsAt, int64_t now) const {
+    if (windowResetsAt_ <= 0) return false;  // fenêtre jamais mesurée : rien à comparer
+    return currentResetsAt > windowResetsAt_ + 60 || now > windowResetsAt_ + 30;
 }
 
 void Orchestrator::trackUsage(OrchestratorHost& h) {
@@ -2940,6 +2989,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         case OrchState::Thinking: tickThinking(h); break;
         case OrchState::Working: tickWorking(h); break;
         case OrchState::Finished: tickFinished(h); break;
+        case OrchState::Paused: tickPaused(h); break;
         case OrchState::WaitingHuman: {
             // Réponse donnée directement dans la conversation de l'orchestrateur.
             ParticipantStatus st = h.status(brainConvId);
@@ -3056,6 +3106,23 @@ bool Orchestrator::brainChatReply(OrchestratorHost& h) {
     brainTurnsAtSend_ = st.turns;
     handleBrainAnswer(h, st.lastText);
     return true;
+}
+
+// En pause, vous discutez avec l'orchestrateur et il confie du travail : rien ne part (c'est la pause), mais cela
+// doit se voir — vu sur Harvest : plafond de cycles atteint, « Je fais ajouter ces principes » dans la discussion, et
+// aucun agent ne bougeait. brainSeenTurns_ n'avance pas : resume() relira cette réponse et appliquera ses directives.
+void Orchestrator::tickPaused(OrchestratorHost& h) {
+    if (draining_ || brainConvId.empty()) return;
+    ParticipantStatus st = h.status(brainConvId);
+    if (!st.exists || st.busy || st.turns <= pausedDirectivesTurn_) return;
+    if (st.turns <= std::max(brainSeenTurns_, brainTurnsAtSend_)) return;
+    if (!hasDirectives(parseDirectives(st.lastText))) return;
+    pausedDirectivesTurn_ = st.turns;
+    pausedDirectives_ = st.lastText;  // gardé : une réponse suivante sans directive ne doit pas les faire oublier
+    changed = true;
+    addLog(&h, std::string("L'orchestrateur a confié du travail, mais l'orchestration est en pause") +
+                   (cyclePause_ ? " (plus aucun cycle disponible)" : "") + " : rien ne partira avant la reprise.",
+           true);
 }
 
 // Orchestration terminée, mais vous continuez à discuter avec l'orchestrateur. S'il répond par une question
@@ -4470,6 +4537,7 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
     } else if (settings.maxCycles > 0 && cycle >= settings.maxCycles) {
         pauseFrom(OrchState::Working,
                   "nombre maximal de cycles atteint (" + std::to_string(settings.maxCycles) + ") — augmentez-le puis reprenez", &h);
+        cyclePause_ = true;
         return;
     }
     if (!finalRequested_ && !usageOk(h)) return;
@@ -4645,6 +4713,7 @@ json Orchestrator::toJson() const {
             {"state", stateKey(state)},
             {"resumeState", stateKey(resumeState_)},
             {"pauseReason", pauseReason},
+            {"pauseDeadline", pauseDeadline},
             {"cycle", cycle},
             {"runStartedAt", runStartedAt},
             {"pacer", pacer.toJson()},
@@ -4679,6 +4748,9 @@ json Orchestrator::toJson() const {
             {"localTaskDone", localTaskDone},
             {"brainTurnsAtSend", brainTurnsAtSend_},
             {"draining", draining_},
+            {"cyclePause", cyclePause_},
+            {"pausedDirectivesTurn", pausedDirectivesTurn_},
+            {"pausedDirectives", pausedDirectives_},
             {"brainResend", brainResend_},
             {"resumeOnLaunch", resumeOnLaunch},
             {"brainSeenTurns", brainSeenTurns_},
@@ -4760,6 +4832,7 @@ void Orchestrator::fromJson(const json& j) {
     state = stateFromKey(j.value("state", std::string("idle")));
     resumeState_ = stateFromKey(j.value("resumeState", std::string("idle")));
     pauseReason = j.value("pauseReason", std::string());
+    pauseDeadline = j.value("pauseDeadline", (int64_t)0);
     cycle = j.value("cycle", 0);
     spentUsd = j.value("spentUsd", 0.0);
     brainSpentUsd = j.value("brainSpentUsd", 0.0);
@@ -4905,6 +4978,11 @@ void Orchestrator::fromJson(const json& j) {
         qaHistory.push_back({jh.value("t", (int64_t)0), jh.value("q", std::string()), jh.value("a", std::string())});
     brainTurnsAtSend_ = j.value("brainTurnsAtSend", 0);
     draining_ = j.value("draining", false);
+    // Sauvegardes d'avant le drapeau : la raison de la pause dit s'il s'agit du plafond de cycles.
+    cyclePause_ = j.value("cyclePause", util::startsWith(j.value("pauseReason", std::string()), "nombre maximal de cycles"));
+    pausedDirectivesTurn_ = j.value("pausedDirectivesTurn", -1);
+    pausedDirectives_ = j.value("pausedDirectives", std::string());
+    if (pausedDirectives_.empty()) pausedDirectivesTurn_ = -1;
     brainResend_ = j.value("brainResend", false);
     resumeOnLaunch = j.value("resumeOnLaunch", false);
     brainSeenTurns_ = j.value("brainSeenTurns", -1);

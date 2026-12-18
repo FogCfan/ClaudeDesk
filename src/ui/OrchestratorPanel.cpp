@@ -801,7 +801,10 @@ void App::drawOrchestratorBudgetCard(bool sub) {
     else
         ImGui::TextDisabled("API · en dollars");
     bool limited = sub ? o.settings.sessionShare > 0 : o.settings.maxCostUsd > 0;
-    double spent = sub ? o.windowSpent : o.budgetSpentUsd();
+    // Comptes de l'orchestrateur restés sur une session de 5 h passée (orchestration terminée depuis) : rien
+    // n'a été consommé par elle dans la session en cours.
+    const bool staleWindow = sub && five && o.windowStale(five->resetsAt, nowT);
+    double spent = sub ? (staleWindow ? 0.0 : o.windowSpent) : o.budgetSpentUsd();
     if (!idle && limited) {
         // Rien de consommé mais une limite figée par une relance précédente : on peut revenir à la part du niveau.
         bool recalc = sub && spent <= 1e-9 && o.budgetOverridden();
@@ -817,7 +820,7 @@ void App::drawOrchestratorBudgetCard(bool sub) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (recalc) {
                 double u5 = five ? five->current(nowT) : -1;
-                double room = u5 >= 0 ? std::max(0.0, o.ceiling() - (u5 - o.windowSpent)) : -1;
+                double room = u5 >= 0 ? std::max(0.0, o.ceiling() - (u5 - spent)) : -1;
                 ImGui::SetTooltip("La limite actuelle (%s) vient d'une relance précédente.\n"
                                   "Revenir à la part normale du niveau : %s de ce qui reste%s.",
                                   pctText(o.sessionAllowance()).c_str(), pctText(o.settings.sessionShare).c_str(),
@@ -852,7 +855,7 @@ void App::drawOrchestratorBudgetCard(bool sub) {
     auto sessionStat = [&](float w, bool last = false) {
         if (u >= 0) stat("Session de 5 h", pctText(u), sessionColor(u), w, last);
     };
-    const double base = o.windowBase >= 0 ? o.windowBase : std::max(0.0, u - o.windowSpent);
+    const double base = o.windowBase >= 0 && !staleWindow ? o.windowBase : std::max(0.0, u - spent);
     // Tolérance en vigueur : repères ancrés (fins fixes dans la session) ou part du budget
     const double tol = idle ? o.toleranceFor(std::max(0.0, u)) : o.tolerance();
 
@@ -896,9 +899,9 @@ void App::drawOrchestratorBudgetCard(bool sub) {
         // Session de 5 h tout juste réinitialisée : chiffres de la nouvelle session (estimés jusqu'à la prochaine
         // mesure), comme la barre — et non ceux de la précédente.
         const bool freshWindow = sub && five && five->expired(nowT);
-        if (freshWindow) {
+        if (freshWindow || staleWindow) {
             spent = 0;
-            allowance = limited ? o.allowanceFor(0) : 0;
+            allowance = limited ? o.allowanceFor(freshWindow ? 0.0 : std::max(0.0, u)) : 0;
             f = limited ? 0.0 : -1;
         }
         ImVec4 vc = f >= 1.0 + tol ? pal.err : f >= 1.0 ? pal.warn : f >= 0.75 ? ImVec4(0.90f, 0.72f, 0.25f, 1) : pal.ok;
@@ -924,9 +927,9 @@ void App::drawOrchestratorBudgetCard(bool sub) {
         } else if (u >= 0) {
             SessionBarEdit e;
             e.limited = limited && !capped;
-            drawSessionBar(u, base, o.windowSpent, limited && !capped ? allowance : 0, tol, ceil, -1, fs * 1.35f, &e);
+            drawSessionBar(u, base, spent, limited && !capped ? allowance : 0, tol, ceil, -1, fs * 1.35f, &e);
             // Part rapportée à windowBase, comme sessionAllowance : la zone bleue suit exactement la souris.
-            applySessionBarEdit(e, o.windowBase >= 0 ? o.windowBase : std::max(0.0, u - o.windowSpent),
+            applySessionBarEdit(e, base,
                                 limited && !capped ? allowance : 0, tol);
             if (limited && !capped && o.settings.budgetEnd >= 0 && allowance <= 1e-9) {
                 // Le message est long et la carte étroite : sans enveloppe, il est coupé au bord.
@@ -1040,10 +1043,17 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
                                                                            : pal.ok;
 
     // --- Segments ---
+    // Un segment qui touche un bout de la barre en reprend l'arrondi, sinon ses coins carrés en dépassent.
+    auto segment = [&](float x0, float x1, ImU32 c) {
+        if (x1 <= x0) return;
+        ImDrawFlags f = (x0 <= p0.x + 0.5f ? ImDrawFlags_RoundCornersLeft : 0) |
+                        (x1 >= p1.x - 0.5f ? ImDrawFlags_RoundCornersRight : 0);
+        dl->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p1.y), c, f ? r : 0.0f, f ? f : ImDrawFlags_RoundCornersNone);
+    };
     dl->AddRectFilled(p0, p1, ui::col(pal.cardBg), r);
-    if (ceiling < 1.0) dl->AddRectFilled(ImVec2(X(ceiling), p0.y), p1, ui::col(pal.err, 0.13f), r, ImDrawFlags_RoundCornersRight);
-    if (others > 0) dl->AddRectFilled(p0, ImVec2(X(others), p1.y), ui::col(grey), r, ImDrawFlags_RoundCornersLeft);
-    if (allowance > 0 && left > 0) dl->AddRectFilled(ImVec2(X(used), p0.y), ImVec2(X(zoneEnd), p1.y), ui::col(planned, 0.42f));
+    if (ceiling < 1.0) segment(X(ceiling), p1.x, ui::col(pal.err, 0.13f));
+    if (others > 0) segment(p0.x, X(others), ui::col(grey));
+    if (allowance > 0 && left > 0) segment(X(used), X(zoneEnd), ui::col(planned, 0.42f));
     // Tolérance : hachures
     if (allowance > 0 && tol > 0) {
         float h0 = X(std::max(used, zoneEnd)), h1 = X(tolEnd);
@@ -1054,7 +1064,7 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
             dl->PopClipRect();
         }
     }
-    if (spent > 0) dl->AddRectFilled(ImVec2(X(others), p0.y), ImVec2(X(used), p1.y), ui::col(oc, 0.9f));
+    if (spent > 0) segment(X(others), X(used), ui::col(oc, 0.9f));
     if (allowance > 0) dl->AddRect(ImVec2(X(others), p0.y + 1), ImVec2(X(zoneEnd), p1.y - 1), ui::col(planned), 2.0f, 0, 1.5f);
     if (ceiling < 1.0) dl->AddLine(ImVec2(X(ceiling), p0.y - 3), ImVec2(X(ceiling), p1.y + 3), ui::col(pal.err), 2.0f);
     dl->AddRect(p0, p1, ui::col(ImGui::GetStyleColorVec4(ImGuiCol_Border)), r);
@@ -1396,6 +1406,25 @@ void App::drawOrchestratorControls() {
     }
 }
 
+// « cycle 18 / 20 » : en couleur d'alerte à l'avant-dernier cycle et au-delà (on voit venir l'arrêt).
+void App::drawCycleCounter() {
+    const auto& pal = ui::palette();
+    auto& o = *orch_;
+    const int max = o.settings.maxCycles;
+    if (max <= 0) {
+        ImGui::TextDisabled("cycle %d", o.cycle);
+        return;
+    }
+    const int left = max - o.cycle;
+    if (left > 1) ImGui::TextDisabled("cycle %d / %d", o.cycle, max);
+    else ImGui::TextColored(pal.warn, left <= 0 ? "cycle %d / %d · plus aucun" : "cycle %d / %d · dernier", o.cycle, max);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Un cycle = une série de tâches confiées aux agents : chaque compte rendu, et chaque directive\n"
+                          "donnée en discutant avec vous, en ouvre un. Au plafond (%d), l'orchestration se met en pause\n"
+                          "et plus rien ne part. Réglages › Exécution : « Cycles maximum ».",
+                          max);
+}
+
 // En-tête réduit : état, question en attente, commandes — sur une seule ligne, pour laisser la place à la discussion.
 void App::drawOrchestratorHeaderLine() {
     const auto& pal = ui::palette();
@@ -1411,7 +1440,7 @@ void App::drawOrchestratorHeaderLine() {
     }
     ui::badge(o.brainPaused() ? "En pause jusqu'à la prochaine session" : claude::orchStateLabel(o.state), sc);
     ImGui::SameLine();
-    ImGui::TextDisabled("cycle %d", o.cycle);
+    drawCycleCounter();
     if (o.state == claude::OrchState::WaitingHuman) {
         ImGui::SameLine();
         ImGui::TextColored(pal.warn, "Une question vous attend");
@@ -1468,7 +1497,7 @@ void App::drawOrchestratorStatus() {
         }
         ui::badge(o.brainPaused() ? "En pause jusqu'à la prochaine session" : claude::orchStateLabel(o.state), sc);
         ImGui::SameLine();
-        ImGui::TextDisabled("cycle %d%s", o.cycle, o.settings.maxCycles > 0 ? (" / " + std::to_string(o.settings.maxCycles)).c_str() : "");
+        drawCycleCounter();
         if (o.finalPhase()) {
             ImGui::SameLine();
             ui::badge("conclusion demandée", pal.warn);
@@ -1504,7 +1533,7 @@ void App::drawOrchestratorStatus() {
         }
         if (!o.pauseReason.empty() && (o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause)) {
             ImGui::PushTextWrapPos(0);
-            ImGui::TextColored(pal.warn, "%s", o.pauseReason.c_str());
+            ImGui::TextColored(pal.warn, "%s", o.pauseReasonAt(util::nowUnix()).c_str());  // compte à rebours
             ImGui::PopTextWrapPos();
         }
         ImGui::Spacing();
@@ -1557,7 +1586,7 @@ void App::drawOrchestratorPauseNote() {
     int64_t nowS = host.now();
     if (o.state == claude::OrchState::UsagePause && o.pauseUntil > nowS)
         ImGui::TextDisabled("Rien à faire de votre côté : il reprendra seul à la prochaine session de 5 h (dans %s), avec son plan.",
-                            util::humanDuration(o.pauseUntil - nowS).c_str());
+                            util::countdown(o.pauseUntil - nowS).c_str());
     else if (o.state == claude::OrchState::UsagePause)
         ImGui::TextDisabled("Rien à faire de votre côté : il reprendra seul à la prochaine session de 5 h, avec son plan.");
     else
@@ -1582,6 +1611,84 @@ void App::drawOrchestratorPauseNote() {
         ImGui::SetTooltip("Relance l'orchestrateur tout de suite avec son plan de reprise, sans attendre la session suivante.");
     ImGui::SameLine();
     if (ImGui::Button("Voir la discussion")) openOrchestratorPage(true);
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+}
+
+// Plus aucun cycle disponible (ou travail confié pendant une pause) : l'orchestrateur peut encore répondre dans la
+// discussion et y annoncer des tâches, mais rien ne part. Sans cette carte on n'y comprenait rien (vu sur Harvest :
+// « Je fais ajouter ces principes », et aucun agent ne bougeait). Hors de l'en-tête : visible même en-tête réduit.
+void App::drawOrchestratorStalledNote() {
+    const auto& pal = ui::palette();
+    AppOrchHost host(*this);
+    auto& o = *orch_;
+    const bool cycles = o.cyclesExhausted();
+    // Agents à qui du travail a été confié pendant la pause (analyse gardée tant que la réponse ne change pas)
+    static std::string parsedFor;
+    static std::string agents;
+    if (parsedFor != o.waitingDirectives()) {
+        parsedFor = o.waitingDirectives();
+        agents.clear();
+        for (auto& d : claude::parseDirectives(parsedFor).delegations)
+            if (agents.find("« " + d.agent + " »") == std::string::npos)
+                agents += (agents.empty() ? "" : ", ") + ("« " + d.agent + " »");
+    }
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, 0.85f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, 0.07f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
+    ImGui::BeginChild("##stalled", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PushFont(fontBold, 0.0f);
+    if (cycles)
+        ImGui::TextColored(pal.warn, "⏸ Plus aucun cycle disponible (%d / %d)", o.cycle, o.settings.maxCycles);
+    else
+        ImGui::TextColored(pal.warn, "⏸ Du travail attend la reprise");
+    ImGui::PopFont();
+    ImGui::PushTextWrapPos(0);
+    if (cycles) {
+        ImGui::TextUnformatted("L'orchestration est en pause : elle a atteint son plafond de cycles. Rien ne part aux agents.");
+        ImGui::TextDisabled("Vous pouvez encore discuter avec l'orchestrateur, mais les tâches qu'il annonce attendront la reprise.");
+    } else {
+        ImGui::TextDisabled("L'orchestration est en pause : rien ne part aux agents avant la reprise.");
+    }
+    if (o.directivesWaiting()) {
+        ImGui::Spacing();
+        ImGui::TextColored(pal.warn, "→");
+        ImGui::SameLine();
+        std::string w = "L'orchestrateur a confié du travail" + (agents.empty() ? std::string() : " à " + agents) +
+                        " : il partira dès la reprise.";
+        ImGui::TextUnformatted(w.c_str());
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    if (cycles) {
+        if (ImGui::Button("+10 cycles et reprendre")) {
+            o.addCyclesAndResume(host, 10);
+            saveOrchestrator();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Porte le plafond à %d cycles et reprend.\n"
+                              "Un cycle = une série de tâches confiées aux agents : chaque compte rendu,\n"
+                              "et chaque directive donnée en discutant avec vous, en ouvre un.",
+                              std::max(o.cycle, o.settings.maxCycles) + 10);
+        ImGui::SameLine();
+        if (ImGui::Button("Sans limite et reprendre")) {
+            o.addCyclesAndResume(host, 0);
+            saveOrchestrator();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Retire le plafond de cycles (le budget reste la limite) et reprend.");
+        ImGui::SameLine();
+        if (ui::chip("Régler…", &pal.link)) orchSettingsTab_ = 3;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Réglages › Exécution : « Cycles maximum ».");
+    } else {
+        if (ImGui::Button("▶ Reprendre")) {
+            o.resume(host);
+            saveOrchestrator();
+        }
+    }
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
@@ -1834,7 +1941,8 @@ void App::drawOrchestratorSettings() {
                 ImGui::SameLine();
                 ImGui::TextDisabled("%s · semaine à %s", resetIn.empty() ? "" : ("réinitialisation dans " + resetIn).c_str(),
                                     week ? pctText(week->current(nowT)).c_str() : "?");
-                bool running = o.state != claude::OrchState::Idle && o.windowBase >= 0;
+                bool running = o.state != claude::OrchState::Idle && o.windowBase >= 0 &&
+                               !o.windowStale(five->resetsAt, nowT);  // comptes d'une session passée : ignorés
                 double base = running ? o.windowBase : u5;
                 double allowance = o.settings.sessionShare > 0 ? (running ? o.sessionAllowance() : o.allowanceFor(u5)) : 0;
                 drawSessionBar(u5, base, running ? o.windowSpent : 0, allowance, running ? o.tolerance() : o.toleranceFor(u5),
@@ -2866,6 +2974,16 @@ void App::drawOrchestratorDiscussion() {
     if (preparing && orchRotateSince_ < 0) orchRotateSince_ = now_;
     if (!preparing) orchRotateSince_ = -1;
     drawBrainRotationBanner(*oc, preparing);
+    // En pause, l'orchestrateur répond quand même et peut écrire « je confie ceci à 01 » : rappeler que rien ne part.
+    if (orch_->state == claude::OrchState::Paused && !orch_->draining()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(pal.warn, orch_->cyclesExhausted()
+                                         ? "⏸ Plus aucun cycle disponible : l'orchestrateur vous répond, mais les tâches qu'il "
+                                           "annonce ne partiront qu'à la reprise."
+                                         : "⏸ Orchestration en pause : l'orchestrateur vous répond, mais les tâches qu'il "
+                                           "annonce ne partiront qu'à la reprise.");
+        ImGui::PopTextWrapPos();
+    }
     ImGui::PushID(id.c_str());
     if (preparing) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);  // l'ancienne s'efface
     drawConversation(*oc);
@@ -3037,6 +3155,7 @@ void App::drawOrchestratorPage() {
     // La question est HORS de l'en-tête : dedans, elle était coupée par sa hauteur (seul l'avancement restait visible)
     // et disparaissait avec l'en-tête réduit. Sa propre hauteur est bornée (défilement au-delà).
     if (orch_->state == claude::OrchState::WaitingHuman) drawOrchestratorQuestion();
+    else if (orch_->cyclesExhausted() || orch_->directivesWaiting()) drawOrchestratorStalledNote();
 
     // --- Corps : panneau de gauche (équipe / réglages / journal) + discussion à droite ---
     ImVec2 avail = ImGui::GetContentRegionAvail();

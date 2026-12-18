@@ -176,11 +176,14 @@ Code, commentaires et textes d'interface en **français**.
 - `src/workspace` — `Workspace` : vrais dossiers + `_dossier.json` + `*.conv.json`, corbeille, `buildContext`
 - `src/util` — chemins, chaînes, fichiers
 - `tests/` — doctest (`desk_tests`) : protocole, workspace, chaînes, modèles
-- `assets/fonts` — polices fournies (IBM Plex Sans par défaut, Noto Sans, Inter, JetBrains Mono ; licence SIL OFL), copiées
+- `assets/fonts` — polices fournies (IBM Plex Sans, Noto Sans, Inter, JetBrains Mono ; licence SIL OFL), copiées
   dans `fonts/` à côté de l'exe ; `Settings::uiFont` ("plex"/"noto"/"inter"/"system"), `monoFont`, `fontWeight`
-  (RasterizerMultiply, 1,3). Rendu par défaut : `fontRenderer` 3 = hinting de la police. Le rendu « sans grille » (1)
+  (RasterizerMultiply, 1,15). Style de VS Code (polices v3) : Segoe UI ("system") par défaut sous Windows, 17 px
+  (≈ 13 px CSS), texte gris clair (206, 202, 196) au lieu de presque blanc. Rendu par défaut : `fontRenderer` 3 = hinting de la police. Le rendu « sans grille » (1)
   rend le texte FLOU (traits à cheval sur deux pixels) : l'utilisateur l'a rejeté. Migrations : `fontsVersion`
 - `cmake/CopyRuntimeDeps.cmake` — copie des DLL à côté des exécutables
+- `assets/icon` — icône : `make_icon.py` régénère `claudedesk.ico` (rendu agrandi jusqu'à 32 px) et
+  `src/ui/AppIconData.h` (PNG embarqué : barre de menus, icône de fenêtre hors Windows)
 
 ## Compiler et tester
 Mettre `C:\msys64\ucrt64\bin` dans le PATH, puis :
@@ -252,6 +255,11 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
 - Panneaux : un seul × (sur l'onglet) — drapeaux `NoWindowMenuButton | NoCloseButton` sur le dockspace.
 
 ## Pièges connus
+- Barre de titre intégrée (Windows) : fenêtre `SDL_WINDOW_BORDERLESS`, la barre de menus en tient lieu. Zones de
+  déplacement géométriques (`titleDrag_`, relevées par `drawMenuBar` : icône + vide entre les pages et la droite) lues
+  par `App::titleHitTest` (SDL_SetWindowHitTest, bords de redimensionnement) ; boutons `drawWindowControls`. Un nouvel
+  élément dans la barre de menus doit rester hors de ces zones, sinon il ne reçoit plus la souris (clic = déplacement).
+  La fenêtre détachée du tableau de bord garde sa barre native.
 - ImGui : une fenêtre `NoBringToFrontOnFocus` passe derrière l'hôte du dockspace.
 - Pages 1 à 3 (fenêtres plein écran) : un clic dans la page ou son retour à l'écran la passait DEVANT les fenêtres
   flottantes (« Échange avec Claude », guide, notifications…), perdues derrière elle. `beginPage` (App.cpp) la renvoie

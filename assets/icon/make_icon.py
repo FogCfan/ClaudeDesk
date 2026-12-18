@@ -7,20 +7,27 @@ suivante ; un halo léger les entoure.
 Rendu à 1024 px puis réduit (Lanczos).
 Usage : python assets/icon/make_icon.py   (nécessite Pillow)
 """
+import io
 import math
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 HERE = Path(__file__).resolve().parent
 S = 1024                      # résolution de travail
-BG_TOP = (48, 46, 43)         # fond sombre, léger dégradé vertical
-BG_BOT = (30, 29, 27)
+BG_TOP = (70, 67, 62)         # fond sombre, léger dégradé vertical ; assez clair pour
+BG_BOT = (46, 44, 41)         # se détacher d'une barre des tâches sombre
 ACCENT = (217, 119, 87)       # Theme.cpp : accent du thème sombre
 CREAM = (250, 246, 238)
 AGENT_FAR = (112, 106, 98)    # bulle d'agent la plus éloignée
 AGENT_NEAR = (165, 110, 88)   # bulle d'agent intermédiaire
 HALO_STRENGTH, HALO_BLUR = 0.42, 30
 VEIL_ALPHA = 30
+# Le carré occupe presque toute l'image et le dessin est agrandi pour remplir le carré :
+# à 16-32 px (barre des tâches, barre de titre), l'icône a la même présence que les autres.
+TILE_MARGIN, TILE_RADIUS = 12, 200
+CONTENT_SCALE = 1.15           # 48 px et plus (Bureau, Explorateur)
+SMALL_SCALE, SMALL_MAX = 1.32, 32   # jusqu'à 32 px (barre des tâches, barre de titre) : bulles encore agrandies
+CONTENT_CENTER = (511.5, 558.75)   # centre du dessin (bulles + queue) dans ses coordonnées d'origine
 
 
 def bubble(center, scale):
@@ -75,7 +82,8 @@ def convex_hull(pts):
 
 def tile_mask():
     m = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(m).rounded_rectangle([40, 40, S - 40, S - 40], radius=210, fill=255)
+    ImageDraw.Draw(m).rounded_rectangle([TILE_MARGIN, TILE_MARGIN, S - TILE_MARGIN, S - TILE_MARGIN],
+                                        radius=TILE_RADIUS, fill=255)
     return m
 
 
@@ -89,7 +97,7 @@ def background(tile):
     return img
 
 
-def halo(img, tile):
+def halo(img):
     """Lueur accent discrète autour de chaque bulle."""
     m = Image.new("L", (S, S), 0)
     d = ImageDraw.Draw(m)
@@ -97,7 +105,6 @@ def halo(img, tile):
         d.rounded_rectangle(r, radius=rad, fill=255)
     d.polygon(front_tail(), fill=255)
     m = m.filter(ImageFilter.GaussianBlur(HALO_BLUR)).point(lambda v: int(min(255, v * HALO_STRENGTH)))
-    m = Image.composite(m, Image.new("L", (S, S), 0), tile)
     layer = Image.new("RGBA", (S, S), ACCENT + (0,))
     layer.putalpha(m)
     img.alpha_composite(layer)
@@ -130,10 +137,24 @@ def prompt(d, cx, cy, k):
     d.rounded_rectangle([cx + 60 * k, cy + 75 * k, cx + 240 * k, cy + 75 * k + w], radius=w / 2, fill=CREAM)
 
 
-def render() -> Image.Image:
+def render(scale: float = CONTENT_SCALE) -> Image.Image:
     tile = tile_mask()
+    content = draw_content()
+    # Agrandit le dessin autour de son centre, recentré dans le carré.
+    k = 1 / scale
+    cx, cy = CONTENT_CENTER
+    content = content.transform((S, S), Image.AFFINE, (k, 0, cx - S / 2 * k, 0, k, cy - S / 2 * k),
+                                resample=Image.BICUBIC)
+    content.putalpha(ImageChops.multiply(content.getchannel("A"), tile))
     img = background(tile)
-    halo(img, tile)
+    img.alpha_composite(content)
+    return img
+
+
+def draw_content() -> Image.Image:
+    """Halo, bulles et voiles sur fond transparent, dans les coordonnées d'origine."""
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    halo(img)
 
     d = ImageDraw.Draw(img)
     d.rounded_rectangle(FAR, radius=R_FAR, fill=AGENT_FAR)
@@ -152,12 +173,33 @@ def render() -> Image.Image:
     return img
 
 
+def write_cpp_header(png: bytes) -> None:
+    """Icône PNG embarquée dans l'exécutable (barre de menus, icône de fenêtre hors Windows)."""
+    rows = [", ".join(f"0x{b:02x}" for b in png[i:i + 20]) for i in range(0, len(png), 20)]
+    body = ",\n    ".join(rows)
+    text = ("// Généré par assets/icon/make_icon.py : ne pas modifier à la main.\n"
+            "#pragma once\n#include <cstddef>\n\nnamespace ui {\n\n"
+            f"// Icône de ClaudeDesk, PNG {ICON_PNG_SIZE} × {ICON_PNG_SIZE}.\n"
+            f"inline constexpr unsigned char kAppIconPng[] = {{\n    {body}}};\n"
+            "inline constexpr std::size_t kAppIconPngSize = sizeof(kAppIconPng);\n\n"
+            "}  // namespace ui\n")
+    (HERE.parent.parent / "src" / "ui" / "AppIconData.h").write_text(text, encoding="utf-8", newline="\n")
+
+
+ICON_PNG_SIZE = 64    # barre de menus (~40 px à 150 %) et icône de fenêtre macOS / Linux
+
+
 def main() -> None:
     big = render()
+    small = render(SMALL_SCALE)
     big.resize((256, 256), Image.LANCZOS).save(HERE / "claudedesk.png")
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-    big.save(HERE / "claudedesk.ico", sizes=[(s, s) for s in sizes])
-    print("claudedesk.ico / claudedesk.png écrits dans", HERE)
+    images = [(small if s <= SMALL_MAX else big).resize((s, s), Image.LANCZOS) for s in sizes]
+    images[-1].save(HERE / "claudedesk.ico", sizes=[(s, s) for s in sizes], append_images=images[:-1])
+    buf = io.BytesIO()
+    small.resize((ICON_PNG_SIZE, ICON_PNG_SIZE), Image.LANCZOS).save(buf, "PNG", optimize=True)  # affichée à ~25-40 px
+    write_cpp_header(buf.getvalue())
+    print("claudedesk.ico / claudedesk.png / src/ui/AppIconData.h écrits")
 
 
 if __name__ == "__main__":

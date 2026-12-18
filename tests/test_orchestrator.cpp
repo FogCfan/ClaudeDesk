@@ -527,6 +527,60 @@ TEST_CASE("orchestrateur : garde-fous budget, cycles, usage et plantage") {
         CHECK(o.state == OrchState::Thinking);
         CHECK(h.convs["brain"].received.size() == 2);
     }
+    SUBCASE("plus aucun cycle : la discussion confie du travail, il attend la reprise et cela se voit (cas Harvest)") {
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.maxCycles = 1;
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "ok");
+        o.tick(h);
+        REQUIRE(o.state == OrchState::Paused);
+        CHECK(o.cyclesExhausted());
+        CHECK_FALSE(o.directivesWaiting());
+
+        // Vous écrivez au cerveau, il « fait ajouter » quelque chose : rien ne part, mais c'est signalé.
+        h.answer("brain", "Je fais ajouter ces principes.\n@@DELEGUER 02\nb\n@@FIN");
+        o.tick(h);
+        CHECK(o.state == OrchState::Paused);
+        CHECK(h.convs.count("conv:02 Build") == 0);
+        CHECK(o.directivesWaiting());
+        CHECK(o.log.back().text.find("rien ne partira avant la reprise") != std::string::npos);
+        size_t logs = o.log.size();
+        o.tick(h);
+        CHECK(o.log.size() == logs);  // signalé une seule fois
+
+        // Une réponse suivante sans directive ne fait pas oublier le travail confié.
+        h.answer("brain", "D'accord, c'est noté.");
+        o.tick(h);
+        CHECK(o.directivesWaiting());
+
+        // Rechargement (ClaudeDesk relancé) : l'état est gardé.
+        Orchestrator o2;
+        o2.fromJson(o.toJson());
+        CHECK(o2.cyclesExhausted());
+        CHECK(o2.directivesWaiting());
+
+        // « +10 cycles et reprendre » : le travail confié part.
+        o.addCyclesAndResume(h, 10);
+        CHECK(o.settings.maxCycles == 11);
+        CHECK_FALSE(o.cyclesExhausted());
+        CHECK_FALSE(o.directivesWaiting());
+        o.tick(h);
+        CHECK(o.running());  // Thinking : le compte rendu de 01, resté en attente pendant la pause, part au cerveau
+        CHECK(h.convs["conv:02 Build"].received.size() == 1);
+    }
+    SUBCASE("ancienne sauvegarde en pause de cycles : reconnue par sa raison") {
+        Orchestrator o;
+        nlohmann::json j = Orchestrator().toJson();
+        j["state"] = "paused";
+        j["pauseReason"] = "nombre maximal de cycles atteint (20) — augmentez-le puis reprenez";
+        j.erase("cyclePause");
+        o.fromJson(j);
+        CHECK(o.cyclesExhausted());
+    }
     SUBCASE("usage") {
         FakeHost h;
         Orchestrator o;
@@ -720,6 +774,11 @@ TEST_CASE("orchestrateur : budget en part de ce qui reste dans la session") {
     o.tick(h);
     CHECK(o.windowSpent == doctest::Approx(0.08));
     CHECK(o.budgetFraction() == doctest::Approx(0.08 / 0.30));
+    // Ces comptes valent pour la session mesurée (réinitialisation à 5000) : plus après sa fin, ni dans une
+    // session suivante — une orchestration terminée ne les remet plus à zéro elle-même.
+    CHECK_FALSE(o.windowStale(5000, h.t));
+    CHECK(o.windowStale(5000 + 5 * 3600, h.t));
+    CHECK(o.windowStale(5000, 5100));
     CHECK(o.budgetLabel().find("session de 5 h") != std::string::npos);
     h.usage = 0.62;  // 32 points sur 30 : cible dépassée, mais dans la tolérance (+15 %) — on continue
     h.answer("conv:01 Modèle", "ok");
@@ -734,6 +793,7 @@ TEST_CASE("orchestrateur : budget en part de ce qui reste dans la session") {
     o.tick(h);
     CHECK(o.state == OrchState::UsagePause);  // abonnement : on attend la session suivante
     CHECK(o.pauseReason.find("prochaine session") != std::string::npos);
+    CHECK(o.pauseReasonAt(h.t).find("(dans 1 h 06 min 40 s)") != std::string::npos);  // jusqu'à 5000, décompté
 
     // Nouvelle session de 5 h : budget renouvelé sur ce qui reste, l'orchestration repart seule.
     h.usage = 0.04;
@@ -2091,6 +2151,11 @@ TEST_CASE("orchestrateur : limite du compte atteinte en pleine tâche") {
     o.limitReached(h, "five_hour");
     CHECK(o.state == OrchState::UsagePause);
     CHECK(o.pauseReason.find("limite du compte") != std::string::npos);
+    // Temps restant recalculé à l'affichage, à la seconde (réinitialisation 5000 + 30 s de marge)
+    CHECK(o.pauseReasonAt(h.t).find("reprise automatique dans 1 h 07 min 10 s") != std::string::npos);
+    CHECK(o.pauseReasonAt(3000).find("dans 33 min 50 s") != std::string::npos);
+    CHECK(o.pauseReasonAt(5029).find("dans 1 s") != std::string::npos);
+    CHECK(o.pauseReasonAt(6000).find("dans quelques instants") != std::string::npos);
     h.usage = 0.5;  // mesure périmée sous le plafond : on attend quand même la réinitialisation
     h.t = 3000;
     o.tick(h);

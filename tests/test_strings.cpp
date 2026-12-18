@@ -42,6 +42,15 @@ TEST_CASE("utilitaires texte") {
     CHECK(util::localMinuteOfDay(t) < 1440);
 }
 
+TEST_CASE("compte à rebours à la seconde") {
+    CHECK(util::countdown(0) == "0 s");
+    CHECK(util::countdown(45) == "45 s");
+    CHECK(util::countdown(247) == "4 min 07 s");
+    CHECK(util::countdown(2 * 3600 + 5 * 60 + 9) == "2 h 05 min 09 s");
+    CHECK(util::countdown(86400 + 3 * 3600 + 60) == "1 j 3 h 01 min 00 s");
+    CHECK(util::countdown(-5) == "0 s");
+}
+
 TEST_CASE("encodage des dossiers de projet Claude Code") {
     CHECK(claude::encodeProjectDir("C:\\Dev") == "C--Dev");
     CHECK(claude::encodeProjectDir("C:\\Dev\\Créateur d'interfaces Windows") == "C--Dev-Cr-ateur-d-interfaces-Windows");

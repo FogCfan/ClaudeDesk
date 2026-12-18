@@ -547,7 +547,12 @@ class Orchestrator {
 public:
     OrchestratorSettings settings;
     OrchState state = OrchState::Idle;
+    // Motif de la pause. kRemaining y marque le temps restant jusqu'à pauseDeadline : l'afficher par pauseReasonAt,
+    // qui le recalcule à chaque image (sinon la durée resterait figée à celle du début de la pause).
     std::string pauseReason;
+    int64_t pauseDeadline = 0;
+    static constexpr const char* kRemaining = "{reste}";
+    std::string pauseReasonAt(int64_t now) const;
     int cycle = 0;
     int64_t runStartedAt = 0;      // départ de l'orchestration (bilan des modes d'économie)
     QuotaPacer pacer;              // ultra low : pilotage du forfait (activé au départ)
@@ -566,6 +571,9 @@ public:
     double windowSpent = 0;        // part de fenêtre consommée PAR l'orchestration dans cette session
     // Part allouée pour cette session : sessionShare × (plafond − windowBase). Toujours à jour (niveau, plafond, usage).
     double sessionAllowance() const;
+    // windowBase / windowSpent datent-ils d'une session de 5 h déjà finie ? Une orchestration terminée ou arrêtée ne
+    // suit plus l'usage : sans ce test, sa consommation passée s'afficherait comme dépensée dans la session en cours.
+    bool windowStale(int64_t currentResetsAt, int64_t now) const;
     // Budget et tolérance si l'usage hors orchestration vaut base (repères ancrés ou part proportionnelle).
     double allowanceFor(double base) const;
     double toleranceFor(double base) const;
@@ -664,6 +672,13 @@ public:
     void finishThenPause(OrchestratorHost& h);
     void suspend(OrchestratorHost& h, bool forLaunch);
     bool draining() const { return draining_; }  // « laisser finir » : agents encore au travail pendant la pause
+    // En pause, le cerveau a donné des directives (en discutant avec vous) : elles partiront à la reprise.
+    bool directivesWaiting() const { return state == OrchState::Paused && pausedDirectivesTurn_ >= 0; }
+    const std::string& waitingDirectives() const { return pausedDirectives_; }  // réponse du cerveau concernée
+    // En pause parce que le plafond de cycles est atteint : il faut l'augmenter pour que quoi que ce soit reparte.
+    bool cyclesExhausted() const { return state == OrchState::Paused && cyclePause_; }
+    // Plafond augmenté de `extra` cycles (0 = sans limite) puis reprise.
+    void addCyclesAndResume(OrchestratorHost& h, int extra);
     bool resumeOnLaunch = false;
 
     // Part du budget consommée (0..1+), -1 si illimité.
@@ -711,6 +726,9 @@ private:
     void tickThinking(OrchestratorHost& h);
     void tickWorking(OrchestratorHost& h);
     void tickFinished(OrchestratorHost& h);   // discussion après la fin : une question ou une délégation la relance
+    // Discussion pendant une pause : directives appliquées si la pause n'est que le plafond de cycles (c'est vous qui
+    // menez), sinon gardées pour la reprise et signalées.
+    void tickPaused(OrchestratorHost& h);
     // Réponse du cerveau à un message direct de l'humain (équipe au travail) : appliquée si elle contient des directives.
     bool brainChatReply(OrchestratorHost& h);
     void collectTasks(OrchestratorHost& h);   // relève les tâches terminées (quel que soit l'état du cerveau)
@@ -830,6 +848,9 @@ private:
     bool reviveOnTick_ = false;              // rechargée avec une question en attente et des tâches en vol
     bool draining_ = false;          // finishThenPause : tâches en cours relevées pendant la pause
     bool brainResend_ = false;       // suspend : le message en cours de l'orchestrateur sera renvoyé à la reprise
+    bool cyclePause_ = false;        // pause due au plafond de cycles (garde-fou contre une boucle autonome)
+    int pausedDirectivesTurn_ = -1;  // tour du cerveau dont les directives attendent la reprise (-1 = aucun)
+    std::string pausedDirectives_;   // sa réponse, appliquée par resume()
     double allowanceOverride_ = -1;  // limite figée par « Relancer le budget » (-1 : calcul normal)
     double overrideShare_ = -1;      // niveau en vigueur lors de la relance (un autre niveau annule la limite figée)
     double costBaseline_ = 0;        // API : dépense déjà comptée avant la dernière relance

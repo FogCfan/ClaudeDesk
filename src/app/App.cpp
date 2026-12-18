@@ -1,6 +1,7 @@
 #include "app/App.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -13,15 +14,28 @@
 
 #include "claude/CommandLine.h"
 #include "ui/Anim.h"
+#include "ui/AppIconData.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
+
+namespace {
+// Icône de l'application décodée depuis le PNG embarqué ; à libérer par SDL_DestroySurface.
+SDL_Surface* loadAppIcon() {
+    SDL_IOStream* io = SDL_IOFromConstMem(ui::kAppIconPng, ui::kAppIconPngSize);
+    return io ? SDL_LoadPNG_IO(io, true) : nullptr;
+}
+}  // namespace
 
 namespace app {
 
 using json = nlohmann::json;
 
 namespace {
+SDL_HitTestResult SDLCALL titleHitTestCb(SDL_Window* win, const SDL_Point* pt, void* data) {
+    return (SDL_HitTestResult) static_cast<const App*>(data)->titleHitTest(win, pt->x, pt->y);
+}
+
 // Redimensionnement en direct : voir App::init (relais vers App::onLiveResize).
 bool SDLCALL liveResizeWatch(void* userdata, SDL_Event* ev) {
     auto* app = static_cast<App*>(userdata);
@@ -451,9 +465,23 @@ bool App::init() {
 
     dpiScale_ = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (dpiScale_ <= 0) dpiScale_ = 1.0f;
-    window_ = SDL_CreateWindow("ClaudeDesk", (int)(1480 * dpiScale_), (int)(920 * dpiScale_),
-                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    SDL_WindowFlags winFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+#ifdef _WIN32
+    // Pas de barre de titre Windows : la barre de menus en tient lieu (déplacement, boutons, à la manière de VS Code).
+    // SDL garde le cadre natif sous le capot : ancrage sur les bords, animations, Alt+Espace.
+    customTitleBar_ = true;
+    winFlags |= SDL_WINDOW_BORDERLESS;
+#endif
+    window_ = SDL_CreateWindow("ClaudeDesk", (int)(1480 * dpiScale_), (int)(920 * dpiScale_), winFlags);
     if (!window_) return false;
+    if (customTitleBar_ && !SDL_SetWindowHitTest(window_, titleHitTestCb, this)) customTitleBar_ = false;
+#ifndef _WIN32
+    // Sous Windows, l'icône vient de la ressource de l'exe (SDL_HINT_WINDOWS_INTRESOURCE_ICON).
+    if (SDL_Surface* icon = loadAppIcon()) {
+        SDL_SetWindowIcon(window_, icon);
+        SDL_DestroySurface(icon);
+    }
+#endif
     // Moteur de rendu GPU choisi (Direct3D 12/11, Vulkan, OpenGL…), sinon le meilleur disponible.
     if (!settings_.renderDriver.empty()) renderer_ = SDL_CreateRenderer(window_, settings_.renderDriver.c_str());
     if (!renderer_) renderer_ = SDL_CreateRenderer(window_, nullptr);
@@ -652,7 +680,7 @@ std::string bundledFont(const char* file) {
 }
 #if defined(_WIN32)
 const FontFile kUi[] = {{"C:/Windows/Fonts/segoeui.ttf"}};
-const FontFile kBold[] = {{"C:/Windows/Fonts/segoeuib.ttf"}};
+const FontFile kBold[] = {{"C:/Windows/Fonts/seguisb.ttf"}, {"C:/Windows/Fonts/segoeuib.ttf"}};  // semi-gras, comme VS Code
 const FontFile kItalic[] = {{"C:/Windows/Fonts/segoeuii.ttf"}};
 const FontFile kMono[] = {{"C:/Windows/Fonts/consola.ttf"}};
 const FontFile kFallbacks[] = {{"C:/Windows/Fonts/seguisym.ttf"}, {"C:/Windows/Fonts/seguiemj.ttf"},
@@ -739,6 +767,41 @@ void App::applyTheme() {
     s.CircleTessellationMaxError = settings_.highQuality ? 0.12f : 0.30f;
 }
 
+int App::titleHitTest(SDL_Window* win, int x, int y) const {
+    int w = 0, h = 0;
+    SDL_GetWindowSize(win, &w, &h);
+    if (!(SDL_GetWindowFlags(win) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN))) {
+        // Bords de redimensionnement (plus larges dans les coins).
+        const int b = std::max(4, (int)std::lround(5 * dpiScale_)), c = b * 3;
+        const bool l = x < b, r = x >= w - b, t = y < b, d = y >= h - b;
+        const bool lc = x < c, rc = x >= w - c, tc = y < c, dc = y >= h - c;
+        if ((t && lc) || (l && tc)) return SDL_HITTEST_RESIZE_TOPLEFT;
+        if ((t && rc) || (r && tc)) return SDL_HITTEST_RESIZE_TOPRIGHT;
+        if ((d && lc) || (l && dc)) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+        if ((d && rc) || (r && dc)) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+        if (t) return SDL_HITTEST_RESIZE_TOP;
+        if (d) return SDL_HITTEST_RESIZE_BOTTOM;
+        if (l) return SDL_HITTEST_RESIZE_LEFT;
+        if (r) return SDL_HITTEST_RESIZE_RIGHT;
+    }
+    if (y >= menuBarRect_[1] && y < menuBarRect_[3])
+        for (const auto& z : titleDrag_)
+            if (x >= z[0] && x < z[1]) return SDL_HITTEST_DRAGGABLE;
+    return SDL_HITTEST_NORMAL;
+}
+
+SDL_Texture* App::appIconTexture() {
+    if (!appIconTex_ && !appIconFailed_ && renderer_) {
+        if (SDL_Surface* s = loadAppIcon()) {
+            appIconTex_ = SDL_CreateTextureFromSurface(renderer_, s);
+            SDL_DestroySurface(s);
+        }
+        if (appIconTex_) SDL_SetTextureScaleMode(appIconTex_, SDL_SCALEMODE_LINEAR);
+        appIconFailed_ = !appIconTex_;
+    }
+    return appIconTex_;
+}
+
 void App::shutdown() {
     SDL_RemoveEventWatch(liveResizeWatch, this);
     settings_.openTabs.clear();
@@ -764,6 +827,7 @@ void App::shutdown() {
     usage_.save(usagePath_);
     hub_.shutdown();
     sweepThumbs(true);
+    if (appIconTex_) SDL_DestroyTexture(appIconTex_);
     ImGui::SetCurrentContext(mainCtx_);
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
