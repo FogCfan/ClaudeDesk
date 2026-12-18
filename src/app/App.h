@@ -36,6 +36,8 @@ struct ImGuiContext;
 
 namespace app {
 
+struct TransferUi;  // TransferPanel.cpp
+
 // Cache de rendu d'une entrée (markdown analysé + hauteur mesurée).
 struct EntryCache {
     double appear = -1;   // 0 : à animer à la première apparition ; >0 : instant d'apparition ; -1 : pas d'animation
@@ -174,6 +176,13 @@ private:
     void drawAboutWindow();                   // AppMenus.cpp
     void drawLogWindow();                     // AppMenus.cpp
     void drawNewProjectPopup();               // WorkspacePanel.cpp
+    // Transfert de projets entre machines (TransferPanel.cpp, moteur workspace/ProjectTransfer) : fenêtres
+    // « Exporter le projet » (analyse puis archive .zip en arrière-plan) et « Importer un projet ».
+    // `autoPath` / `autoStart` : tests (--panel export:<zip>, import!:<zip>), sans boîte de dialogue ni clic.
+    void openProjectExport(ws::Folder* project, const std::string& autoPath = {});
+    void openProjectImport(const std::string& zip = {}, bool autoStart = false);
+    void drawTransferWindow();
+    void finishProjectImport();
     void drawWorkspacePanel();                // WorkspacePanel.cpp
     void drawFolderNode(ws::Folder* f);       // WorkspacePanel.cpp
     // Ligne d'une conversation. Session d'une suite : `session` = son rang (1 = la plus ancienne) sur `sessions` ;
@@ -402,6 +411,10 @@ private:
     OpenConversation* active();
     void openFolderDialog(std::function<void(const std::string&)> cb, const std::string& start = {});
     void openFileDialog(std::function<void(const std::vector<std::string>&)> cb);
+    // Boîte « Enregistrer sous » (`defaultPath` : dossier ou fichier proposé) et ouverture d'un seul fichier filtré.
+    void saveFileDialog(std::function<void(const std::string&)> cb, const std::string& defaultPath, const char* filterName,
+                        const char* filterPattern);
+    void openOneFileDialog(std::function<void(const std::string&)> cb, const char* filterName, const char* filterPattern);
 
     // --- Orchestrateur (OrchestratorPanel.cpp) ---
     friend class AppOrchHost;
@@ -752,6 +765,7 @@ private:
     int configTab_ = -1;           // onglet à sélectionner dans Configuration
     bool openNewProject_ = false;
     bool resetLayout_ = false;
+    std::shared_ptr<TransferUi> transfer_;  // fenêtre de transfert de projet (TransferPanel.cpp), créée à la demande
 
     // Orchestrateur : une seule orchestration à la fois
     std::unique_ptr<claude::Orchestrator> orch_;

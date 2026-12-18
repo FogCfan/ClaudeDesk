@@ -15,6 +15,7 @@ find_package(SDL3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)  # archives .zip de l'export de projets (util/Zip)
 
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -97,6 +98,8 @@ add_library(desk_core STATIC
     src/providers/Router.cpp
     src/providers/Hub.cpp
     src/workspace/Workspace.cpp
+    src/workspace/ProjectTransfer.cpp
+    src/util/Zip.cpp
     src/app/Settings.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
 if(WIN32)
@@ -114,7 +117,7 @@ else()
     target_link_libraries(desk_core PUBLIC CURL::libcurl)
 endif()
 target_include_directories(desk_core PUBLIC src)
-target_link_libraries(desk_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
+target_link_libraries(desk_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads ZLIB::ZLIB)
 desk_warnings(desk_core)
 
 # --- Application ---------------------------------------------------------------
@@ -128,6 +131,7 @@ add_executable(ClaudeDesk
     src/ui/PromptEditor.cpp
     src/ui/ClipboardImage.cpp
     src/ui/UsagePanel.cpp
+    src/ui/TransferPanel.cpp
     src/ui/ConfigPanel.cpp
     src/ui/WorkspacePanel.cpp
     src/ui/PermissionPanel.cpp
@@ -183,6 +187,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_protocol.cpp
         tests/test_models.cpp
         tests/test_workspace.cpp
+        tests/test_transfer.cpp
         tests/test_orchestrator.cpp
         tests/test_designer.cpp
         tests/test_auth.cpp

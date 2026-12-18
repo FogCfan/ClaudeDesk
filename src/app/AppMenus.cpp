@@ -41,6 +41,15 @@ void App::drawMenuBar() {
             showHistory_ = true;
             histProjects_ = claude::listHistoryProjects();
         }
+        // Transfert entre machines : projet + fichiers modifiés par les agents + sessions Claude Code (TransferPanel.cpp)
+        if (ImGui::BeginMenu("Exporter un projet", !workspace_.projects().empty())) {
+            for (auto& p : workspace_.projects())
+                if (ImGui::MenuItem(p->name.c_str())) openProjectExport(p.get());
+            ImGui::EndMenu();
+        }
+        if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("Exporter un projet", ImGuiPopupFlags_AnyPopupId))
+            ImGui::SetTooltip("Archive .zip pour continuer le projet sur une autre machine");
+        if (ImGui::MenuItem("Importer un projet…")) openProjectImport();
         ImGui::Separator();
         if (ImGui::MenuItem("Tout enregistrer", "Ctrl+S")) {
             saveAll();

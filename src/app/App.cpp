@@ -18,6 +18,7 @@
 #include "ui/Theme.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
+#include "workspace/ProjectTransfer.h"
 
 namespace {
 // Icône de l'application décodée depuis le PNG embarqué ; à libérer par SDL_DestroySurface.
@@ -137,6 +138,12 @@ int App::run(int argc, char** argv) {
     }
     if (optPanel_ == "shortcuts") showShortcuts_ = true;
     if (optPanel_ == "newproject") openNewProject_ = true;
+    // Transfert de projets : --panel export[:<archive.zip>] (premier projet ; avec un chemin, l'export part tout seul)
+    // | import:<archive.zip> | import!:<archive.zip> (import lancé avec les choix proposés)
+    if (optPanel_.rfind("export", 0) == 0 && !workspace_.projects().empty())
+        openProjectExport(workspace_.projects().front().get(), optPanel_.size() > 7 ? optPanel_.substr(7) : std::string());
+    if (optPanel_.rfind("import:", 0) == 0) openProjectImport(optPanel_.substr(7));
+    if (optPanel_.rfind("import!:", 0) == 0) openProjectImport(optPanel_.substr(8), true);
     if (optPanel_ == "light") settings_.theme = 1, applyTheme();
     if (optPanel_ == "dashboard") page_ = 1;
     if (optPanel_ == "detached") openDashboardWindow();
@@ -368,9 +375,18 @@ int App::run(int argc, char** argv) {
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: windowFocused_ = true; break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: windowFocused_ = false; break;
                 case SDL_EVENT_DROP_FILE:
-                    if (ev.drop.windowID == SDL_GetWindowID(window_))
+                    if (ev.drop.windowID == SDL_GetWindowID(window_)) {
+                        // Archive d'un projet exporté (Fichier › Exporter un projet) : fenêtre d'import
+                        if (ev.drop.data && util::endsWith(util::toLower(ev.drop.data), ".zip")) {
+                            transfer::Manifest m;
+                            if (transfer::readManifest(util::pathFromUtf8(ev.drop.data), m, nullptr)) {
+                                openProjectImport(ev.drop.data);
+                                break;
+                            }
+                        }
                         if (ev.drop.data && !dropOnProjects(ev.drop.x, ev.drop.y, ev.drop.data))
                             if (auto* oc = active()) attachFile(*oc, ev.drop.data);
+                    }
                     break;
                 default: break;
             }
@@ -937,6 +953,7 @@ void App::frame() {
     if (showAbout_) drawAboutWindow();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     drawNewProjectPopup();
+    drawTransferWindow();
     drawLoginWindow();
     drawApiLimitWindow();
     drawQuitDialog();

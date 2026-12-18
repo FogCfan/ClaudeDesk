@@ -174,6 +174,27 @@ Code, commentaires et textes d'interface en **français**.
   `--panel comptes[:comptes|:abonnements|:routage|:journal|:ajout|:fiche]`. Banc sans quota : faux fournisseur
   `docs/multi-fournisseurs/banc/faux_fournisseur.py` + compte `ollama` pointé dessus dans une instance isolée.
 - `src/workspace` — `Workspace` : vrais dossiers + `_dossier.json` + `*.conv.json`, corbeille, `buildContext`
+  · `ProjectTransfer` (transfert de projets entre machines : `planExport` → `writeExport` = archive .zip `util/Zip`
+  (zlib, sans ZIP64) avec manifeste `claudedesk-projet.json`, `projet/`, `travail/` (fichiers modifiés par les agents =
+  `fileEditsSince` des conversations + `git status` + `.claudedesk/` ; ou tout le dossier via `git ls-files -co
+  --exclude-standard`), `agents/<agent>/` (worktrees), `claude/<dossier encodé>/` (sessions .jsonl + mémoire, pour
+  `--resume`), `git/depot.bundle` ; `importProject` : `PathMap` réécrit les chemins des JSON (sauf "entries") et le
+  "cwd" des sessions (rangées sous le dossier encodé du NOUVEAU dossier), orchestration mise en pause, rien d'écrasé
+  (fichier différent → `<Projets>/.corbeille/import …/`, session plus complète ici gardée), extraction dans
+  `<Projets>/.import-xxxx` puis `App::finishProjectImport` (ancien projet à la corbeille si « Remplacer », copie =
+  nouveaux identifiants). UI `src/ui/TransferPanel.cpp` (threads + `transfer::Progress`), Fichier › Exporter /
+  Importer un projet, menu du projet, archive glissée sur la fenêtre. Tests `tests/test_transfer.cpp` (dont un vrai
+  dépôt git) ; captures `--panel export[:<zip>]` (avec chemin : export lancé seul), `import:<zip>`, `import!:<zip>`
+  (import lancé avec les choix proposés) — sur un projet ARTIFICIEL seulement).
+  Gros fichiers (au-delà de `largeThreshold`, 512 Mo par défaut, réglable dans la fenêtre ; ou les plus gros tant que
+  l'archive dépasse `archiveLimit` 3,5 Gio) : `ExportPlan::large`, carte `drawLargeFilesCard` → `pushLargeFiles` :
+  `git init` si pas de dépôt, distant `origin` existant sinon `gh repo create --private` (ou adresse donnée), commit
+  par Git LFS sur la branche `claudedesk/transfert` construit avec un INDEX TEMPORAIRE (`GIT_INDEX_FILE`) et des
+  attributs temporaires (`core.attributesFile`, filtres LFS passés en `-c`) : index, branches et `.gitattributes` de
+  l'utilisateur intacts ; parent = branche du distant (jamais de push forcé) ; copie locale des objets LFS supprimée
+  après l'envoi. Manifeste `largeFiles` (distant, branche, commit, liste). Import : `fetchLargeFiles` clone la branche
+  dans `<corbeille>/import …/_git-transfert` puis place les fichiers. `--panel export:<zip>` n'envoie JAMAIS par git
+  (créerait un vrai dépôt GitHub).
 - `src/util` — chemins, chaînes, fichiers
 - `tests/` — doctest (`desk_tests`) : protocole, workspace, chaînes, modèles
 - `assets/fonts` — polices fournies (IBM Plex Sans, Noto Sans, Inter, JetBrains Mono ; licence SIL OFL), copiées

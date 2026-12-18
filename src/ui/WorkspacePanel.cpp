@@ -838,6 +838,10 @@ void App::drawFolderNode(ws::Folder* f) {
             };
             rec(f);
         }
+        if (f->isProject && ImGui::MenuItem("Exporter le projet…")) openProjectExport(f);
+        if (f->isProject && ImGui::IsItemHovered())
+            ImGui::SetTooltip("Archive .zip pour continuer ce projet sur une autre machine : conversations, agents,\n"
+                              "fichiers modifiés par les agents et historique de Claude Code.");
         if (ImGui::MenuItem("Ouvrir dans l'Explorateur")) util::openInShell(path);
         if (!f->effectiveCwd().empty() && ImGui::MenuItem("Ouvrir le dossier de travail")) util::openInShell(f->effectiveCwd());
         ImGui::Separator();
