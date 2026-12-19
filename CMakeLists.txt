@@ -209,7 +209,8 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_pacer.cpp
         tests/test_usage.cpp
         tests/test_providers.cpp
-        tests/test_gateway_e2e.cpp)
+        tests/test_gateway_e2e.cpp
+        tests/test_oneshot_fallback.cpp)
     target_include_directories(desk_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(desk_tests PRIVATE desk_core)
     desk_warnings(desk_tests)

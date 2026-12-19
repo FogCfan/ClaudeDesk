@@ -387,12 +387,15 @@ public:
             OpenConversation* oc = find(convId);
             if (oc && oc->session->dirty) app.saveConversation(*oc);
             if (!oc || App::needsRecap(oc->meta)) {
-                app.requestRecap(convId);
+                app.requestRecap(convId, true);  // attendu : sur Claude, jamais sur un compte gratuit qui traîne
                 return {};
             }
         }
         for (auto& j : app.jobs_)
-            if (j->target == convId && !j->finished()) return {};  // récap en cours
+            if (j->target == convId && !j->finished()) {  // récap en cours (de fin de phase, sur un compte gratuit ?)
+                app.moveOneShotToClaude(*j, "récap attendu par l'orchestrateur");
+                return {};
+            }
         app.rotating_.erase(convId);
         ws::Folder* p = app.orchProjectFolder();
         if (!p) return {};

@@ -1271,6 +1271,7 @@ void App::processAsyncResults() {
         lastHiddenCheck_ = now_;
         releaseHiddenTabs();
     }
+    tickOneShotFallbacks();
     for (auto& j : jobs_) j->update();
     tickAccounts();
     pumpFolderSyntheses();
@@ -1724,10 +1725,19 @@ void App::exportMarkdown(OpenConversation& oc) {
 // Récaps (cowork)
 // ---------------------------------------------------------------------------
 
-void App::requestRecap(const std::string& convId) {
+// Récap ou synthèse servi par un compte gratuit : délai avant de le refaire sur Claude. Une réponse normale y prend
+// moins d'une minute ; NVIDIA NIM est déjà resté muet 5 min (19/12 : orchestration d'AIDGE bloquée sur son récap).
+static constexpr int kOtherAccountRecapSec = 90;
+
+void App::requestRecap(const std::string& convId, bool onClaude) {
     if (claudeExe_.empty()) return;
+    // Le cerveau d'une orchestration attend son récap pour repartir : jamais sur un compte gratuit, qui peut traîner.
+    onClaude = onClaude || isOrchBrain(convId);
     for (auto& j : jobs_)
-        if (j->target == convId) return;  // déjà en cours
+        if (j->target == convId) {  // déjà en cours (récaps de fin de phase…) : sur Claude s'il est attendu
+            if (onClaude) moveOneShotToClaude(*j, "récap attendu par l'orchestrateur");
+            return;
+        }
     std::vector<claude::Entry> entries;
     std::string title, folderPath, cwd;
     bool confidential = false;
@@ -1785,7 +1795,10 @@ void App::requestRecap(const std::string& convId) {
         toast("Récap prêt : " + util::truncateUtf8(m.title, 50));
     };
     std::string prompt = claude::conversationRecapPrompt(title, folderPath, claude::transcriptToMarkdown(entries, 300));
-    routeOneShot(*job, prov::Role::Recap, settings_.recapModel, confidential);  // récaps : comptes gratuits selon la politique
+    if (!onClaude) {
+        routeOneShot(*job, prov::Role::Recap, settings_.recapModel, confidential);  // récaps : comptes gratuits selon la politique
+        job->fallbackAfterSec = kOtherAccountRecapSec;
+    }
     if (job->start(claudeExe_, settings_.recapModel, prompt, cwd)) jobs_.push_back(std::move(job));
 }
 
@@ -2002,6 +2015,7 @@ void App::runFolderSynthesis(ws::Folder* f) {
     std::error_code ec;
     if (cwd.empty() || !fs::is_directory(util::pathFromUtf8(cwd), ec)) cwd = util::pathToUtf8(util::homeDir());
     routeOneShot(*job, prov::Role::Recap, settings_.recapModel, folderConfidential(f));
+    job->fallbackAfterSec = kOtherAccountRecapSec;
     if (job->start(claudeExe_, settings_.recapModel, claude::folderRecapPrompt(f->displayPath(), recaps), cwd))
         jobs_.push_back(std::move(job));
 }

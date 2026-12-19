@@ -16,7 +16,10 @@ struct UpstreamRequest {
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
     int connectTimeoutMs = 15000;
-    int idleTimeoutMs = 300000;  // silence maximal entre deux paquets reçus (un modèle lent réfléchit longtemps)
+    // Silence maximal entre deux paquets reçus. 90 s : un fournisseur distant qui réfléchit envoie quand même son flux
+    // (raisonnement compris) ; 5 min laissaient Claude Code bloqué sur un serveur muet (NVIDIA NIM, 19/12).
+    // Modèles locaux : 15 min (upstreamRequestFor).
+    int idleTimeoutMs = 90000;
     const std::atomic<bool>* cancel = nullptr;
 };
 

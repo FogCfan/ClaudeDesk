@@ -170,7 +170,7 @@ Code, commentaires et textes d'interface en **français**.
   `ClaudeSession::envProvider`, `OneShot::extraEnv` → `Process::extraEnv`. App : `src/ui/AccountsPanel.cpp` (page 4
   « Comptes », Ctrl+5 ; `sessionEnvironment`, `onProviderUnavailable` → renvoi sur Claude différé dans `tickAccounts`,
   `accountTurnFinished` : coût d'un tour passé par la passerelle = équivalent Claude, JAMAIS compté dans ApiBudget ;
-  `routeOneShot` pour les récaps ; `orchPrepareAccount`/`orchLanesNote` pour l'orchestrateur, `voie=` dans
+  `routeOneShot` pour les récaps (servis ailleurs : `OneShot::fallbackAfterSec` 90 s puis `moveOneShotToClaude` ; récap attendu par une rotation de contexte ou du cerveau = toujours sur Claude, `requestRecap(id, true)` — le 19/12, NVIDIA NIM muet 5 min a bloqué l'orchestration d'AIDGE ; délai d'inactivité amont 90 s, `UpstreamRequest::idleTimeoutMs`) ; `orchPrepareAccount`/`orchLanesNote` pour l'orchestrateur, `voie=` dans
   `@@DELEGUER`). `SessionConfig::account` ("" = auto), `Folder::confidential` (menu du projet). Captures :
   `--panel comptes[:comptes|:abonnements|:routage|:journal|:ajout|:fiche]`. Banc sans quota : faux fournisseur
   `docs/multi-fournisseurs/banc/faux_fournisseur.py` + compte `ollama` pointé dessus dans une instance isolée.

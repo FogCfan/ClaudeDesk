@@ -370,7 +370,8 @@ private:
                   bool remember = true);
     void pushActivity(const OpenConversation& oc, ActivityKind kind, const std::string& text);
     void focusConversation(int index);  // affiche la conversation dans le cockpit
-    void requestRecap(const std::string& convId);
+    // onClaude : récap attendu (rotation de contexte d'une orchestration) → jamais sur un compte gratuit.
+    void requestRecap(const std::string& convId, bool onClaude = false);
     void requestFolderRecap(ws::Folder* f);   // récaps manquants/périmés d'abord, puis synthèse
     void runFolderSynthesis(ws::Folder* f);
     void pumpFolderSyntheses();
@@ -601,6 +602,8 @@ private:
     bool accountTurnFinished(claude::ClaudeSession& s);  // false = coût fictif (passerelle) : pas une dépense API
     void routeOneShot(claude::OneShot& j, prov::Role role, const std::string& model, bool confidential);
     bool oneShotFinished(claude::OneShot& j);            // idem pour les récaps, synthèses…
+    bool moveOneShotToClaude(claude::OneShot& j, const std::string& why);  // appel servi ailleurs → relancé sur Claude
+    void tickOneShotFallbacks();                          // OneShot::fallbackAfterSec dépassé → sur Claude
     void refreshAccountUsage(const std::string& accountId);
     bool folderConfidential(const ws::Folder* f) const;
     // Orchestrateur : choisit le compte d'une tâche (voie demandée, rôle) avant l'envoi ; relance la session si le

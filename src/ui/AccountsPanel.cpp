@@ -279,6 +279,23 @@ void App::routeOneShot(claude::OneShot& j, prov::Role role, const std::string& m
     hub_.logDecision(j.label, d, t);
 }
 
+// Appel servi par un autre compte qui traîne (ou attendu d'urgence par l'orchestrateur) : il repart sur Claude.
+bool App::moveOneShotToClaude(claude::OneShot& j, const std::string& why) {
+    if (j.finished() || j.account.empty()) return false;
+    const int64_t t = util::nowUnix();
+    if (util::startsWith(j.account, "oneshot:")) hub_.releaseRoute(j.account);
+    hub_.logError(j.label, "repart sur Claude — " + why, t);
+    hub_.noteFallback();
+    return j.restartOnClaude();
+}
+
+// Délai des appels servis par un autre compte (récaps, synthèses) : au-delà, sur Claude.
+void App::tickOneShotFallbacks() {
+    for (auto& j : jobs_)
+        if (!j->finished() && !j->account.empty() && j->fallbackAfterSec > 0 && j->elapsedSec() > j->fallbackAfterSec)
+            moveOneShotToClaude(*j, "pas de réponse en " + std::to_string(j->fallbackAfterSec) + " s");
+}
+
 bool App::oneShotFinished(claude::OneShot& j) {
     if (j.account.empty()) return true;
     const int64_t t = util::nowUnix();
