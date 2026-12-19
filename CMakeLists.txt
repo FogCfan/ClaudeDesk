@@ -76,6 +76,7 @@ add_library(desk_core STATIC
     src/claude/UsageTracker.cpp
     src/claude/History.cpp
     src/claude/Orchestrator.cpp
+    src/claude/SuperAgents.cpp
     src/claude/Designer.cpp
     src/claude/ProjectKind.cpp
     src/claude/LocalModes.cpp

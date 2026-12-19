@@ -219,3 +219,36 @@ TEST_CASE("designer : mode d'économie (slow / ultra low)") {
     back.fromJson(dr.toJson());
     CHECK(back.req.economyMode == "slow");
 }
+
+TEST_CASE("designer : super agent (leads) — lecture, vérification, réglages de l'orchestrateur") {
+    DesignResponse r = parseDesignResponse(R"({"design": {"name": "Pipeline", "objective": "o", "agents": [
+        {"name": "01 Données", "role": "r"}, {"name": "02 Entraînement", "role": "r"}, {"name": "03 Évaluation", "role": "r"},
+        {"name": "04 Pilote ML", "role": "coordonne", "model": "sonnet", "leads": ["01 Données", "02 entraînement", "03 Évaluation"]}
+    ]}})");
+    REQUIRE(r.ok);
+    REQUIRE(r.design.agents.size() == 4);
+    CHECK(r.design.agents[3].leads.size() == 3);
+    DesignCheck c = checkDesign(r.design);
+    CHECK(c.errors.empty());
+    OrchestratorSettings s;
+    applyDesign(r.design, s);
+    REQUIRE(s.superAgents.size() == 1);
+    CHECK(s.superAgents[0].name == "04 Pilote ML");
+    // noms exacts de l'équipe, casse comprise
+    CHECK(s.superAgents[0].team == std::vector<std::string>{"01 Données", "02 Entraînement", "03 Évaluation"});
+    CHECK(agentNotes(r.design.agents[3]).find("Super agent : dirige") != std::string::npos);
+    CHECK(toJson(r.design)["agents"][3]["leads"].size() == 3);
+    CHECK_FALSE(toJson(r.design)["agents"][0].contains("leads"));
+
+    // Erreurs : membre inconnu, super agent dirigé, agent dirigé deux fois.
+    ProjectDesign d = r.design;
+    d.agents[0].leads = {"02 Entraînement", "99 Fantôme"};
+    c = checkDesign(d);
+    bool unknown = false, twice = false;
+    for (auto& e : c.errors) {
+        unknown = unknown || e.find("99 Fantôme") != std::string::npos;
+        twice = twice || e.find("dirigé par deux super agents") != std::string::npos;
+    }
+    CHECK(unknown);
+    CHECK(twice);
+}

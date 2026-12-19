@@ -217,6 +217,8 @@ struct FakeHost : OrchestratorHost {
     double utilization(const std::string& w) override { return w == "five_hour" ? usage : weekly; }
     int64_t resetsAt(const std::string& w) override { return w == "five_hour" ? 5000 : 900000; }
     bool isSubscription() override { return sub; }
+    bool api = false;  // facturation par clé API confirmée
+    bool apiKeyBilling() override { return api; }
     // Rotation : un premier appel lance le « récap » (renvoie ""), le suivant crée la nouvelle conversation.
     std::map<std::string, int> rotateCalls;
     int rotations = 0;
@@ -857,6 +859,79 @@ TEST_CASE("orchestrateur : plafond hebdomadaire") {
     CHECK(o.pauseReason.find("hebdomadaire") != std::string::npos);
     h.weekly = 0.2;  // nouvelle semaine
     o.tick(h);
+    CHECK(o.state == OrchState::Thinking);
+    CHECK(h.convs["brain"].received.size() == 1);
+}
+
+// Cas réel (AIDGE, 19/12) : pause « quota hebdomadaire à 98 % », passage à la clé API, « tu peux reprendre » au
+// cerveau, qui délègue… et rien ne partait : la pause du quota restait, et sa réponse n'était pas lue en pause.
+TEST_CASE("orchestrateur : passer à la clé API lève la pause du quota et envoie le travail confié") {
+    FakeHost h;
+    h.sub = true;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxCostUsd = 200;
+    REQUIRE(o.start(h));
+    REQUIRE(o.subscription);
+    h.answer("brain", "@@DELEGUER 01\nA.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::Working);
+    h.weekly = 0.99;
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::UsagePause);
+    double spentBefore = o.spentUsd;
+
+    // Encore sous abonnement : la délégation donnée en discutant est gardée, rien ne part.
+    h.answer("brain", "On reprend.\n@@DELEGUER 02\nB.\n@@FIN");
+    o.tick(h);
+    CHECK(o.state == OrchState::UsagePause);
+    CHECK(o.waitingDirectives().find("@@DELEGUER 02") != std::string::npos);
+    CHECK(h.convs["conv:02 Build"].received.empty());
+
+    // Clé API confirmée : budget en dollars à partir de maintenant, pause levée, travail envoyé.
+    h.api = true;
+    o.tick(h);
+    CHECK_FALSE(o.subscription);
+    CHECK(o.budgetSpentUsd() == doctest::Approx(0.0));
+    CHECK(o.spentUsd == doctest::Approx(spentBefore));
+    CHECK(o.state == OrchState::Working);
+    REQUIRE(h.convs["conv:02 Build"].received.size() == 1);
+    CHECK(h.convs["conv:02 Build"].received[0].find("B.") != std::string::npos);
+    // Le quota de l'abonnement, toujours affiché à 99 %, ne remet pas en pause : le compte rendu de 01 part.
+    o.tick(h);
+    CHECK(o.state == OrchState::Thinking);
+    CHECK(h.convs["brain"].received.back().find("01") != std::string::npos);
+}
+
+// Clé API : cache de 5 min. Le cerveau attend ses agents plus longtemps : sans cache d'1 h, presque chaque compte
+// rendu le faisait repartir d'un récap (4 rotations en 35 min sur AIDGE, le 19/12).
+TEST_CASE("économie : clé API, le cerveau garde son cache 1 h, les agents restent à 5 min") {
+    Orchestrator o;
+    o.subscription = false;
+    CHECK(o.cacheTtlSeconds(true) == 55 * 60);
+    CHECK(o.cacheTtlSeconds(false) == 4 * 60);
+    ParticipantStatus st;
+    st.exists = true;
+    st.contextTokens = 71000;
+    st.lastTurnAt = 1000;
+    const int64_t now = 1000 + 8 * 60;  // 8 min sans activité
+    CHECK(rotationReason(o.settings, st, 1, true, now, o.cacheTtlSeconds(true), {}, {}).empty());
+    CHECK(rotationReason(o.settings, st, 1, false, now, o.cacheTtlSeconds(false), {}, {}).find("cache expiré") == 0);
+    o.settings.brainLongCache = false;  // option retirée : comportement d'avant
+    CHECK(o.cacheTtlSeconds(true) == 4 * 60);
+    o.settings.cacheTtlMinutes = 30;    // réglage explicite : il prime
+    CHECK(o.cacheTtlSeconds(true) == 30 * 60);
+}
+
+TEST_CASE("orchestrateur : clé API dès le départ, le quota de l'abonnement ne bloque pas") {
+    FakeHost h;
+    h.api = true;
+    h.weekly = 0.99;
+    h.usage = 0.99;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
     CHECK(o.state == OrchState::Thinking);
     CHECK(h.convs["brain"].received.size() == 1);
 }
@@ -3436,4 +3511,254 @@ TEST_CASE("util : lien de dossier (jonction sous Windows)") {
     fs::remove(root / "wt" / "_captures", ec);  // retire le lien seul
     CHECK(fs::exists(root / "projet" / "_captures" / "a.png"));
     fs::remove_all(root, ec);
+}
+
+// ---------------------------------------------------------------------------
+// Super agents
+// ---------------------------------------------------------------------------
+
+TEST_CASE("super agents : directive @@NOUVEAU_SUPER_AGENT (variantes d'écriture)") {
+    Directives d = parseDirectives(
+        "@@NOUVEAU_SUPER_AGENT **10 Pilote ML** | equipe=01, 02 Build\nPourquoi : pipeline.\nFiche.\n@@FIN\n"
+        "@@NOUVEAU SUPER AGENT 11 Rédaction\nPourquoi : rapport.\n- **Équipe** : 03 Check, 04 Docs\n@@FIN\n"
+        "@@NOUVEL_AGENT Superviseur\nPourquoi : un agent ordinaire.\n@@FIN");
+    REQUIRE(d.newAgents.size() == 3);
+    CHECK(d.newAgents[0].super);
+    CHECK(d.newAgents[0].name == "10 Pilote ML");
+    CHECK(d.newAgents[0].team == std::vector<std::string>{"01", "02 Build"});
+    CHECK(d.newAgents[1].super);
+    CHECK(d.newAgents[1].name == "11 Rédaction");
+    CHECK(d.newAgents[1].team == std::vector<std::string>{"03 Check", "04 Docs"});
+    CHECK_FALSE(d.newAgents[2].super);  // « Superviseur » n'est pas un mot-clé
+    CHECK(d.newAgents[2].name == "Superviseur");
+    auto segs = splitDirectiveSegments("@@NOUVEAU_SUPER_AGENT 10 Pilote | equipe=01\nx\n@@FIN");
+    REQUIRE(segs.size() == 1);
+    CHECK(segs[0].kind == TextSegment::NewAgent);
+}
+
+namespace {
+// Équipe de test : un super agent « 10 Pilote » qui dirige 01 et 02 ; 03 reste au cerveau.
+void withPilot(FakeHost& h, Orchestrator& o) {
+    h.agentList.push_back({"10 Pilote", "coordonne le pipeline"});
+    o.settings.objective = "Livrer le pipeline";
+    o.settings.maxParallel = 2;
+    o.settings.superAgents = {{"10 Pilote", {"01 Modèle", "02 Build"}}};
+}
+}  // namespace
+
+TEST_CASE("super agents : mission complète, la sous-équipe rend compte au super agent, pas au cerveau") {
+    FakeHost h;
+    Orchestrator o;
+    withPilot(h, o);
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("## Super agents") != std::string::npos);
+    CHECK(h.convs["brain"].received[0].find("**super agent** (dirige 01 Modèle, 02 Build)") != std::string::npos);
+    CHECK(h.convs["brain"].received[0].find("(sous-équipe de 10 Pilote)") != std::string::npos);
+
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission : chaîne complète, tests verts.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.tasks.size() == 1);
+    CHECK(o.tasks[0].mission);
+    auto& pilot = h.convs["conv:10 Pilote"];
+    REQUIRE(pilot.received.size() == 1);
+    CHECK(pilot.received[0].find("Tu es **super agent**") != std::string::npos);
+    CHECK(pilot.received[0].find("chaîne complète, tests verts.") != std::string::npos);
+    CHECK(pilot.received[0].find("- **01 Modèle**") != std::string::npos);
+    CHECK(pilot.last.coordinator);
+    CHECK(pilot.last.permissionMode == "dontAsk");  // lecture seule, comme le cerveau
+    CHECK(pilot.last.model == "sonnet");            // défaut des super agents
+    CHECK_FALSE(pilot.last.tools.empty());
+
+    // Il délègue à sa sous-équipe (et tente un agent hors équipe).
+    h.answer("conv:10 Pilote",
+             "@@DELEGUER 01 | modele=haiku\nÉcris le modèle.\n@@FIN\n@@DELEGUER 02 Build\nCompile.\n@@FIN\n"
+             "@@DELEGUER 03 Check\nVérifie.\n@@FIN");
+    o.tick(h);
+    CHECK(h.convs["conv:01 Modèle"].received.size() == 1);
+    CHECK(h.convs["conv:02 Build"].received.size() == 1);
+    CHECK(h.convs.count("conv:03 Check") == 0);
+    CHECK(h.convs["conv:01 Modèle"].last.model == "haiku");
+    CHECK(o.tasksInFlight() == 3);  // mission + 2 sous-tâches
+    CHECK(h.convs["brain"].received.size() == 1);
+
+    // 01 finit, 02 travaille : compte rendu intermédiaire au super agent (01 est libre).
+    h.answer("conv:01 Modèle", "**Fait** : modèle écrit.");
+    o.tick(h);
+    REQUIRE(pilot.received.size() == 2);
+    CHECK(pilot.received[1].find("modèle écrit") != std::string::npos);
+    CHECK(pilot.received[1].find("ne fait pas partie de ta sous-équipe") != std::string::npos);
+    CHECK(pilot.received[1].find("Toujours en cours") != std::string::npos);
+    CHECK(h.convs["brain"].received.size() == 1);  // le cerveau n'en sait rien
+
+    h.answer("conv:10 Pilote", "J'attends 02.\n@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    CHECK(pilot.received.size() == 2);
+
+    h.answer("conv:02 Build", "**Fait** : compilé, 12 tests verts.");
+    o.tick(h);
+    REQUIRE(pilot.received.size() == 3);
+    CHECK(pilot.received[2].find("12 tests verts") != std::string::npos);
+    CHECK(h.convs["brain"].received.size() == 1);
+
+    h.answer("conv:10 Pilote", "@@TERMINE\n**Fait** : chaîne livrée.\n**Vérifié** : 12 tests verts.\n@@FIN");
+    o.tick(h);
+    CHECK(o.state == OrchState::Thinking);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    const std::string& rep = h.convs["brain"].received[1];
+    CHECK(rep.find("10 Pilote (super agent) — MISSION") != std::string::npos);
+    CHECK(rep.find("chaîne livrée") != std::string::npos);
+    CHECK(rep.find("2 sous-tâche(s)") != std::string::npos);
+    CHECK(rep.find("modèle écrit") == std::string::npos);  // les comptes rendus de la sous-équipe restent chez lui
+    // Coût : cerveau 0,5 + super agent 3 tours × 0,5 + 2 sous-tâches × 0,5
+    CHECK(o.spentUsd == doctest::Approx(3.0));
+}
+
+TEST_CASE("super agents : une mission ne prend pas de place, sa sous-équipe si") {
+    FakeHost h;
+    Orchestrator o;
+    withPilot(h, o);
+    o.settings.maxParallel = 1;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN\n@@DELEGUER 03 Check\nVérifie.\n@@FIN");
+    o.tick(h);
+    CHECK(h.convs["conv:10 Pilote"].received.size() == 1);
+    CHECK(h.convs["conv:03 Check"].received.size() == 1);  // la mission n'a pas pris la seule place
+    h.answer("conv:10 Pilote", "@@DELEGUER 01\nÉcris.\n@@FIN");
+    o.tick(h);
+    CHECK(h.convs.count("conv:01 Modèle") == 0);  // 03 occupe la place
+    h.answer("conv:03 Check", "**Fait** : vérifié.");
+    o.tick(h);
+    CHECK(h.convs["conv:01 Modèle"].received.size() == 1);
+}
+
+TEST_CASE("super agents : rechargement en pleine mission") {
+    FakeHost h;
+    Orchestrator o;
+    withPilot(h, o);
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:10 Pilote", "@@DELEGUER 02\nCompile.\n@@FIN");
+    o.tick(h);
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    REQUIRE(o2.settings.superAgents.size() == 1);
+    CHECK(o2.settings.superAgents[0].team == std::vector<std::string>{"01 Modèle", "02 Build"});
+    REQUIRE(o2.tasks.size() == 2);
+    CHECK(o2.tasks[0].mission);
+    CHECK(o2.tasks[0].awaiting);
+    CHECK(o2.tasks[1].parent == "10 Pilote");
+    CHECK(o2.tasks[1].forParent);
+    // Reprise : le super agent qui attend sa sous-équipe n'est pas relancé.
+    o2.resume(h);
+    size_t before = h.convs["conv:10 Pilote"].received.size();
+    o2.tick(h);
+    CHECK(h.convs["conv:10 Pilote"].received.size() == before);
+}
+
+TEST_CASE("super agents : interrompre le super agent rend sa sous-équipe au cerveau") {
+    FakeHost h;
+    Orchestrator o;
+    withPilot(h, o);
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:10 Pilote", "@@DELEGUER 01\nÉcris.\n@@FIN\n@@DELEGUER 01\nPuis teste.\n@@FIN");
+    o.tick(h);
+    CHECK(o.interruptAgent(h, "10 Pilote", "changement de plan", false).empty());
+    o.tick(h);
+    for (auto& t : o.tasks) CHECK_FALSE(t.forParent);
+    // La mission interrompue et la 2e sous-tâche annulée (elle attendait la 1re) partent au cerveau tout de suite.
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("INTERROMPUE PAR L'HUMAIN") != std::string::npos);
+    CHECK(h.convs["brain"].received[1].find("Annulée avant son départ") != std::string::npos);
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    // La 1re, déjà lancée, finit et revient au cerveau.
+    h.answer("conv:01 Modèle", "**Fait** : écrit.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 3);
+    const std::string& rep = h.convs["brain"].received[2];
+    CHECK(rep.find("tâche lancée par 10 Pilote") != std::string::npos);
+    CHECK(rep.find("écrit.") != std::string::npos);
+}
+
+TEST_CASE("super agents : plafond de séries, puis conclusion imposée") {
+    FakeHost h;
+    Orchestrator o;
+    withPilot(h, o);
+    o.settings.superMaxRounds = 1;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:10 Pilote", "@@DELEGUER 01\nÉcris.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : écrit.");
+    o.tick(h);
+    auto& pilot = h.convs["conv:10 Pilote"];
+    REQUIRE(pilot.received.size() == 2);
+    CHECK(pilot.received[1].find("Dernière série") != std::string::npos);
+    // Il délègue quand même : refusé, et sa réponse sans conclusion clôt la mission.
+    h.answer("conv:10 Pilote", "Encore une chose.\n@@DELEGUER 02\nCompile.\n@@FIN");
+    o.tick(h);
+    CHECK(h.convs.count("conv:02 Build") == 0);
+    h.answer("conv:10 Pilote", "Je n'ai rien d'autre.");
+    o.tick(h);  // le refus lui revient d'abord
+    o.tick(h);
+    REQUIRE_FALSE(o.tasks.empty());
+    CHECK(o.activeMission("10 Pilote") == nullptr);
+}
+
+TEST_CASE("super agents : proposés par le cerveau, créés seulement avec l'accord de l'humain") {
+    TeamHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("@@NOUVEAU_SUPER_AGENT") != std::string::npos);
+    h.answer("brain",
+             "@@NOUVEAU_SUPER_AGENT 10 Pilote | equipe=01, 02\nPourquoi : pipeline.\nCoordonne 01 et 02.\n@@FIN\n"
+             "@@NOUVEAU_SUPER_AGENT 11 Seul | equipe=03\nPourquoi : x.\nFiche.\n@@FIN\n"
+             "@@NOUVEAU_SUPER_AGENT 12 Fantôme | equipe=03, 99 Inconnu\nPourquoi : x.\nFiche.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::WaitingHuman);
+    REQUIRE(o.pendingAgents.size() == 1);  // les deux autres sont écartés d'office
+    CHECK(o.pendingAgents[0].super);
+    CHECK(o.pendingAgents[0].team == std::vector<std::string>{"01 Modèle", "02 Build"});
+    REQUIRE(o.questions.size() == 1);
+    CHECK(o.questions[0].title.find("super agent « 10 Pilote »") != std::string::npos);
+    CHECK(h.created.empty());
+    REQUIRE(o.answerHuman(h, Orchestrator::agentAcceptLabel("10 Pilote")));
+    REQUIRE(h.created.size() == 1);
+    REQUIRE(o.settings.superAgents.size() == 1);
+    CHECK(o.settings.superAgents[0].name == "10 Pilote");
+    const std::string& msg = h.convs["brain"].received.back();
+    CHECK(msg.find("super agent accepté et créé") != std::string::npos);
+    CHECK(msg.find("trop petite") != std::string::npos);
+    CHECK(msg.find("99 Inconnu") != std::string::npos);
+    // 01 est désormais dirigé : un second super agent ne peut pas le prendre.
+    h.answer("brain", "@@NOUVEAU_SUPER_AGENT 13 Autre | equipe=01, 03\nPourquoi : x.\nFiche.\n@@FIN");
+    o.tick(h);
+    CHECK(o.pendingAgents.empty());
+}
+
+TEST_CASE("super agents : désactivés par l'humain, et nettoyés quand un thème disparaît") {
+    TeamHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.allowSuperAgents = false;
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("## Super agents") == std::string::npos);
+    h.answer("brain", "@@NOUVEAU_SUPER_AGENT 10 Pilote | equipe=01, 02\nPourquoi : x.\nFiche.\n@@FIN");
+    o.tick(h);
+    CHECK(o.pendingAgents.empty());
+
+    Orchestrator p;
+    p.settings.superAgents = {{"10 Pilote", {"01 Modèle", "02 Build", "10 Pilote"}}, {"20 Absent", {"03 Check"}}};
+    std::vector<AgentInfo> team = h.agentList;
+    team.push_back({"10 Pilote", ""});
+    CHECK(p.pruneSuperAgents(team));
+    REQUIRE(p.settings.superAgents.size() == 1);
+    CHECK(p.settings.superAgents[0].team == std::vector<std::string>{"01 Modèle", "02 Build"});
+    CHECK(p.leaderOf("02 Build") == "10 Pilote");
+    CHECK(p.leaderOf("03 Check").empty());
 }

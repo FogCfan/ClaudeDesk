@@ -62,10 +62,25 @@ struct HumanQuestion {
 };
 
 // @@NOUVEL_AGENT <nom> … @@FIN : le cerveau agrandit l'équipe (un nouveau thème du projet, la fiche de rôle en notes).
+// @@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b … @@FIN : même chose pour un super agent, qui dirigera ces agents.
 struct NewAgent {
     std::string name;
     std::string notes;  // fiche de rôle : mission, fichiers possédés, frontières avec les autres agents
+    bool super = false;              // super agent proposé
+    std::vector<std::string> team;   // sa sous-équipe (noms tels qu'écrits par le cerveau, résolus à la validation)
 };
+
+// Super agent : un agent de l'équipe (un thème du projet) qui ne réalise rien lui-même — il reçoit une MISSION du
+// cerveau, la découpe et la délègue à SA sous-équipe, relit leurs comptes rendus, relance, puis rend UN compte rendu
+// de mission. Le cerveau garde un contexte léger (il ne voit pas les allers-retours de la sous-équipe) et le super
+// agent, sur un modèle moyen, mène les boucles « fait → vérifié → corrigé » à sa place. Un seul niveau : un super
+// agent ne dirige que des agents ordinaires, et un agent n'a qu'un super agent.
+struct SuperAgentDef {
+    std::string name;
+    std::vector<std::string> team;
+};
+// En-tête « Nom | equipe=a, b, c » (ou « dirige= ») : nom et sous-équipe. Sans « | » : nom seul.
+void parseSuperHeader(const std::string& header, std::string& name, std::vector<std::string>& team);
 
 // @@INTERROMPRE <agent> … @@FIN : le cerveau arrête la tâche en cours (ou en file) d'un agent ; le corps donne la raison.
 struct AgentInterrupt {
@@ -216,6 +231,11 @@ struct SendOptions {
     bool chrome = false;
     std::string lane;    // compte d'IA demandé (Delegation::lane)
     bool brain = false;  // message au cerveau (le routage le garde sur Claude selon la politique)
+    // Super agent : conversation de coordination, outils restreints comme le cerveau (lecture seule). Appliqués à la
+    // conversation si elle diffère (relance --resume).
+    bool coordinator = false;
+    std::vector<std::string> tools;       // outils autorisés (vide = tous)
+    std::vector<std::string> allowRules;  // règles toujours permises (--allowedTools)
 };
 
 class OrchestratorHost {
@@ -240,6 +260,8 @@ public:
     virtual double utilization(const std::string& window) = 0;  // 0..1 ; < 0 = inconnu
     virtual int64_t resetsAt(const std::string& window) = 0;    // secondes Unix ; 0 = inconnu
     virtual bool isSubscription() = 0;                          // compte avec abonnement détecté
+    // Facturation par clé API CONFIRMÉE (claude auth status) : les quotas de l'abonnement ne s'appliquent plus.
+    virtual bool apiKeyBilling() { return false; }
     virtual std::string planName() { return {}; }               // « Claude Max »…
     virtual int64_t now() = 0;                                  // secondes Unix
     virtual void onEvent(const std::string& /*text*/, bool /*important*/) {}
@@ -300,6 +322,17 @@ struct OrchestratorSettings {
     // Équipe évolutive : le cerveau peut créer un agent (@@NOUVEL_AGENT) quand un besoin durable n'est couvert par
     // personne — un nouveau thème du projet, sa fiche de rôle en notes. Plafonné par maxAgents (0 = sans plafond).
     bool allowNewAgents = true;
+    // Super agents (SuperAgentDef) : définis par le Designer ou par l'humain, ou proposés par le cerveau
+    // (@@NOUVEAU_SUPER_AGENT, toujours soumis à l'accord de l'humain, comme un nouvel agent).
+    std::vector<SuperAgentDef> superAgents;
+    bool allowSuperAgents = true;   // le cerveau peut en proposer
+    int maxSuperAgents = 3;
+    // Comptes rendus de sous-équipe qu'un super agent reçoit par mission avant de devoir conclure (garde-fou contre
+    // une boucle sans fin entre lui et sa sous-équipe).
+    int superMaxRounds = 8;
+    // Modèle / effort d'un super agent quand le cerveau n'en précise pas : il coordonne, il n'a pas besoin d'opus.
+    std::string superModel = "sonnet";
+    std::string superEffort = "medium";
     // Le cerveau peut interrompre la tâche d'un agent (@@INTERROMPRE) : devenue inutile, partie dans une mauvaise
     // direction, ou qui s'emballe. Son travail partiel n'est pas intégré.
     bool brainInterrupts = true;
@@ -385,7 +418,12 @@ struct OrchestratorSettings {
     // jetons écrits (+ le récap) : au-delà de ~40 k, tout réécrire coûte plus cher que repartir. Mesuré le 29/11 : un
     // agent repris à 78 k (sous l'ancien seuil de 80 k) a réécrit 80 k d'un coup.
     int64_t coldRotateTokens = 50000;
-    int cacheTtlMinutes = 0;           // 0 = automatique (55 min abonnement, 4 min API)
+    int cacheTtlMinutes = 0;           // 0 = automatique (55 min abonnement, 4 min API ; cerveau : voir brainLongCache)
+    // Clé API : le cerveau garde son cache 1 h (CLAUDE_CODE_PROMPT_CACHE_TTL=1h, posé par l'hôte) au lieu de 5 min.
+    // Il attend ses agents 5 à 15 min entre deux comptes rendus : avec 5 min, chaque compte rendu trouvait un cache
+    // froid et déclenchait un récap + une conversation neuve (4 rotations en 35 min sur AIDGE, le 19/12). L'écriture
+    // 1 h coûte 2× le prix d'entrée (contre 1,25×), mais la relecture reste à 0,1× : bien moins cher qu'une rotation.
+    bool brainLongCache = true;
     // Le cache est propre au modèle (et aux réglages de réflexion) : changer le modèle ou l'effort d'une grosse
     // conversation la relit entièrement sans cache. Au-delà de ce seuil, la tâche part d'une conversation neuve.
     bool rotateOnSwitch = true;
@@ -496,7 +534,21 @@ struct OrchTask {
     std::vector<FileEdit> files;  // fichiers modifiés pendant la tâche (relevés par ClaudeDesk)
     std::vector<FileEdit> reads;  // fichiers lus pendant la tâche (non sauvegardé : sert à l'alerte de concurrence)
     std::vector<std::string> reserve;  // fichiers réservés (`fichiers=`)
-    std::string reportFile;     // compte rendu complet enregistré (chemin relatif au projet), "" = aucun
+    // Super agents. Mission : tâche confiée à un super agent ; elle ne finit pas à la fin de son tour mais à son
+    // @@TERMINE (ou à une question remontée). Sous-tâche : déléguée par un super agent à sa sous-équipe.
+    bool mission = false;
+    bool awaiting = false;      // mission : son dernier tour est lu, il attend les comptes rendus de sa sous-équipe
+    int rounds = 0;             // mission : comptes rendus de sous-équipe déjà reçus
+    int superNudges = 0;        // mission : relances pour réponse sans directive
+    bool closing = false;       // mission : plafond de comptes rendus atteint, conclusion demandée
+    int subTasks = 0;           // mission : sous-tâches lancées
+    double billed = 0;          // mission : coût déjà ajouté à spentUsd (elle dure plusieurs tours)
+    std::string superMsg;       // mission : dernier message envoyé au super agent (renvoyé après une interruption)
+    std::string superNote;      // mission : remarque à joindre à son prochain message (directive refusée…)
+    std::string outbox;         // mission : message à lui envoyer dès que possible (relance), "" = rien
+    std::string parent;         // sous-tâche : super agent qui l'a lancée
+    bool forParent = false;     // sous-tâche : son compte rendu revient au super agent (et non au cerveau)
+    std::string reportFile;    // compte rendu complet enregistré (chemin relatif au projet), "" = aucun
     // Isolation : tour de l'agent fini, intégration en cours (commit, file, fusion, vérification) ; la tâche n'est
     // « done » qu'après. `fixRounds` : renvois à l'agent (conflit, tests rouges) ; `integNote` : ligne du compte rendu.
     bool isolated = false;      // envoyée dans le worktree de l'agent (sinon : arbre partagé, pas d'intégration)
@@ -693,6 +745,15 @@ public:
     // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
     std::string economyReport(OrchestratorHost& h) const;
     bool isBrowserAgent(const std::string& agent) const;
+    // Super agents : définition (nullptr = agent ordinaire), super agent qui dirige `agent` ("" = aucun).
+    const SuperAgentDef* superAgent(const std::string& name) const;
+    bool isSuperAgent(const std::string& name) const { return superAgent(name) != nullptr; }
+    std::string leaderOf(const std::string& agent) const;
+    // Mission en cours (envoyée ou en file) de ce super agent, nullptr sinon.
+    const OrchTask* activeMission(const std::string& superName) const;
+    // Retire les super agents dont le thème n'existe plus et les membres disparus (équipe renommée, thème supprimé).
+    // Renvoie vrai si quelque chose a changé.
+    bool pruneSuperAgents(const std::vector<AgentInfo>& agents);
     // Outils du cerveau selon les réglages (vide = tous), règles de commandes permises et mode de permission
     // (lecture seule : dontAsk, tout ce qui n'est pas dans brainAllowRules est refusé sans question).
     std::vector<std::string> brainTools() const;
@@ -708,7 +769,7 @@ public:
     // produisent hors de git (captures, PDF, journaux).
     std::vector<std::string> brainDirs() const;
     std::string brainPermissionMode() const;
-    int64_t cacheTtlSeconds() const;
+    int64_t cacheTtlSeconds(bool brain = false) const;
     std::string firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName = {}) const;
 
     nlohmann::json toJson() const;
@@ -799,6 +860,21 @@ private:
     // Crée les tâches d'un nouveau cycle et les envoie ; `reportFailures` : si aucune n'est valable et que personne ne
     // travaille, le compte rendu des échecs part aussitôt (sinon au prochain message au cerveau).
     void delegate(OrchestratorHost& h, const std::vector<Delegation>& dels, bool reportFailures);
+    // Super agents : lecture du tour d'un super agent (directives à sa sous-équipe, fin de mission), envoi des comptes
+    // rendus de sous-équipe, fin de mission (sous-tâches restantes rendues au cerveau).
+    void collectMission(OrchestratorHost& h, OrchTask& m, const ParticipantStatus& st);
+    void pumpMissions(OrchestratorHost& h);
+    void endMission(OrchestratorHost& h, OrchTask& m, const std::string& report, bool failed);
+    void releaseEndedMissions(OrchestratorHost& h);
+    // Envoi au super agent (rotation de contexte, outils de coordination) ; false = pas encore (récap en cours…).
+    bool sendToSuper(OrchestratorHost& h, OrchTask& m, const std::string& text);
+    std::string missionMessage(OrchestratorHost& h, const OrchTask& m) const;
+    std::string superProtocol(OrchestratorHost& h, const SuperAgentDef& def) const;
+    std::string superReport(OrchestratorHost& h, OrchTask& m, bool partial);
+    SendOptions superSendOptions(const OrchTask& m) const;
+    // Tâche tirée d'une délégation (champs communs au cerveau et aux super agents).
+    static OrchTask taskFrom(const Delegation& del, int cycle);
+    std::vector<OrchTask> spawned_;  // sous-tâches créées pendant un parcours de `tasks`, ajoutées après lui
     // Tâches typées (@@TACHE_LOCALE) : validées puis converties en délégations (refusées : motif au cerveau).
     void absorbLocalTasks(OrchestratorHost& h, Directives& d);
     // Mode slow : la tâche typée part-elle dans la voie locale ? (true = soumise)

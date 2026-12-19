@@ -1353,6 +1353,7 @@ void App::wireSession(claude::ClaudeSession& s) {
 }
 
 std::string App::accountPlan() const {
+    if (apiBilling()) return claude::kApiKeyPlan;  // clé API : les droits de l'abonnement ne comptent plus
     if (auth_.known && !auth_.plan.empty()) return util::toLower(auth_.plan);
     std::string s = util::toLower(usage_.subscription);  // « Claude Pro » (réponse de la CLI)
     if (util::startsWith(s, "claude ")) s = s.substr(7);

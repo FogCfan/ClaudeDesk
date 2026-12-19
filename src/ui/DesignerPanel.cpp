@@ -1153,6 +1153,54 @@ void App::drawDesignerPage() {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Effort conseillé");
                 ui::sameLineIfFits(ImGui::CalcTextSize("Navigateur").x + ImGui::GetFrameHeight() * 1.5f);
                 dirtyIf(ImGui::Checkbox("Navigateur", &a.browser));
+                // Super agent : les agents qu'il dirige (popup de cases à cocher).
+                {
+                    std::string leads;
+                    for (auto& m : a.leads) leads += (leads.empty() ? "" : ", ") + m;
+                    bool ledByOther = false;
+                    for (size_t k = 0; k < ds.agents.size(); ++k)
+                        if (k != i)
+                            for (auto& m : ds.agents[k].leads)
+                                if (util::toLower(m) == util::toLower(a.name)) ledByOther = true;
+                    std::string label = a.leads.empty() ? std::string(ledByOther ? "" : "Super agent…")
+                                                        : "Super agent · dirige " + leads;
+                    if (!label.empty()) {
+                        ui::sameLineIfFits(std::min(ImGui::CalcTextSize(label.c_str()).x + fs, fs * 14));
+                        std::string shown = util::truncateUtf8(label, 48) + "##lead";
+                        const ImVec4* col = a.leads.empty() ? nullptr : &pal.accent;
+                        if (ui::chip(shown.c_str(), col)) ImGui::OpenPopup("##leads");
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Super agent : il reçoit des missions de l'orchestrateur et les fait réaliser\n"
+                                              "par les agents cochés (sa sous-équipe), sans rien modifier lui-même.\n"
+                                              "Utile pour une grande équipe dont un domaine enchaîne beaucoup\n"
+                                              "d'allers-retours ; inutile pour une petite équipe.");
+                    }
+                    if (ImGui::BeginPopup("##leads")) {
+                        ImGui::TextDisabled("Agents dirigés par « %s »", a.name.c_str());
+                        for (size_t k = 0; k < ds.agents.size(); ++k) {
+                            if (k == i) continue;
+                            const auto& b = ds.agents[k];
+                            auto it = std::find_if(a.leads.begin(), a.leads.end(),
+                                                   [&](const std::string& m) { return util::toLower(m) == util::toLower(b.name); });
+                            bool on = it != a.leads.end();
+                            std::string other;  // déjà dirigé par un autre super agent, ou super agent lui-même
+                            if (!b.leads.empty()) other = "super agent";
+                            for (size_t q = 0; q < ds.agents.size() && other.empty(); ++q)
+                                if (q != i && q != k)
+                                    for (auto& m : ds.agents[q].leads)
+                                        if (util::toLower(m) == util::toLower(b.name)) other = "dirigé par " + ds.agents[q].name;
+                            ImGui::BeginDisabled(!other.empty() && !on);
+                            std::string cl = b.name + (other.empty() ? "" : "  (" + other + ")") + "##m" + std::to_string(k);
+                            if (ImGui::Checkbox(cl.c_str(), &on)) {
+                                if (on) a.leads.push_back(b.name);
+                                else a.leads.erase(it);
+                                designerDirty_ = true;
+                            }
+                            ImGui::EndDisabled();
+                        }
+                        ImGui::EndPopup();
+                    }
+                }
                 if (designerOpenRole_ == (int)i) ImGui::SetNextItemOpen(true), designerOpenRole_ = -1;
                 std::string roleHead = std::string("Fiche de rôle") + (util::trim(a.role).empty() ? "  (vide)" : "") + "###role";
                 if (ImGui::TreeNode(roleHead.c_str())) {
@@ -1239,6 +1287,13 @@ void App::drawDesignerPage() {
                                claude::budgetPresetLabel(claude::budgetPresetFromName(ds.budget), subNow),
                                (int)ds.milestones.size(), ds.visualChecks ? ", vérification visuelle" : "",
                                browsers.empty() ? "" : (", navigateur pour " + browsers).c_str());
+            for (auto& a : ds.agents) {
+                if (a.leads.empty()) continue;
+                std::string team;
+                for (auto& m : a.leads) team += (team.empty() ? "" : ", ") + m;
+                ImGui::Bullet();
+                ImGui::TextWrapped("Super agent « %s » : dirige %s.", a.name.c_str(), team.c_str());
+            }
             ImGui::Spacing();
             ImGui::TextUnformatted(ccode ? "Fichiers de départ dans le dépôt" : "Fichiers de départ dans le dossier");
             fs::path root = util::pathFromUtf8(util::trim(d.cwd));

@@ -245,6 +245,16 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
   précisions, qu'il intègre avant de la soumettre de nouveau). Une fois accepté, l'agent devient un nouveau thème
   du projet, avec sa fiche dans les notes (et vos précisions éventuelles). Pendant que vous décidez, les autres
   agents continuent. Réglages : *Exécution › L'orchestrateur peut proposer de nouveaux agents*, plafond 12 par défaut.
+- **Super agents** : un agent de l'équipe peut en diriger d'autres (sa sous-équipe). Le cerveau lui confie une
+  *mission* (`@@DELEGUER <super agent>`) ; il la répartit entre ses membres, relit leurs comptes rendus, fait
+  corriger, puis rend **un seul** compte rendu de mission. Le cerveau garde un contexte léger et les allers-retours
+  se font sur un modèle moyen (Sonnet par défaut) au lieu du sien. Le super agent est en lecture seule, ne prend
+  pas de place parmi les agents en parallèle (sa sous-équipe, si), et doit conclure après 8 séries de comptes
+  rendus (réglable). Un seul niveau : un super agent ne dirige que des agents ordinaires, chacun n'a qu'un super
+  agent. On les définit dans le Designer (« Super agent… » sur la carte d'un agent), dans *Exécution › Super
+  agents*, ou le cerveau les propose (`@@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b`) — **toujours avec votre
+  accord**. Utiles pour une grande équipe dont un domaine enchaîne beaucoup d'allers-retours ; inutiles pour une
+  petite équipe (une conversation et un tour de plus).
 - **Budget** — la contrainte principale, toujours un **plafond** (le cerveau optimise : Haiku pour la
   mécanique, Sonnet pour le courant, Opus pour le difficile). Quatre niveaux simples :
 

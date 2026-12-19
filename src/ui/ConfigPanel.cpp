@@ -155,6 +155,7 @@ bool drawSelectCard(const SelectCard& c, float w, ImFont* bold, ImFont* uiFont) 
 
 std::string planDisplay(const std::string& plan) {
     if (plan.empty()) return "abonnement inconnu";
+    if (plan == claude::kApiKeyPlan) return "clé API";
     std::string p = plan;
     p[0] = (char)std::toupper((unsigned char)p[0]);
     return "Claude " + p;

@@ -204,6 +204,11 @@ std::vector<claude::EnvOverride> App::sessionEnvironment(claude::ClaudeSession& 
         toast(err, true);
     }
     s.accountLabel = d.account == prov::kDefaultClaudeAccount ? std::string() : hub_.accountName(d.account);
+    // Clé API : le cerveau de l'orchestrateur garde son cache 1 h (voir OrchestratorSettings::brainLongCache).
+    // Variable vérifiée dans le CLI : « Unset = automatic: 1 hour on a Claude subscription […], 5 minutes on an API key ».
+    if (apiBilling() && d.account == prov::kDefaultClaudeAccount && orch_ && orch_->settings.brainLongCache &&
+        isOrchBrain(s.localId))
+        env.push_back({"CLAUDE_CODE_PROMPT_CACHE_TTL", std::string("1h")});
     return env;
 }
 

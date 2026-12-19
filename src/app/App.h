@@ -421,6 +421,7 @@ private:
     struct AgentView {                       // un agent de l'équipe, vu depuis l'interface
         std::string name, convId, label;
         std::string detail;                  // deuxième ligne : raison d'attente, file de fusion, vérification…
+        std::string role;                    // super agent (« dirige … ») ou membre d'une sous-équipe, "" sinon
         int64_t since = 0;                   // début de l'état affiché (durée), 0 = sans durée
         const char* icon = "·";
         ImVec4 color{0.5f, 0.5f, 0.5f, 1};

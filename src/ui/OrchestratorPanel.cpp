@@ -278,6 +278,16 @@ public:
                     s.config.extraArgs += (util::trim(s.config.extraArgs).empty() ? "" : " ") + std::string(f);
             s.dirty = true;
         }
+        // Super agent : outils de coordination (lecture seule, comme le cerveau), appliqués s'ils diffèrent — relance
+        // --resume, une seule fois en pratique (ils ne changent qu'avec les réglages du cerveau).
+        if (opt.coordinator && (s.config.enabledTools != opt.tools || s.config.allowedTools != opt.allowRules)) {
+            claude::SessionConfig cfg = s.config;
+            cfg.enabledTools = opt.tools;
+            cfg.allowedTools = opt.allowRules;
+            if (s.processRunning()) s.applyConfig(cfg);
+            else s.config = cfg;
+            s.dirty = true;
+        }
         // Le modèle se change à chaud ; l'effort et le navigateur relancent la session (--resume) avant l'envoi.
         if (!opt.model.empty() && s.config.model != opt.model) s.setModel(opt.model);
         if ((!opt.effort.empty() && s.config.effort != opt.effort) || s.config.chrome != opt.chrome) {
@@ -355,6 +365,7 @@ public:
         if (app.auth_.known && app.auth_.loggedIn) return !app.auth_.apiKey();  // facturation réelle (auth status)
         return !app.usage_.subscription.empty() || app.usage_.find("five_hour") != nullptr;
     }
+    bool apiKeyBilling() override { return app.apiBilling(); }
     std::string planName() override { return app.usage_.subscription; }
     int64_t now() override { return util::nowUnix(); }
     // Modes d'économie : dossier de travail du projet, voie locale, mesure d'usage (UsageTracker, /usage).
@@ -2285,6 +2296,92 @@ void App::drawOrchestratorSettings() {
                     ImGui::TreePop();
                 }
             }
+            if (ws::Folder* proj = orchProjectFolder(); proj && proj->children.size() >= 3) {
+                std::string head = "Super agents (" + std::to_string(o.settings.superAgents.size()) + ")###superAgents";
+                if (ImGui::TreeNode(head.c_str())) {
+                    ImGui::PushTextWrapPos(0);
+                    ImGui::TextDisabled("Un super agent reçoit une mission de l'orchestrateur, la fait réaliser par sa "
+                                        "sous-équipe, relit et fait corriger, puis rend un seul compte rendu. Il ne modifie "
+                                        "rien lui-même. Utile quand un domaine de plusieurs agents enchaîne beaucoup "
+                                        "d'allers-retours ; inutile dans une petite équipe (une conversation de plus).");
+                    ImGui::PopTextWrapPos();
+                    changedIf(ImGui::Checkbox("L'orchestrateur peut en proposer (avec votre accord)", &o.settings.allowSuperAgents));
+                    ImGui::SetNextItemWidth(ui::fitItemWidth(160));
+                    if (ImGui::SliderInt("Séries de comptes rendus par mission", &o.settings.superMaxRounds, 1, 20))
+                        o.changed = true;
+                    ImGui::SameLine();
+                    ui::helpMarker("Au-delà, le super agent doit conclure sa mission (garde-fou contre une boucle sans\n"
+                                   "fin entre lui et sa sous-équipe). L'orchestrateur peut lui confier la suite.");
+                    {
+                        const char* models[] = {"haiku", "sonnet", "opus"};
+                        int mi = 1;
+                        for (int k = 0; k < 3; ++k)
+                            if (o.settings.superModel == models[k]) mi = k;
+                        const char* labels[] = {"Haiku", "Sonnet", "Opus"};
+                        ImGui::TextUnformatted("Modèle par défaut");
+                        ImGui::SameLine();
+                        if (ui::segmented("##supmodel", &mi, labels, 3)) {
+                            o.settings.superModel = models[mi];
+                            o.changed = true;
+                        }
+                    }
+                    // Super agents existants : sous-équipe modifiable ; « Nommer » un thème super agent.
+                    auto hasDef = [&](const std::string& n) {
+                        for (auto& d : o.settings.superAgents)
+                            if (d.name == n) return true;
+                        return false;
+                    };
+                    int removeAt = -1;
+                    for (size_t si = 0; si < o.settings.superAgents.size(); ++si) {
+                        auto& sa = o.settings.superAgents[si];
+                        ImGui::PushID((int)si);
+                        ImGui::Separator();
+                        ImGui::PushFont(fontBold, 0.0f);
+                        ImGui::TextUnformatted(sa.name.c_str());
+                        ImGui::PopFont();
+                        ImGui::SameLine();
+                        if (o.activeMission(sa.name)) ImGui::TextDisabled("en mission");
+                        else if (ui::chip("Retirer")) removeAt = (int)si;
+                        for (auto& ch : proj->children) {
+                            if (ch->name == sa.name || hasDef(ch->name)) continue;
+                            std::string leader = o.leaderOf(ch->name);
+                            bool on = leader == sa.name;
+                            ImGui::BeginDisabled(!on && !leader.empty());
+                            std::string cl = ch->name + (!on && !leader.empty() ? "  (dirigé par " + leader + ")" : "") + "##t";
+                            if (ImGui::Checkbox(cl.c_str(), &on)) {
+                                auto& t = sa.team;
+                                t.erase(std::remove(t.begin(), t.end(), ch->name), t.end());
+                                if (on) t.push_back(ch->name);
+                                o.changed = true;
+                            }
+                            ImGui::EndDisabled();
+                        }
+                        ImGui::PopID();
+                    }
+                    if (removeAt >= 0) {
+                        o.settings.superAgents.erase(o.settings.superAgents.begin() + removeAt);
+                        o.changed = true;
+                    }
+                    // Faire d'un agent existant (ni dirigé, ni déjà super agent) un super agent.
+                    ImGui::Separator();
+                    ImGui::SetNextItemWidth(w);
+                    if (ImGui::BeginCombo("##newsuper", "Faire d'un agent un super agent…")) {
+                        for (auto& ch : proj->children) {
+                            if (hasDef(ch->name) || !o.leaderOf(ch->name).empty()) continue;
+                            if (ImGui::Selectable(ch->name.c_str())) {
+                                o.settings.superAgents.push_back({ch->name, {}});
+                                o.changed = true;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SameLine();
+                    ui::helpMarker("Choisissez un agent dont le rôle est de coordonner (sa fiche dans les notes de son\n"
+                                   "thème), puis cochez sa sous-équipe. Il ne garde pas de fichiers à lui : ses tâches\n"
+                                   "passent à sa sous-équipe. Sans sous-équipe, il reste un agent ordinaire.");
+                    ImGui::TreePop();
+                }
+            }
             ImGui::SetNextItemWidth(w);
             if (ImGui::InputInt("Cycles maximum (0 = illimité)", &o.settings.maxCycles)) {
                 o.settings.maxCycles = std::max(0, o.settings.maxCycles);
@@ -2347,6 +2444,12 @@ void App::drawOrchestratorSettings() {
             ImGui::BeginDisabled(!o.settings.rotateWhenCold);
             kSlider("si le contexte dépasse##cold", o.settings.coldRotateTokens, 20, 300);
             ImGui::EndDisabled();
+            changedIf(ImGui::Checkbox("Clé API : cache d'1 h pour l'orchestrateur", &o.settings.brainLongCache));
+            ImGui::SameLine();
+            ui::helpMarker("En clé API, le cache ne dure que 5 min. L'orchestrateur attend ses agents plus longtemps que\n"
+                           "ça : sans cette option, presque chaque compte rendu le relance depuis un récap. Avec, son cache\n"
+                           "tient 1 h (écriture 2× au lieu de 1,25× le prix d'entrée, relecture toujours à 0,1×).\n"
+                           "Pris en compte au prochain démarrage de sa conversation. Sans effet sous abonnement (déjà 1 h).");
             changedIf(ImGui::Checkbox("Repartir du récap avant un changement de modèle ou d'effort", &o.settings.rotateOnSwitch));
             ImGui::SameLine();
             ui::helpMarker("Le cache est propre à chaque modèle : passer une conversation de 160 k de Sonnet à Haiku\n"
@@ -2696,6 +2799,18 @@ App::AgentView App::agentView(const std::string& name) {
                 break;
             default: v.label = "Intégration", v.icon = "◌", v.color = pal.link; break;
         }
+    } else if (t && t->mission && t->sent && !t->done && t->stopNote.empty()) {
+        // Super agent en mission : il réfléchit (tour en cours) ou attend les comptes rendus de sa sous-équipe.
+        int subs = 0;
+        for (auto& s : o.tasks)
+            if (s.forParent && s.parent == name && !s.done) ++subs;
+        if (st.needsHuman) v.label = "Vous attend", v.icon = "⚠", v.color = pal.warn, v.attention = true;
+        else if (st.busy) spin("Dirige sa sous-équipe", pal.accent);
+        else if (t->awaiting) v.label = "Attend sa sous-équipe", v.icon = "◌", v.color = pal.link, v.working = subs > 0;
+        else v.label = "Mission interrompue (repartira à la reprise)", v.icon = "⏸", v.color = pal.warn;
+        v.since = t->sentAt;
+        v.detail = "mission · " + std::to_string(t->subTasks) + " sous-tâche(s), " + std::to_string(subs) + " en cours · série " +
+                   std::to_string(t->rounds) + "/" + std::to_string(o.settings.superMaxRounds);
     } else if (t && t->sent && !t->done && !t->stopNote.empty()) {
         spin("Interruption…", pal.warn);
         v.since = t->stopAt;
@@ -2746,6 +2861,15 @@ App::AgentView App::agentView(const std::string& name) {
     } else {
         v.label = "Au repos", v.icon = "·", v.color = pal.dim;
     }
+    // Rôle dans la hiérarchie : super agent et sa sous-équipe.
+    if (const claude::SuperAgentDef* sd = o.superAgent(name)) {
+        std::string team;
+        for (auto& m : sd->team) team += (team.empty() ? "" : ", ") + m;
+        v.role = "Super agent · dirige " + team;
+    } else if (std::string l = o.leaderOf(name); !l.empty()) {
+        v.role = "Sous-équipe de " + l;
+    }
+    if (t && t->forParent && !t->done && v.detail.empty()) v.detail = "pour " + t->parent;
     return v;
 }
 
@@ -2791,16 +2915,23 @@ void App::drawOrchestratorTeam(bool compact) {
         const bool stoppable = o.canInterrupt(chf->name);
         const float btnPad = ImGui::GetStyle().FramePadding.x * 2;
         const float stopW = stoppable ? ImGui::CalcTextSize("Arrêter").x + btnPad + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+        const bool isSuper = o.isSuperAgent(chf->name);
+        if (isSuper) {  // super agent : repère devant le nom (son rôle dans l'infobulle)
+            ImGui::TextColored(pal.link, "◆");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", v.role.c_str());
+            ImGui::SameLine(0, fs * 0.3f);
+        }
         ImGui::PushFont(fontBold, 0.0f);
         std::string name = chf->name;
         float nameW = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Ouvrir").x - btnPad - stopW - 8;
         while (name.size() > 4 && ImGui::CalcTextSize(name.c_str()).x > nameW) name = util::truncateUtf8(name, name.size() - 4);
         ImGui::TextUnformatted(name.c_str());
         ImGui::PopFont();
-        if (ImGui::IsItemHovered() && !chf->notes.empty()) {
+        if (ImGui::IsItemHovered() && (!chf->notes.empty() || !v.role.empty())) {
             ImGui::BeginTooltip();
             ImGui::PushTextWrapPos(fs * 28);
-            ImGui::TextUnformatted(agentBrief(chf->notes).c_str());
+            if (!v.role.empty()) ImGui::TextColored(pal.link, "%s", v.role.c_str());
+            if (!chf->notes.empty()) ImGui::TextUnformatted(agentBrief(chf->notes).c_str());
             ImGui::PopTextWrapPos();
             ImGui::EndTooltip();
         }
