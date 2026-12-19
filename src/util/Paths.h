@@ -22,6 +22,12 @@ bool readBinary(const fs::path& p, std::vector<unsigned char>& out);
 fs::path pathFromUtf8(const std::string& s);
 std::string pathToUtf8(const fs::path& p);
 
+// Lien de dossier `link` → `target` (jonction NTFS sous Windows, sans droit particulier ; lien symbolique ailleurs).
+// `link` ne doit pas exister ; son dossier parent, si. Faux en cas d'échec (`error` dit pourquoi).
+bool linkDirectory(const fs::path& target, const fs::path& link, std::string* error = nullptr);
+// `p` est-il un lien de dossier (jonction ou lien symbolique) ?
+bool isDirectoryLink(const fs::path& p);
+
 // Ouvre un dossier/fichier dans l'Explorateur ou une URL dans le navigateur.
 void openInShell(const std::string& target);
 

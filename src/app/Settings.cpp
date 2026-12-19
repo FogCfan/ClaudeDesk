@@ -1,6 +1,7 @@
 #include "app/Settings.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <nlohmann/json.hpp>
 
@@ -77,6 +78,16 @@ void Settings::load(const std::string& path) {
         if (fontRenderer == 0 || fontRenderer == 1) fontRenderer = 3;
         if (!j.contains("fontWeight")) fontWeight = 1.3f;
         fontsVersion = 2;
+    }
+    // Polices v3 : style de VS Code — texte plus petit (et plus sombre, Theme.cpp), Segoe UI sous Windows à la place
+    // d'IBM Plex Sans (l'ancien défaut ; Noto, Inter choisies explicitement sont gardées).
+    if (j.value("fontsVersion", 0) < 3) {
+#ifdef _WIN32
+        if (uiFont == "plex") uiFont = "system";
+#endif
+        fontSize = 17.0f;
+        if (std::abs(fontWeight - 1.3f) < 0.01f) fontWeight = 1.15f;
+        fontsVersion = 3;
     }
     renderDriver = j.value("renderDriver", renderDriver);
     // Avant les préréglages d'énergie : réglages d'origine = Automatique (même rendu sur un fixe), sinon on garde

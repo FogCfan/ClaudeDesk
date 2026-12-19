@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 #include "util/Strings.h"
 
@@ -228,5 +230,66 @@ void importLoginShellPath() {
     ::setenv("PATH", merged.c_str(), 1);
 #endif
 }
+
+#ifdef _WIN32
+bool linkDirectory(const fs::path& target, const fs::path& link, std::string* error) {
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why + " (code " + std::to_string(GetLastError()) + ")";
+        return false;
+    };
+    std::error_code ec;
+    fs::path abs = fs::absolute(target, ec);
+    if (ec) return fail("chemin cible invalide");
+    if (!CreateDirectoryW(link.c_str(), nullptr)) return fail("création du dossier du lien impossible");
+    HANDLE h = CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        RemoveDirectoryW(link.c_str());
+        return fail("ouverture du lien impossible");
+    }
+    // REPARSE_DATA_BUFFER (MountPointReparseBuffer) : « \??\C:\cible » puis le nom affiché « C:\cible ».
+    std::wstring print = abs.make_preferred().wstring();
+    std::wstring sub = L"\\??\\" + print;
+    const size_t subBytes = sub.size() * sizeof(wchar_t), printBytes = print.size() * sizeof(wchar_t);
+    const size_t pathBytes = subBytes + sizeof(wchar_t) + printBytes + sizeof(wchar_t);
+    std::vector<unsigned char> buf(8 + 8 + pathBytes, 0);
+    auto put32 = [&](size_t at, uint32_t v) { memcpy(&buf[at], &v, 4); };
+    auto put16 = [&](size_t at, uint16_t v) { memcpy(&buf[at], &v, 2); };
+    put32(0, IO_REPARSE_TAG_MOUNT_POINT);
+    put16(4, (uint16_t)(8 + pathBytes));  // ReparseDataLength
+    put16(8, 0);                           // SubstituteNameOffset
+    put16(10, (uint16_t)subBytes);         // SubstituteNameLength
+    put16(12, (uint16_t)(subBytes + sizeof(wchar_t)));  // PrintNameOffset
+    put16(14, (uint16_t)printBytes);       // PrintNameLength
+    memcpy(&buf[16], sub.data(), subBytes);
+    memcpy(&buf[16 + subBytes + sizeof(wchar_t)], print.data(), printBytes);
+    DWORD ret = 0;
+    BOOL ok = DeviceIoControl(h, 0x000900A4 /* FSCTL_SET_REPARSE_POINT */, buf.data(), (DWORD)buf.size(), nullptr, 0,
+                              &ret, nullptr);
+    CloseHandle(h);
+    if (!ok) {
+        RemoveDirectoryW(link.c_str());
+        return fail("jonction refusée");
+    }
+    return true;
+}
+
+bool isDirectoryLink(const fs::path& p) {
+    DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) && (a & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+#else
+bool linkDirectory(const fs::path& target, const fs::path& link, std::string* error) {
+    std::error_code ec;
+    fs::create_directory_symlink(fs::absolute(target, ec), link, ec);
+    if (ec && error) *error = ec.message();
+    return !ec;
+}
+
+bool isDirectoryLink(const fs::path& p) {
+    std::error_code ec;
+    return fs::is_symlink(fs::symlink_status(p, ec));
+}
+#endif
 
 }  // namespace util

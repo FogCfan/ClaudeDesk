@@ -36,6 +36,10 @@ struct IsolationSettings {
     // ce que git ne recrée pas — dépendances, liens vers des données ou des modèles non versionnés, réglages locaux.
     std::string setupCommand;
     int setupTimeoutSeconds = 600;
+    // Dossiers non versionnés partagés : dans chaque worktree d'agent, un lien (jonction sous Windows) vers le même
+    // dossier du projet principal. Une capture déposée par un agent se lit alors à la racine du dépôt, par le cerveau
+    // comme par l'humain. Chemins relatifs au dossier du projet ; exclus de git (info/exclude).
+    std::vector<std::string> sharedDirs = {"_captures"};
 };
 nlohmann::json isolationToJson(const IsolationSettings& s);
 IsolationSettings isolationFromJson(const nlohmann::json& j);
@@ -179,6 +183,7 @@ private:
     // Vérification dans _integration : lance, puis relève ; vrai quand elle est finie (`ok`, `note`, `summary`).
     void startVerify(Op& op, const std::string& tests);
     void excludeDirs(const std::vector<std::string>& dirs);  // ajoutés à info/exclude (commun aux worktrees)
+    void linkSharedDirs(const std::string& agent);  // dossiers partagés (settings.sharedDirs) dans son worktree
     std::string commonDir_;
     bool pollVerify(Op& op, bool& ok, std::string& note, std::string& summary);
 };

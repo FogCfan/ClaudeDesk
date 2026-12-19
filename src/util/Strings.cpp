@@ -298,6 +298,17 @@ std::string humanDuration(int64_t s) {
     return buf;
 }
 
+std::string countdown(int64_t s) {
+    char buf[64];
+    if (s < 0) s = 0;
+    const long long d = s / 86400, h = (s % 86400) / 3600, m = (s % 3600) / 60, sec = s % 60;
+    if (d > 0) std::snprintf(buf, sizeof buf, "%lld j %lld h %02lld min %02lld s", d, h, m, sec);
+    else if (h > 0) std::snprintf(buf, sizeof buf, "%lld h %02lld min %02lld s", h, m, sec);
+    else if (m > 0) std::snprintf(buf, sizeof buf, "%lld min %02lld s", m, sec);
+    else std::snprintf(buf, sizeof buf, "%lld s", sec);
+    return buf;
+}
+
 static std::string commaDecimal(std::string s) {
     for (char& c : s) if (c == '.') c = ',';
     return s;

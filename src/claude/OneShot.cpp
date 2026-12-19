@@ -7,6 +7,8 @@
 namespace claude {
 
 bool OneShot::start(const std::string& exe, const std::string& model, const std::string& prompt, const std::string& cwd) {
+    exe_ = exe, model_ = model, prompt_ = prompt, cwd_ = cwd;
+    startedAt_ = std::chrono::steady_clock::now();
     process_ = std::make_unique<Process>();
     process_->extraEnv = extraEnv;
     std::vector<std::string> args = {"-p", "--output-format", streamJson ? "stream-json" : "json",
@@ -28,6 +30,22 @@ bool OneShot::start(const std::string& exe, const std::string& model, const std:
     process_->write(prompt);
     process_->closeStdin();
     return true;
+}
+
+double OneShot::elapsedSec() const {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt_).count();
+}
+
+bool OneShot::restartOnClaude() {
+    if (finished_ || !process_) return false;
+    process_->shutdown(0);
+    process_.reset();
+    stdout_.clear();
+    stderr_.clear();
+    extraEnv.clear();
+    account.clear();
+    fallbackAfterSec = 0;
+    return start(exe_, model_, prompt_, cwd_);  // échec de démarrage : onDone appelé avec l'erreur
 }
 
 void OneShot::cancel() {

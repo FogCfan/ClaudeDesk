@@ -15,6 +15,7 @@ find_package(SDL3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)  # archives .zip de l'export de projets (util/Zip)
 
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -75,6 +76,7 @@ add_library(desk_core STATIC
     src/claude/UsageTracker.cpp
     src/claude/History.cpp
     src/claude/Orchestrator.cpp
+    src/claude/SuperAgents.cpp
     src/claude/Designer.cpp
     src/claude/ProjectKind.cpp
     src/claude/LocalModes.cpp
@@ -97,6 +99,8 @@ add_library(desk_core STATIC
     src/providers/Router.cpp
     src/providers/Hub.cpp
     src/workspace/Workspace.cpp
+    src/workspace/ProjectTransfer.cpp
+    src/util/Zip.cpp
     src/app/Settings.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
 if(WIN32)
@@ -114,7 +118,7 @@ else()
     target_link_libraries(desk_core PUBLIC CURL::libcurl)
 endif()
 target_include_directories(desk_core PUBLIC src)
-target_link_libraries(desk_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
+target_link_libraries(desk_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads ZLIB::ZLIB)
 desk_warnings(desk_core)
 
 # --- Application ---------------------------------------------------------------
@@ -128,6 +132,7 @@ add_executable(ClaudeDesk
     src/ui/PromptEditor.cpp
     src/ui/ClipboardImage.cpp
     src/ui/UsagePanel.cpp
+    src/ui/TransferPanel.cpp
     src/ui/ConfigPanel.cpp
     src/ui/WorkspacePanel.cpp
     src/ui/PermissionPanel.cpp
@@ -144,6 +149,13 @@ add_executable(ClaudeDesk
     src/ui/Icons.cpp
     src/ui/Anim.cpp)
 target_link_libraries(ClaudeDesk PRIVATE desk_core imgui_lib SDL3::SDL3)
+if(WIN32)
+    # Icône de l'application (exe, raccourcis, barre des tâches) : assets/icon/make_icon.py la régénère.
+    target_sources(ClaudeDesk PRIVATE assets/icon/claudedesk.rc)
+    # windres ne déclare pas l'.ico qu'il inclut : sans ceci, une icône régénérée n'est pas reprise.
+    set_source_files_properties(assets/icon/claudedesk.rc PROPERTIES
+        OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/assets/icon/claudedesk.ico)
+endif()
 if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
     set_target_properties(ClaudeDesk PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
@@ -176,6 +188,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_protocol.cpp
         tests/test_models.cpp
         tests/test_workspace.cpp
+        tests/test_transfer.cpp
         tests/test_orchestrator.cpp
         tests/test_designer.cpp
         tests/test_auth.cpp
@@ -196,7 +209,8 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_pacer.cpp
         tests/test_usage.cpp
         tests/test_providers.cpp
-        tests/test_gateway_e2e.cpp)
+        tests/test_gateway_e2e.cpp
+        tests/test_oneshot_fallback.cpp)
     target_include_directories(desk_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(desk_tests PRIVATE desk_core)
     desk_warnings(desk_tests)

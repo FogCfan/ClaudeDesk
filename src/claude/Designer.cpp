@@ -99,7 +99,8 @@ const char* kSchema = R"SCH(```json
      "role": "fiche Markdown adressée à l'agent : ## Mission, ## Possède (dossiers, fichiers ou documents), ## Frontières, ## Conventions, ## Vérifications",
      "model": "haiku|sonnet|opus",
      "effort": "low|medium|high",
-     "browser": false}
+     "browser": false,
+     "leads": []}
   ]
 }}
 ```)SCH";
@@ -122,6 +123,12 @@ const char* kTeamRules = R"RULES(## Règles de conception de l'équipe
   (architecture, raisonnement, synthèse exigeante).
 - L'humain n'est pas forcément technicien : summary, missions et jalons en langage simple, sans jargon inutile.
 - browser: true seulement pour un agent qui doit ouvrir des pages web dans Chrome pour les vérifier.
+- leads (super agent, RARE) : un agent dont « leads » liste d'autres agents est un super agent — il reçoit des
+  missions de l'orchestrateur, les répartit entre ces agents, relit leurs comptes rendus et fait corriger, sans rien
+  réaliser lui-même (il ne possède aucun fichier ; model sonnet). Seulement pour une GRANDE équipe (7 agents ou plus)
+  où un domaine regroupe 3 agents ou plus qui enchaînent beaucoup d'allers-retours entre eux (ex. données →
+  entraînement → évaluation). Un agent n'a qu'un super agent ; un super agent n'en dirige pas un autre. Sinon, laisse
+  « leads » vide : l'orchestrateur coordonne déjà, un super agent ajoute une conversation et un tour de plus.
 - milestones : 3 à 6 jalons ordonnés, chacun vérifiable. objective : ce que l'orchestrateur doit livrer, et comment
   savoir que c'est fini.
 - budget : garde celui demandé sauf raison forte.)RULES";
@@ -301,6 +308,9 @@ static DesignAgent agentFromJson(const json& a) {
     if (!m.empty()) ag.model = m;
     if (!e.empty()) ag.effort = e;
     ag.browser = a.is_object() && a.value("browser", false);
+    for (auto& n : strList(a, "leads")) ag.leads.push_back(cleanAgentName(n));
+    if (ag.leads.empty())
+        for (auto& n : strList(a, "dirige")) ag.leads.push_back(cleanAgentName(n));
     if (ag.mission.empty() && !ag.role.empty()) ag.mission = util::firstLine(ag.role, 120);
     return ag;
 }
@@ -402,6 +412,30 @@ DesignCheck checkDesign(const ProjectDesign& d) {
                 c.errors.push_back("Deux agents s'appellent « " + a.name + " ».");
         if (util::trim(a.role).empty()) c.warnings.push_back("« " + a.name + " » n'a pas de fiche de rôle : il ne saura pas ce qu'il possède.");
     }
+    // Super agents : sous-équipe d'agents existants, ordinaires, chacun dirigé par un seul super agent.
+    std::vector<std::string> led;
+    for (const auto& a : d.agents) {
+        if (a.leads.empty()) continue;
+        for (const auto& m : a.leads) {
+            const DesignAgent* member = nullptr;
+            for (const auto& b : d.agents)
+                if (lower(b.name) == lower(m)) member = &b;
+            if (!member)
+                c.errors.push_back("Super agent « " + a.name + " » : « " + m + " » n'est pas un agent de l'équipe.");
+            else if (lower(member->name) == lower(a.name))
+                c.errors.push_back("Super agent « " + a.name + " » : il ne peut pas se diriger lui-même.");
+            else if (!member->leads.empty())
+                c.errors.push_back("Super agent « " + a.name + " » : « " + m + " » est lui-même un super agent (un seul niveau).");
+            else if (std::find(led.begin(), led.end(), lower(m)) != led.end())
+                c.errors.push_back("« " + m + " » est dirigé par deux super agents.");
+            else
+                led.push_back(lower(m));
+        }
+        if (a.leads.size() < 2)
+            c.warnings.push_back("Super agent « " + a.name + " » : pour un seul agent, l'orchestrateur peut déléguer directement.");
+    }
+    if (!led.empty() && d.agents.size() < 6)
+        c.warnings.push_back("Super agent dans une petite équipe : il ajoute une conversation et un tour de plus pour peu de gain.");
     if (d.agents.size() == 1) c.warnings.push_back("Un seul agent : l'orchestrateur n'aura rien à paralléliser.");
     if (d.agents.size() > 10) c.warnings.push_back("Plus de 10 agents : beaucoup de coordination et de contexte fixe.");
     if (d.milestones.empty()) c.warnings.push_back("Aucun jalon : l'orchestrateur devra découper seul.");
@@ -428,7 +462,13 @@ std::string agentNotes(const DesignAgent& a) {
     // La première phrase sert de résumé à l'orchestrateur (liste des agents) : mission + modèle conseillé.
     std::string n = util::trim(a.mission);
     if (!n.empty() && n.back() != '.' && n.back() != '!' && n.back() != '?') n += ".";
-    n += " Modèle conseillé : " + a.model + (a.effort.empty() ? "" : ", effort " + a.effort) + ".\n\n";
+    n += " Modèle conseillé : " + a.model + (a.effort.empty() ? "" : ", effort " + a.effort) + ".";
+    if (!a.leads.empty()) {
+        std::string team;
+        for (auto& m : a.leads) team += (team.empty() ? "" : ", ") + m;
+        n += " Super agent : dirige " + team + ".";
+    }
+    n += "\n\n";
     n += util::trim(a.role) + "\n";
     return n;
 }
@@ -459,7 +499,15 @@ std::vector<ScaffoldFile> scaffoldFiles(const ProjectDesign& d, bool claudeMd, b
              " ; ne modifie pas ce qui appartient à un autre agent sans que la tâche le demande. Fiches détaillées : "
              "`docs/agents/`.\n\n"
              "| Agent | Mission |\n|---|---|\n";
-        for (auto& a : d.agents) c += "| " + a.name + " | " + a.mission + " |\n";
+        for (auto& a : d.agents) {
+            std::string m = a.mission;
+            if (!a.leads.empty()) {
+                std::string team;
+                for (auto& x : a.leads) team += (team.empty() ? "" : ", ") + x;
+                m += " (super agent : dirige " + team + ")";
+            }
+            c += "| " + a.name + " | " + m + " |\n";
+        }
         if (plan) c += "\nPlan et jalons : `docs/PLAN.md`.\n";
         if (d.visualChecks) c += "\n## Captures\nLes captures de vérification visuelle vont dans `_captures/` (ignoré par git).\n";
         v.push_back({"CLAUDE.md", c});
@@ -540,6 +588,15 @@ void applyDesign(const ProjectDesign& d, OrchestratorSettings& s) {
     s.browserAgents.clear();
     for (auto& a : d.agents)
         if (a.browser) s.browserAgents.push_back(a.name);
+    s.superAgents.clear();
+    for (auto& a : d.agents)
+        if (!a.leads.empty()) {
+            SuperAgentDef def{a.name, {}};
+            for (auto& m : a.leads)  // nom exact de l'agent de l'équipe (casse comprise)
+                for (auto& b : d.agents)
+                    if (lower(b.name) == lower(m) && b.leads.empty()) def.team.push_back(b.name);
+            if (!def.team.empty()) s.superAgents.push_back(std::move(def));
+        }
     // Mode d'économie choisi dans le Designer ; vérification par défaut (tests/ figés, .claudedesk/acceptance/ cachés).
     s.localModes.mode = economyModeFromId(d.economyMode);
 }
@@ -547,8 +604,11 @@ void applyDesign(const ProjectDesign& d, OrchestratorSettings& s) {
 json toJson(const ProjectDesign& d) {
     json agents = json::array();
     for (auto& a : d.agents)
+    {
         agents.push_back({{"name", a.name},   {"mission", a.mission}, {"role", a.role},
                           {"model", a.model}, {"effort", a.effort},   {"browser", a.browser}});
+        if (!a.leads.empty()) agents.back()["leads"] = a.leads;
+    }
     return {{"kind", d.kind},       {"name", d.name},               {"summary", d.summary},         {"stack", d.stack},
             {"objective", d.objective}, {"milestones", d.milestones}, {"conventions", d.conventions},
             {"budget", d.budget},   {"visualChecks", d.visualChecks}, {"economyMode", d.economyMode}, {"agents", agents}};

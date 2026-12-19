@@ -35,6 +35,10 @@ enum class ModelAccess {
 const char* modelAccessLabel(ModelAccess a);
 // Accès attendu d'après le type d'abonnement (« pro », « max »… de `claude auth status`).
 ModelAccess expectedModelAccess(const std::string& familyAlias, const std::string& plan);
+// « Forfait » utilisé pour l'accès aux modèles quand la facturation est une clé API : chaque modèle se paie au jeton,
+// aucun n'est « hors abonnement ». Sans cela, les droits de l'abonnement Pro (Fable exclu) s'appliquaient encore sous
+// clé API : l'orchestrateur remplaçait Fable par Opus (« modèle non autorisé », vu sur AIDGE le 19/12).
+inline constexpr const char* kApiKeyPlan = "api";
 // Refus lié au modèle dans une réponse : champ « error » du message synthétique de la CLI + son texte.
 // Unknown si l'erreur n'a rien à voir avec le modèle.
 ModelAccess modelAccessFromError(const std::string& error, const std::string& text);

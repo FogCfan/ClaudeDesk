@@ -207,6 +207,19 @@ image, document).
   épingles, recherche dans les titres et récaps.
 - **Importer depuis Claude Code** : les sessions faites dans le terminal
   (`~/.claude/projects`) s'importent dans un dossier et se reprennent telles quelles.
+- **Changer de machine** (Fichier › Exporter un projet, ou menu du projet › « Exporter le projet… ») :
+  une archive `.zip` emporte le projet (thèmes, conversations, agents, état de l'orchestrateur), les
+  fichiers du dossier de travail — ceux que les agents ont modifiés (outils Edit / Write) avec les
+  changements non commités du dépôt, ou tout le dossier, ou rien —, les fichiers modifiés dans les
+  worktrees des agents, l'historique de Claude Code (pour reprendre les conversations) et, au choix,
+  tout l'historique git (`git bundle`). Sur l'autre machine : Fichier › Importer un projet…, ou
+  glisser l'archive sur la fenêtre. Les chemins sont réécrits (Windows ⇄ macOS compris), une
+  orchestration en cours arrive en pause, et rien n'est écrasé : un fichier différent, comme
+  l'ancien projet remplacé, part d'abord dans la corbeille de Projets.
+  Les fichiers trop gros pour l'archive (seuil réglable, 512 Mo par défaut) peuvent partir **par
+  git** : ClaudeDesk crée le dépôt s'il n'existe pas et, sans distant, un dépôt GitHub privé ;
+  les fichiers sont envoyés par Git LFS sur une branche à part (`claudedesk/transfert`), sans
+  toucher vos branches ni votre dossier. À l'import, ils sont récupérés automatiquement.
 
 ### Orchestrateur : une équipe d'agents sur un objectif
 Une conversation **« Orchestrateur »** (le cerveau), à la racine d'un projet, pilote les conversations
@@ -232,6 +245,16 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
   précisions, qu'il intègre avant de la soumettre de nouveau). Une fois accepté, l'agent devient un nouveau thème
   du projet, avec sa fiche dans les notes (et vos précisions éventuelles). Pendant que vous décidez, les autres
   agents continuent. Réglages : *Exécution › L'orchestrateur peut proposer de nouveaux agents*, plafond 12 par défaut.
+- **Super agents** : un agent de l'équipe peut en diriger d'autres (sa sous-équipe). Le cerveau lui confie une
+  *mission* (`@@DELEGUER <super agent>`) ; il la répartit entre ses membres, relit leurs comptes rendus, fait
+  corriger, puis rend **un seul** compte rendu de mission. Le cerveau garde un contexte léger et les allers-retours
+  se font sur un modèle moyen (Sonnet par défaut) au lieu du sien. Le super agent est en lecture seule, ne prend
+  pas de place parmi les agents en parallèle (sa sous-équipe, si), et doit conclure après 8 séries de comptes
+  rendus (réglable). Un seul niveau : un super agent ne dirige que des agents ordinaires, chacun n'a qu'un super
+  agent. On les définit dans le Designer (« Super agent… » sur la carte d'un agent), dans *Exécution › Super
+  agents*, ou le cerveau les propose (`@@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b`) — **toujours avec votre
+  accord**. Utiles pour une grande équipe dont un domaine enchaîne beaucoup d'allers-retours ; inutiles pour une
+  petite équipe (une conversation et un tour de plus).
 - **Budget** — la contrainte principale, toujours un **plafond** (le cerveau optimise : Haiku pour la
   mécanique, Sonnet pour le courant, Opus pour le difficile). Quatre niveaux simples :
 
@@ -365,6 +388,7 @@ src/
   providers/   Catalog, Accounts (comptes, abonnements, politique), Ledger (usage par compte),
                Translate (Messages ⇄ Chat Completions), Gateway (passerelle locale), Router, Hub
   workspace/   Workspace      arborescence des projets sur disque + contexte injecté
+               ProjectTransfer export / import d'un projet entre machines (archive .zip, util/Zip)
   app/         App (boucle SDL, actions), AppMenus, Settings
   ui/          ConversationView, PromptEditor, PermissionPanel, UsagePanel,
                ConfigPanel, WorkspacePanel, Dashboard (page 2 + fil d'activité),

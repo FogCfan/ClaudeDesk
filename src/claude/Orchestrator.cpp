@@ -11,6 +11,7 @@
 #include <limits>
 
 #include "claude/ProjectKind.h"
+#include "util/Paths.h"
 #include "util/Strings.h"
 
 namespace claude {
@@ -88,6 +89,22 @@ void parseDelegationHeader(const std::string& header, Delegation& d) {
         d.branch = util::trim(params.substr(p + k, e == std::string::npos ? std::string::npos : e - p - k));
         while (!d.branch.empty() && (d.branch.back() == '`' || d.branch.back() == '.')) d.branch.pop_back();
         while (!d.branch.empty() && d.branch.front() == '`') d.branch.erase(0, 1);
+        params.erase(p, (e == std::string::npos ? params.size() : e) - p);
+        break;
+    }
+    // fichiers=a.md,src/x/** (ou files=) : motifs réservés, casse et « / * » conservés
+    for (const char* key : {"fichiers=", "files="}) {
+        size_t p = util::toLower(params).find(key);
+        if (p == std::string::npos) continue;
+        size_t k = std::string(key).size();
+        size_t e = params.find_first_of(" \t|;", p + k);
+        std::string v = params.substr(p + k, e == std::string::npos ? std::string::npos : e - p - k);
+        for (const std::string& raw : util::split(v, ',')) {
+            std::string f = util::trim(raw);  // pas cleanName : il retirerait les « * » des motifs
+            for (const char* q : {"`", "\"", "'", "«", "»"}) util::replaceAll(f, q, "");
+            f = util::trim(f);
+            if (!f.empty() && std::find(d.reserve.begin(), d.reserve.end(), f) == d.reserve.end()) d.reserve.push_back(f);
+        }
         params.erase(p, (e == std::string::npos ? params.size() : e) - p);
         break;
     }
@@ -172,15 +189,16 @@ int indentOf(const std::string& line) {
 // Une réponse du cerveau qui change la suite (sinon : simple discussion avec l'humain).
 bool hasDirectives(const Directives& d) {
     return !d.delegations.empty() || !d.newAgents.empty() || !d.localTasks.empty() || !d.localTaskErrors.empty() ||
-           d.needHuman || d.finished || d.pause || d.push || !d.interrupts.empty();
+           d.needHuman || d.finished || d.pause || d.push || !d.interrupts.empty() || !d.jobs.empty();
 }
 
 // Réponse dont les seules directives sont des @@INTERROMPRE : l'état de l'orchestration ne change pas (une question
 // en attente reste posée).
 bool onlyInterrupts(const Directives& d) {
-    if (d.interrupts.empty()) return false;
+    if (d.interrupts.empty() && d.jobs.empty()) return false;  // tâches de fond : même chose, rien ne change d'état
     Directives rest = d;
     rest.interrupts.clear();
+    rest.jobs.clear();
     return !hasDirectives(rest);
 }
 
@@ -336,14 +354,60 @@ std::vector<HumanQuestion> splitQuestions(const std::string& body) {
 }
 
 namespace {
-// « @@NOUVEL_AGENT », « @@NOUVEL AGENT », « @@CRÉER_AGENT »…
-bool newAgentKey(const std::string& k) { return util::startsWith(k, "@@nouvel") || util::startsWith(k, "@@creer"); }
-// « @@TACHE_LOCALE », « @@TÂCHE LOCALE », « @@LOCAL_TASK ».
-bool localTaskKey(const std::string& k) {
-    std::string s = k;
+// « @@NOUVEAU_SUPER_AGENT », « @@NOUVEAU SUPER AGENT », « @@SUPER_AGENT », « @@CRÉER_SUPER_AGENT ».
+bool superAgentKey(const std::string& k) {
+    std::string first = k.substr(0, k.find_first_of(" \t"));
+    bool lead = util::startsWith(k, "@@nouv") || util::startsWith(k, "@@creer") || util::startsWith(k, "@@super");
+    if (!lead) return false;
+    if (first.find("super") != std::string::npos) return true;
+    // « @@NOUVEAU SUPER AGENT X » ; pas « @@NOUVEL_AGENT Superviseur »
+    std::string rest = util::trim(k.substr(first.size()));
+    if (util::startsWith(first, "@@nouvel")) return false;
+    return util::startsWith(rest, "super agent") || util::startsWith(rest, "super_agent") ||
+           util::startsWith(rest, "super-agent");
+}
+// « @@NOUVEL_AGENT », « @@NOUVEL AGENT », « @@CRÉER_AGENT »… (super agents compris)
+bool newAgentKey(const std::string& k) {
+    return util::startsWith(k, "@@nouvel") || util::startsWith(k, "@@creer") || superAgentKey(k);
+}
+std::string noCircumflex(std::string s) {
     util::replaceAll(s, "Â", "a");  // toLower ne touche pas aux lettres accentuées
     util::replaceAll(s, "â", "a");
-    return util::startsWith(s, "@@tache") || util::startsWith(s, "@@local");
+    util::replaceAll(s, "È", "e");
+    util::replaceAll(s, "è", "e");
+    return s;
+}
+// « @@TACHE_DE_FOND », « @@TÂCHE DE FOND », « @@FOND », « @@ARRIERE_PLAN ». À tester AVANT localTaskKey.
+bool jobKey(const std::string& k) {
+    std::string s = noCircumflex(k);
+    return util::startsWith(s, "@@tache_de_fond") || util::startsWith(s, "@@tache de fond") ||
+           util::startsWith(s, "@@tache-de-fond") || util::startsWith(s, "@@fond") || util::startsWith(s, "@@arriere");
+}
+// « @@TACHE_LOCALE », « @@TÂCHE LOCALE », « @@LOCAL_TASK ».
+bool localTaskKey(const std::string& k) {
+    std::string s = noCircumflex(k);
+    return !jobKey(k) && (util::startsWith(s, "@@tache") || util::startsWith(s, "@@local"));
+}
+// En-tête « 03 Eval | delai=6h » : agent (peut être vide) et délai en minutes (0 = défaut).
+void parseJobHeader(const std::string& header, JobRequest& j) {
+    std::string h = header;
+    std::string agentPart = h, params;
+    if (size_t bar = h.find('|'); bar != std::string::npos) {
+        agentPart = h.substr(0, bar);
+        params = h.substr(bar + 1);
+    }
+    j.agent = cleanName(util::trim(agentPart));
+    for (const std::string& tok : util::split(params, ' ')) {
+        size_t eq = tok.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = normKey(tok.substr(0, eq));
+        if (k != "delai" && k != "timeout" && k != "duree") continue;
+        std::string v = util::toLower(cleanName(tok.substr(eq + 1)));
+        double n = std::atof(v.c_str());
+        if (n <= 0) continue;
+        bool hours = v.find('h') != std::string::npos;
+        j.timeoutMinutes = (int)std::lround(hours ? n * 60 : n);
+    }
 }
 // Nom après le mot-clé ; « @@NOUVEL AGENT 09 Interface » laisse « AGENT 09 Interface » : on retire « agent ».
 std::string newAgentName(const std::string& line) {
@@ -373,12 +437,50 @@ std::string cleanAgentName(const std::string& name) {
     return out;
 }
 
+void parseSuperHeader(const std::string& header, std::string& name, std::vector<std::string>& team) {
+    team.clear();
+    std::string h = util::trim(header);
+    // « SUPER AGENT X » (mot-clé écrit avec des espaces) : les mots du mot-clé sont retirés.
+    for (const char* w : {"super_agent", "super-agent", "super", "agent"}) {
+        std::string lw = util::toLower(h);
+        size_t n = std::string(w).size();
+        if (util::startsWith(lw, w) && (lw.size() == n || lw[n] == ' ' || lw[n] == ':' || lw[n] == '\t'))
+            h = util::trim(h.substr(n));
+        if (!h.empty() && h[0] == ':') h = util::trim(h.substr(1));
+    }
+    size_t bar = h.find('|');
+    name = cleanAgentName(bar == std::string::npos ? h : h.substr(0, bar));
+    if (bar == std::string::npos) return;
+    std::string params = h.substr(bar + 1);
+    util::replaceAll(params, "Équipe", "equipe");  // toLower ne touche pas aux lettres accentuées
+    util::replaceAll(params, "équipe", "equipe");
+    std::string low = util::toLower(params);
+    size_t at = std::string::npos, klen = 0;
+    for (const char* key : {"equipe=", "equipe :", "equipe:", "dirige=", "dirige :", "dirige:", "team="}) {
+        size_t p = low.find(key);
+        if (p != std::string::npos) {
+            at = p;
+            klen = std::string(key).size();
+            break;
+        }
+    }
+    if (at == std::string::npos) return;
+    std::string v = params.substr(at + klen);
+    for (const std::string& raw : util::split(v, ',')) {
+        std::string n = cleanAgentName(raw);
+        if (!n.empty() && std::find(team.begin(), team.end(), n) == team.end()) team.push_back(n);
+    }
+}
+
 Directives parseDirectives(const std::string& text) {
     Directives d;
-    enum class Mode { None, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt } mode = Mode::None;
+    enum class Mode { None, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt, Job } mode = Mode::None;
     Delegation cur;
+    JobRequest jobCur;
     AgentInterrupt stopCur;
     std::string newName;
+    bool newSuper = false;
+    std::vector<std::string> newTeam;
     std::string body;
     auto flush = [&] {
         std::string b = util::trim(body);
@@ -390,7 +492,35 @@ Directives parseDirectives(const std::string& text) {
                 }
                 break;
             case Mode::NewAgent:
-                if (!newName.empty()) d.newAgents.push_back({newName, b});
+                if (!newName.empty()) {
+                    NewAgent a{newName, b, newSuper, newTeam};
+                    // Sous-équipe écrite dans le corps (« Équipe : a, b ») plutôt que dans l'en-tête.
+                    if (newSuper && a.team.empty())
+                        for (const std::string& l : util::splitLines(b)) {
+                            std::string n, tl = util::trim(l);
+                            while (!tl.empty() && (tl[0] == '-' || tl[0] == '*')) tl = util::trim(tl.substr(1));
+                            util::replaceAll(tl, "**", "");
+                            std::vector<std::string> team;
+                            parseSuperHeader("x | " + tl, n, team);
+                            if (!team.empty() && (util::startsWith(util::toLower(tl), "equipe") ||
+                                                  util::startsWith(tl, "Équipe") || util::startsWith(tl, "équipe") ||
+                                                  util::startsWith(util::toLower(tl), "dirige"))) {
+                                a.team = team;
+                                break;
+                            }
+                        }
+                    d.newAgents.push_back(std::move(a));
+                }
+                break;
+            case Mode::Job:
+                if (!b.empty()) {
+                    // Commande en bloc de code (```bash … ```) : les clôtures sont retirées.
+                    std::string cmd;
+                    for (const std::string& l : util::splitLines(b))
+                        if (!util::startsWith(util::trim(l), "```")) cmd += (cmd.empty() ? "" : "\n") + l;
+                    jobCur.command = util::trim(cmd);
+                    if (!jobCur.command.empty()) d.jobs.push_back(jobCur);
+                }
                 break;
             case Mode::Interrupt:
                 if (!stopCur.agent.empty()) {
@@ -432,8 +562,11 @@ Directives parseDirectives(const std::string& text) {
         }
         mode = Mode::None;
         cur = Delegation{};
+        jobCur = JobRequest{};
         stopCur = AgentInterrupt{};
         newName.clear();
+        newSuper = false;
+        newTeam.clear();
         body.clear();
     };
     for (const std::string& raw : util::splitLines(text)) {
@@ -471,10 +604,36 @@ Directives parseDirectives(const std::string& text) {
                 stopCur.agent = cleanAgentName(head);
                 continue;
             }
+            if (superAgentKey(k)) {
+                flush();
+                mode = Mode::NewAgent;
+                newSuper = true;
+                parseSuperHeader(afterKeyword(t), newName, newTeam);
+                continue;
+            }
             if (newAgentKey(k)) {
                 flush();
                 mode = Mode::NewAgent;
                 newName = newAgentName(t);
+                continue;
+            }
+            if (jobKey(k)) {
+                flush();
+                mode = Mode::Job;
+                // « @@TACHE_DE_FOND 03 Eval | delai=6h » : ce qui suit le mot-clé composé.
+                std::string rest = t;
+                size_t sp = rest.find_first_of(" \t");
+                std::string kw = noCircumflex(normKey(rest.substr(0, sp)));
+                if (sp != std::string::npos && (kw == "@@tache" || kw == "@@tâche")) {
+                    // « @@TACHE DE FOND … » : les mots « de fond » font partie du mot-clé
+                    rest = util::trim(rest.substr(sp));
+                    for (const char* w : {"de ", "fond"}) {
+                        if (util::startsWith(util::toLower(rest), w)) rest = util::trim(rest.substr(std::string(w).size()));
+                    }
+                    parseJobHeader(rest, jobCur);
+                } else {
+                    parseJobHeader(afterKeyword(t), jobCur);
+                }
                 continue;
             }
             if (localTaskKey(k)) {
@@ -547,8 +706,11 @@ std::string lastTurnText(const std::vector<Entry>& entries) {
         if (!e.parentToolUseId.empty()) continue;
         std::string piece;
         if (e.kind == EntryKind::Assistant) piece = e.text;
-        else if (e.kind == EntryKind::Error) piece = "[Erreur] " + e.text;
-        else continue;
+        else if (e.kind == EntryKind::Error) {
+            // Certains comptes (passerelle) renvoient aussi le texte final comme résultat en erreur : pas de doublon.
+            if (!util::trim(e.text).empty() && out.find(util::trim(e.text)) != std::string::npos) continue;
+            piece = "[Erreur] " + e.text;
+        } else continue;
         if (util::trim(piece).empty()) continue;
         if (!out.empty()) out += "\n\n";
         out += piece;
@@ -593,8 +755,11 @@ std::string finalTurnText(const std::vector<Entry>& entries) {
         if (!e.parentToolUseId.empty()) continue;
         std::string piece;
         if (e.kind == EntryKind::Assistant) piece = e.text;
-        else if (e.kind == EntryKind::Error) piece = "[Erreur] " + e.text;
-        else continue;
+        else if (e.kind == EntryKind::Error) {
+            // Certains comptes (passerelle) renvoient aussi le texte final comme résultat en erreur : pas de doublon.
+            if (!util::trim(e.text).empty() && out.find(util::trim(e.text)) != std::string::npos) continue;
+            piece = "[Erreur] " + e.text;
+        } else continue;
         if (util::trim(piece).empty()) continue;
         if (!out.empty()) out += "\n\n";
         out += piece;
@@ -615,7 +780,73 @@ bool turnDeferredResult(const std::vector<Entry>& entries) {
     return background && !hasReportMarker(finalTurnText(entries));
 }
 
+static std::vector<FileEdit> fileToolsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd,
+                                            bool reads);
+
 std::vector<FileEdit> fileEditsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd) {
+    return fileToolsSince(entries, since, cwd, false);
+}
+
+std::vector<FileEdit> fileReadsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd) {
+    return fileToolsSince(entries, since, cwd, true);
+}
+
+static std::string normPattern(std::string p) {
+    std::replace(p.begin(), p.end(), '\\', '/');
+    p = util::toLower(util::trim(p));
+    while (util::startsWith(p, "./")) p.erase(0, 2);
+    while (!p.empty() && p.front() == '/') p.erase(0, 1);
+    if (!p.empty() && p.back() == '/') p += "**";
+    return p;
+}
+
+static bool globMatch(const char* p, const char* s) {
+    for (;;) {
+        if (!*p) return !*s;
+        if (p[0] == '*' && p[1] == '*') {
+            p += 2;
+            if (*p == '/') ++p;  // « a/**/b » couvre aussi « a/b »
+            for (const char* t = s;; ++t) {
+                if (globMatch(p, t)) return true;
+                if (!*t) return false;
+            }
+        }
+        if (*p == '*') {
+            ++p;
+            for (const char* t = s;; ++t) {
+                if (globMatch(p, t)) return true;
+                if (!*t || *t == '/') return false;
+            }
+        }
+        if (!*s) return false;
+        if (*p != '?' && *p != *s) return false;
+        if (*p == '?' && *s == '/') return false;
+        ++p, ++s;
+    }
+}
+
+bool pathMatchesPattern(const std::string& pattern, const std::string& path) {
+    std::string p = normPattern(pattern), s = normPattern(path);
+    if (p.empty() || s.empty()) return false;
+    if (globMatch(p.c_str(), s.c_str())) return true;
+    // Sans joker : le motif peut aussi être un dossier (« docs/rapport » couvre docs/rapport/x.md).
+    return p.find_first_of("*?") == std::string::npos && util::startsWith(s, p + "/");
+}
+
+bool pathPatternsOverlap(const std::string& a, const std::string& b) {
+    std::string x = normPattern(a), y = normPattern(b);
+    if (x.empty() || y.empty()) return false;
+    if (x == y || pathMatchesPattern(x, y) || pathMatchesPattern(y, x)) return true;
+    // Deux motifs à jokers : ils se recoupent peut-être si la partie fixe de l'un prolonge celle de l'autre.
+    auto fixed = [](const std::string& s) { return s.substr(0, s.find_first_of("*?")); };
+    bool wx = x.find_first_of("*?") != std::string::npos, wy = y.find_first_of("*?") != std::string::npos;
+    if (!wx || !wy) return false;
+    std::string fx = fixed(x), fy = fixed(y);
+    return util::startsWith(fx, fy) || util::startsWith(fy, fx);
+}
+
+static std::vector<FileEdit> fileToolsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd,
+                                            bool reads) {
     auto norm = [](std::string p) {
         std::replace(p.begin(), p.end(), '\\', '/');
         return p;
@@ -630,7 +861,9 @@ std::vector<FileEdit> fileEditsSince(const std::vector<Entry>& entries, int64_t 
         const Entry& e = entries[i];
         if (e.kind != EntryKind::ToolUse || e.toolError) continue;
         const char* key = e.toolName == "NotebookEdit" ? "\"notebook_path\"" : "\"file_path\"";
-        if (e.toolName != "Edit" && e.toolName != "Write" && e.toolName != "MultiEdit" && e.toolName != "NotebookEdit")
+        if (reads ? e.toolName != "Read"
+                  : (e.toolName != "Edit" && e.toolName != "Write" && e.toolName != "MultiEdit" &&
+                     e.toolName != "NotebookEdit"))
             continue;
         // Extraction directe de la chaîne : l'entrée d'un Write contient tout le fichier, inutile de l'analyser.
         size_t k = e.toolInput.find(key);
@@ -825,11 +1058,30 @@ std::string clipReport(const std::string& rep, size_t cap) {
 }
 
 const std::vector<std::string>& brainReadCommands() {
+    // Consultation seulement : rien qui écrive, compile ou lance un programme du projet. `git show` couvre
+    // `--stat`, `<rév>:<fichier>` et orch/integration ; ls/tail/head/wc servent aux journaux et aux sorties des
+    // agents (`_fond/`, worktrees). Retour de l'orchestrateur d'AIDGE (17/12) : `git ls-tree`, `git show <rév>:<f>`,
+    // `git worktree list` et `tail` refusés lui coûtaient un tour à chaque essai.
     static const std::vector<std::string> v = {
-        "Bash(git status:*)",         "Bash(git log:*)",           "Bash(git diff --stat:*)",
-        "Bash(git diff --name-only:*)", "Bash(git show --stat:*)", "Bash(gh run list:*)",
-        "Bash(gh run view:*)",          "Bash(git show orch/integration:*)"};
+        "Bash(git status:*)",        "Bash(git log:*)",           "Bash(git diff --stat:*)",
+        "Bash(git diff --name-only:*)", "Bash(git show:*)",       "Bash(git ls-tree:*)",
+        "Bash(git worktree list:*)", "Bash(git branch --list:*)", "Bash(gh run list:*)",
+        "Bash(gh run view:*)",       "Bash(ls:*)",                "Bash(tail:*)",
+        "Bash(head:*)",              "Bash(wc:*)"};
     return v;
+}
+
+// « `git status`, `git log`, … » : la liste exacte des commandes permises, pour le prompt du cerveau.
+static std::string brainCommandList() {
+    std::string s;
+    for (const std::string& r : brainReadCommands()) {
+        std::string c = r;
+        if (util::startsWith(c, "Bash(")) c = c.substr(5);
+        if (util::endsWith(c, ":*)")) c.resize(c.size() - 3);
+        else if (!c.empty() && c.back() == ')') c.pop_back();
+        s += (s.empty() ? "`" : ", `") + c + "`";
+    }
+    return s;
 }
 
 const std::vector<std::string>& brainDocRules() {
@@ -1259,8 +1511,15 @@ std::string Orchestrator::observedCostsNote() const {
         int n = 0;
     };
     std::vector<std::pair<std::string, Agg>> groups;
+    int freeTasks = 0;
     for (auto& t : tasks) {
         if (!t.done || t.failed || t.cost <= 0) continue;
+        // Compte gratuit ou local : son coût est un équivalent Claude fictif (sans cache), hors budget. Mêlé aux
+        // autres, il faussait la moyenne (vu sur AIDGE : une tâche NVIDIA NIM à 5 $ pour des sonnet/low à 0,3 $).
+        if (t.freeAccount) {
+            ++freeTasks;
+            continue;
+        }
         std::string key = (t.model.empty() ? std::string("modèle par défaut") : t.model) +
                           (t.effort.empty() ? std::string() : "/" + t.effort);
         auto it = std::find_if(groups.begin(), groups.end(), [&](auto& g) { return g.first == key; });
@@ -1285,10 +1544,12 @@ std::string Orchestrator::observedCostsNote() const {
              (groups[i].second.n > 1 ? " tâches" : " tâche");
     }
     n += ". Sers-t'en pour doser un cycle avant de le lancer.";
+    if (freeTasks > 0)
+        n += " (Hors moyennes : " + std::to_string(freeTasks) + " tâche(s) servie(s) par un compte gratuit, hors budget.)";
     return n;
 }
 
-std::string Orchestrator::budgetNotes() const {
+std::string Orchestrator::budgetNotes(bool brief) const {
     std::string n;
     double f = budgetFraction();
     if (subscription) {
@@ -1300,7 +1561,7 @@ std::string Orchestrator::budgetNotes() const {
         else
             n = "Budget : aucune limite fixée par l'utilisateur (consommé dans cette session : " + pct(windowSpent) +
                 " de la fenêtre de 5 h).";
-        n += " Un modèle plus puissant ou un effort plus élevé consomme le quota plus vite.";
+        if (!brief) n += " Un modèle plus puissant ou un effort plus élevé consomme le quota plus vite.";
         if (quota5h_ >= 0) {
             n += "\nQuota du compte : fenêtre de 5 h à " + pct(quota5h_);
             if (settings.usagePause > 0) n += " (pause automatique à " + pct(settings.usagePause) + ")";
@@ -1320,12 +1581,13 @@ std::string Orchestrator::budgetNotes() const {
         n = settings.maxCostUsd > 0 ? "Budget : " + util::formatUsd(budgetSpentUsd()) + " dépensés sur " + util::formatUsd(settings.maxCostUsd) + "."
                                     : "Budget : aucune limite fixée (dépensé : " + util::formatUsd(budgetSpentUsd()) + ").";
     }
-    n += "\nLe budget est un maximum : optimise dans tous les cas (le modèle le plus économique qui suffit à chaque tâche).";
+    if (!brief)
+        n += "\nLe budget est un maximum : optimise dans tous les cas (le modèle le plus économique qui suffit à chaque tâche).";
     if (brainSpentUsd > 0) {
         n += "\nToi (orchestrateur, " + (settings.brainModel.empty() ? std::string("modèle par défaut") : settings.brainModel) +
              ") : ≈ " + util::formatUsd(brainSpentUsd) + " d'équivalent API sur " + util::formatUsd(spentUsd) + " au total";
         if (double wpu = windowPerUsd(); wpu > 0) n += ", soit ≈ " + pct(brainSpentUsd * wpu) + " de fenêtre de 5 h";
-        n += ". Chacun de tes tours relit toute ta discussion : réponses brèves, pas de relectures inutiles.";
+        n += brief ? "." : ". Chacun de tes tours relit toute ta discussion : réponses brèves, pas de relectures inutiles.";
     }
     if (std::string oc = observedCostsNote(); !oc.empty()) n += "\n" + oc;
     if (!lanesNote_.empty()) n += "\n" + lanesNote_;
@@ -1339,7 +1601,7 @@ std::string Orchestrator::budgetNotes() const {
     }
     n += " · effort maximal : " + (settings.maxEffort.empty() ? std::string("aucun plafond") : settings.maxEffort) + ".";
     double tol = tolerance();
-    if (f >= 0 && tol > 0)
+    if (f >= 0 && tol > 0 && !brief)
         n += "\nTolérance : la cible peut être dépassée de " + pct(tol) + " du budget pour terminer proprement ; ne bâcle "
              "jamais le travail pour rester pile dans la cible.";
     if (settings.strictBudget && finalRequested_) {
@@ -1383,13 +1645,20 @@ std::vector<std::string> Orchestrator::brainAllowRules() const {
     return {};
 }
 
+std::vector<std::string> Orchestrator::brainDirs() const {
+    if (!settings.isolation.enabled) return {};
+    std::string root = integ.worktreeRoot();
+    if (root.empty()) return {};
+    return {root};
+}
+
 std::string Orchestrator::brainPermissionMode() const {
     return settings.brainReadOnly ? "dontAsk" : settings.brainMode;
 }
 
-int64_t Orchestrator::cacheTtlSeconds() const {
+int64_t Orchestrator::cacheTtlSeconds(bool brain) const {
     if (settings.cacheTtlMinutes > 0) return (int64_t)settings.cacheTtlMinutes * 60;
-    return subscription ? 55 * 60 : 4 * 60;
+    return subscription || (brain && settings.brainLongCache) ? 55 * 60 : 4 * 60;
 }
 
 std::string Orchestrator::brainPrompt() const {
@@ -1406,6 +1675,35 @@ std::string Orchestrator::brainPrompt() const {
              "Son travail partiel n'est pas intégré ; tu reçois son compte rendu marqué INTERROMPUE. Tu peux, dans la "
              "même réponse, confier à cet agent une tâche corrigée (@@DELEGUER) : elle part dès que l'interruption est "
              "faite. L'humain peut lui aussi interrompre un agent : son compte rendu le dit, avec sa raison.";
+    if (!settings.superAgents.empty() || settings.allowSuperAgents) {
+        p += "\n\n## Super agents\n"
+             "Un super agent est un agent de l'équipe qui en dirige d'autres (sa sous-équipe). Tu lui confies une MISSION "
+             "par @@DELEGUER <super agent>, comme une tâche : objectif, périmètre, critère de fin vérifiable. Il la "
+             "découpe, délègue à sa sous-équipe, relit leurs comptes rendus, fait corriger, puis te rend UN compte rendu "
+             "de mission (ou une question remontée, que tu tranches ou poses à l'humain). Tu ne vois pas les échanges "
+             "de sa sous-équipe : ton contexte reste léger, et les allers-retours se font sur son modèle (sonnet par "
+             "défaut) plutôt que sur le tien.\n"
+             "- Quand : un sous-objectif de plusieurs tâches enchaînées dans le domaine de sa sous-équipe (faire → "
+             "vérifier → corriger), que tu n'as pas besoin de suivre pas à pas.\n"
+             "- Quand ne pas : une tâche unique (délègue directement au membre concerné : un super agent ajoute une "
+             "conversation et un tour de plus), un travail à cheval sur plusieurs domaines, une décision qui te revient.\n"
+             "- Pendant sa mission, ne délègue pas toi-même aux membres de sa sous-équipe (leurs tâches se "
+             "succéderaient sans qu'il le sache). Il ne prend pas de place parmi les agents en parallèle ; sa "
+             "sous-équipe, si." +
+             std::string(settings.brainInterrupts ? " Tu peux l'interrompre (@@INTERROMPRE) : sa mission s'arrête, les "
+                                                    "tâches déjà lancées finissent et te reviennent."
+                                                  : "") +
+             "\n"
+             "- Indique « | modele=… effort=… » pour lui aussi : sonnet/medium suffit le plus souvent, opus si la "
+             "mission demande un vrai jugement (conception, diagnostic).";
+        if (settings.allowSuperAgents)
+            p += "\n- Créer un super agent (rare : seulement si plusieurs missions de ce type sont à venir) :\n"
+                 "@@NOUVEAU_SUPER_AGENT <nom> | equipe=<agent>, <agent>[, …]\n"
+                 "Pourquoi : <le besoin, en une phrase>\n<sa fiche : domaine, ce qu'il coordonne, comment il vérifie>\n"
+                 "@@FIN\n"
+                 "Sa sous-équipe : au moins deux agents existants, ordinaires, qu'aucun autre super agent ne dirige. "
+                 "L'humain doit l'accepter, comme un nouvel agent.";
+    }
     if (!settings.browserAgents.empty()) {
         p += "\n\n## Agents équipés du navigateur (🌐)\n";
         for (auto& a : settings.browserAgents) p += "- " + a + "\n";
@@ -1435,6 +1733,34 @@ std::string Orchestrator::brainPrompt() const {
              "tests, le build et les longs documents restent délégués ; ne touche pas un document qu'un agent est en "
              "train de modifier. Dis en une ligne ce que tu as changé : les agents le liront à leur prochaine tâche, "
              "et tu ne commites pas toi-même.";
+    if (settings.isolation.enabled) {
+        std::string shared;
+        for (auto& d : settings.isolation.sharedDirs) shared += (shared.empty() ? "`" : ", `") + d + "/`";
+        p += "\n\n## Ce que les agents produisent hors de git\n"
+             "Chaque agent travaille dans son worktree, `<dépôt>.agents/<agent>/` (à côté du dépôt), que tu peux lire "
+             "(Read, Glob, Grep, `ls`, `tail`) : c'est là que restent les fichiers non versionnés qu'il produit "
+             "(documents générés, journaux, résultats)." +
+             (shared.empty() ? std::string()
+                             : " Ces dossiers sont communs au dépôt et à tous les worktrees : " + shared +
+                                   " — un fichier qu'un agent y dépose se lit directement à la racine du dépôt.");
+    }
+    if (settings.backgroundJobs)
+        p += "\n\n## Tâches de fond (commandes longues)\n"
+             "@@TACHE_DE_FOND <nom exact de l'agent> | delai=<durée maximale, ex. 6h>\n<commande bash>\n@@FIN\n"
+             "ClaudeDesk lance la commande dans le dossier de travail de cet agent (sans agent : à la racine du "
+             "projet), écrit sa sortie dans `_fond/<n>-….log` à la racine du projet et la suit lui-même : son code de "
+             "sortie et ses dernières lignes t'arrivent au compte rendu suivant (`tail -n 20 _fond/…` pour la suivre "
+             "avant). Aucun agent n'est immobilisé pendant ce temps. Réserve-la aux commandes de plus de ~15 min "
+             "(entraînement, évaluation complète, long banc) qu'un agent a préparées et essayées, et dont il t'a donné "
+             "la commande exacte. Elle tourne sans surveillance ni autorisation : rien d'irréversible ni d'externe "
+             "(envoi, publication, suppression, matériel). @@ATTENDRE attend aussi les tâches de fond ; 3 au plus en "
+             "même temps ; délai par défaut " + std::to_string(std::max(1, settings.jobTimeoutHours)) + " h." +
+             (settings.isolation.enabled
+                  ? " L'agent dont le worktree l'accueille ne reçoit pas de nouvelle tâche avant sa fin (son worktree "
+                    "est recalé au départ de chaque tâche) : lance-la de préférence chez un agent qui n'aura rien "
+                    "d'autre à faire, ou sans agent si elle tourne sur l'état du dépôt principal."
+                  : std::string(" Pendant qu'elle tourne, ne confie à personne une tâche qui modifie ce qu'elle "
+                                "utilise."));
     p += localModesBrainRules(settings.localModes);
     return p;
 }
@@ -1463,11 +1789,12 @@ std::string Orchestrator::systemPrompt(bool brainReadOnly, bool canCreateAgents,
     const std::string folder = projectFolderWord(kind);
     std::string role = brainReadOnly
         ? "Tu ne réalises pas le travail toi-même : tu planifies, tu délègues, tu contrôles et tu décides de la suite. Tes outils sont en "
-          "LECTURE SEULE (Read, Glob, Grep) : tu ne lances ni tests, ni build. Seules exceptions, des commandes de "
-          "consultation : `git status`, `git log`, `git diff --stat`, `git diff --name-only`, `git show --stat`, "
-          "`gh run list`, `gh run view` (sans --log) ; toute autre commande est refusée. Tu es DÉJÀ à la racine du dépôt : "
-          "lance-les telles quelles, jamais précédées de `cd … &&` ni sous la forme `git -C <dossier>` — la commande "
-          "entière serait refusée (`| head -n 5` derrière passe). Sers-t'en pour constater toi-même "
+          "LECTURE SEULE (Read, Glob, Grep) : tu ne lances ni tests, ni build. Seules exceptions, ces commandes de "
+          "consultation (liste exacte) : @@COMMANDS@@ (`gh run view` sans --log) ; toute autre commande est refusée. Tu "
+          "es DÉJÀ à la racine du dépôt : lance-les telles quelles, UNE par appel — jamais enchaînées par `;` ou `&&`, "
+          "ni précédées de `cd … &&`, ni sous la forme `git -C <dossier>` : la commande entière serait refusée "
+          "(`| head -n 5` ou `| tail -n 20` derrière passe). Pour un autre dossier, donne son chemin à la commande "
+          "(`ls <dossier>`, `tail -n 20 <fichier>`) ou utilise Read / Glob. Sers-t'en pour constater toi-même "
           "l'état du dépôt (commit fait, fichiers modifiés) et de la CI, avec des sorties courtes (`-n 5`, `--oneline`, "
           "`--short`), plutôt que de déléguer une simple vérification. Pour exécuter une vérification, confie-la à un agent "
           "(souvent haiku, effort low : « lance X, rends le résultat en 5 lignes »), ou exige dans la tâche elle-même la "
@@ -1583,8 +1910,14 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
   dépasse le seuil réglé, avant sa tâche suivante ; ce qui grossit, c'est le contexte AU COURS d'une tâche. Une tâche
   qui finit au-delà de ~100 k jetons était trop large : redécoupe plutôt que de la relancer telle quelle.
 - Ne lance pas une longue passe de tests pendant qu'un autre agent modifie le code qu'elle couvre. ClaudeDesk signale
-  sous un compte rendu les fichiers modifiés par d'autres agents pendant la tâche : ses résultats peuvent alors être
-  périmés.
+  sous un compte rendu les fichiers que la tâche a lus, modifiés ou réservés et qu'un autre agent a modifiés pendant
+  ce temps : ses résultats peuvent alors être périmés.
+- Fichier que deux agents pourraient modifier en même temps (journal de faits, plan, table commune) : réserve-le dans
+  la délégation avec `fichiers=<motifs séparés par des virgules>` (ex. « @@DELEGUER 02 Mine | modele=haiku
+  fichiers=docs/FAITS.md,src/mine/** »). Une autre tâche qui réclame un de ces fichiers attend la fin de celle-ci ;
+  ClaudeDesk dit lui-même à l'agent qu'il est seul à les modifier.
+- Comptes rendus : tu n'en reçois qu'un extrait quand ils sont longs ; le texte complet est enregistré dans
+  `.claudedesk/comptes-rendus/` (chemin donné sous l'extrait). Ne l'ouvre que si l'extrait ne suffit pas.
 @@SHARED_TREE@@- Un agent libre n'est pas une raison de lancer une tâche : en fin de budget, ce qui est lancé sans être prioritaire
   manque ensuite pour terminer l'essentiel.
 
@@ -1713,6 +2046,7 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
                                  "`build-<agent>`, ignoré par git), ou ne fais pas compiler en parallèle.\n");
     util::replaceAll(p, "@@HUMAN_RULE@@", humanRule);
     util::replaceAll(p, "@@GIT@@", git);
+    util::replaceAll(role, "@@COMMANDS@@", brainCommandList());
     util::replaceAll(p, "@@ROLE@@", role);
     util::replaceAll(p, "@@VERIFY@@", verify);
     util::replaceAll(p, "@@TEAM@@", team);
@@ -1723,8 +2057,18 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
 
 std::string Orchestrator::firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName) const {
     std::string m = "# Objectif\n" + util::trim(settings.objective) + "\n\n# Agents disponibles\n";
-    for (auto& a : agents)
-        m += "- **" + a.name + "**" + (isBrowserAgent(a.name) ? " 🌐 navigateur" : "") + (a.brief.empty() ? "" : " — " + a.brief) + "\n";
+    for (auto& a : agents) {
+        std::string tag;
+        if (const SuperAgentDef* s = superAgent(a.name)) {
+            std::string team;
+            for (auto& n : s->team) team += (team.empty() ? "" : ", ") + n;
+            tag = " **super agent** (dirige " + team + ")";
+        } else if (std::string l = leaderOf(a.name); !l.empty()) {
+            tag = " (sous-équipe de " + l + ")";
+        }
+        m += "- **" + a.name + "**" + tag + (isBrowserAgent(a.name) ? " 🌐 navigateur" : "") +
+             (a.brief.empty() ? "" : " — " + a.brief) + "\n";
+    }
     m += "\n# Moyens\n";
     if (subscription)
         m += "Compte avec abonnement" + (planName.empty() ? std::string() : " (" + planName + ")") +
@@ -1749,7 +2093,8 @@ std::string Orchestrator::firstMessage(const std::vector<AgentInfo>& agents, con
 }
 
 static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browser, ProjectKind kind,
-                               const std::string& agentGit, const std::string& isolationBranch = {}) {
+                               const std::string& agentGit, const std::string& isolationBranch = {},
+                               bool backgroundJobs = false) {
     const bool isolated = !isolationBranch.empty();
     const bool commits = !isolated && (agentGit == "commit" || agentGit == "push");
     const bool push = !isolated && agentGit == "push";
@@ -1771,7 +2116,19 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
     if (browser)
         visual += "Si la tâche demande le navigateur, charge ses outils dès ton premier appel : les charger plus tard "
                   "fait relire toute la conversation sans cache.\n";
-    return "[Tâche de l'orchestrateur — cycle " + std::to_string(t.cycle) + "]\n\n" + t.task +
+    std::string reserved;
+    for (auto& f : t.reserve) reserved += (reserved.empty() ? "`" : ", `") + f + "`";
+    if (!reserved.empty())
+        reserved = "\n\n**Fichiers réservés pour cette tâche** : " + reserved +
+                   ". Aucun autre agent ne les modifie tant qu'elle n'est pas finie : tu peux les modifier sans craindre "
+                   "d'écraser le travail d'un autre.";
+    const std::string longCommands =
+        backgroundJobs ? " Une commande qui doit durer plus de ~15 min (entraînement, évaluation complète, long banc) : "
+                         "ne l'attends pas. Prépare-la, vérifie qu'elle démarre (essai court ou sur un petit "
+                         "échantillon), puis donne dans **Reste** la commande exacte, son dossier et sa durée estimée : "
+                         "l'orchestrateur la fera tourner en tâche de fond, sans t'immobiliser."
+                       : std::string();
+    return "[Tâche de l'orchestrateur — cycle " + std::to_string(t.cycle) + "]\n\n" + t.task + reserved +
            "\n\n---\nTravaille en autonomie jusqu'au bout de cette tâche (pas de question à l'humain sauf décision "
            "irréversible ; " +
            std::string(isolated ? "ni commit, ni push, ni envoi). Tu travailles dans ton propre worktree git (ton dossier de "
@@ -1796,12 +2153,14 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                               "serveur), écris UNE commande qui attend elle-même la fin (boucle avec délai maximal) au lieu "
                               "d'appels `sleep` répétés. Ne lance pas en arrière-plan une commande dont tu dois rendre le "
                               "résultat : ton tour s'arrête avec ton dernier message, et la fin de la commande ne te "
-                              "serait jamais signalée."
+                              "serait jamais signalée." + longCommands
                             : "Économise ton contexte (chaque appel d'outil relit toute la conversation) : lis les documents "
                               "par parties utiles, n'ouvre que ce qui sert la tâche.") +
            " Si la tâche s'avère bien plus grosse que prévu, livre une étape propre et arrête-toi : "
            "l'orchestrateur redécoupera la suite.\n" + visual +
-           "Termine par un compte rendu de 15 lignes au plus, sans journaux ni contenu recopiés : " +
+           "Termine par un compte rendu COURT (10 lignes au plus, une ou deux par rubrique), sans journaux ni contenu "
+           "recopiés — l'orchestrateur le relit à chacun de ses tours ; le détail utile (mesures, tableaux) va dans un "
+           "fichier dont tu donnes le chemin : " +
            std::string(commits ? "**Commit** en première ligne (hash, ou « non » et pourquoi), puis " : "") +
            "**Fait**, **Vérifié** (" + taskVerifyHint(kind) + "), **Fichiers**, **Reste / bloquant**.";
 }
@@ -1921,7 +2280,7 @@ void Orchestrator::finishStopped(OrchestratorHost& h, OrchTask& t, const Partici
     t.report = partial.empty() ? "(tour coupé avant tout compte rendu)"
                                : "(tour coupé — ce que l'agent avait écrit jusque-là)\n" + partial;
     if (!t.priorReport.empty()) t.report = t.priorReport + "\n\n— Puis, pendant la correction —\n" + t.report;
-    if (!st.freeAccount) spentUsd += std::max(0.0, st.costUsd - t.costAtSend);
+    if (!st.freeAccount) spentUsd += std::max(0.0, st.costUsd - t.costAtSend - t.billed);  // (mission : déjà comptée en partie)
     // Isolation : rien n'est committé ni fusionné ; le worktree est recalé avant sa prochaine tâche, son contenu
     // sauvegardé dans une branche orch/rejet/….
     if (t.isolated) integ.finish(t.agent);
@@ -1948,6 +2307,7 @@ void Orchestrator::collectStopped(OrchestratorHost& h) {
         }
         finishStopped(h, t, st);
     }
+    releaseEndedMissions(h);  // super agent interrompu : sa sous-équipe rend compte au cerveau
 }
 
 void Orchestrator::applyInterrupts(OrchestratorHost& h, const Directives& d) {
@@ -1984,6 +2344,7 @@ void Orchestrator::suspend(OrchestratorHost& h, bool forLaunch) {
     int n = 0;
     for (auto& t : tasks) {
         if (!t.sent || t.done || t.viaLocal || t.integrating) continue;  // une intégration en cours va à son terme
+        if (t.mission && t.awaiting) continue;  // super agent qui attend sa sous-équipe : rien à couper
         if (h.status(t.convId).busy) h.interrupt(t.convId);
         t.sent = false;  // repartira à la reprise, précédée de « Reprise après interruption » (sentAt > 0)
         ++n;
@@ -2008,7 +2369,10 @@ void Orchestrator::suspend(OrchestratorHost& h, bool forLaunch) {
 
 void Orchestrator::markReported() {
     for (auto& t : tasks)
-        if (t.done) t.reported = true;
+        if (t.done && !t.forParent) t.reported = true;  // celles des super agents leur reviennent
+    for (auto& j : jobs)
+        if (!j.running()) j.reported = true;
+    jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const BackgroundJob& j) { return j.reported; }), jobs.end());
     teamNotes_.clear();
     changed = true;
 }
@@ -2018,9 +2382,10 @@ std::string Orchestrator::progressSection(int64_t now) const {
     std::string r;
     bool any = false;
     for (auto& t : tasks) {
-        if (!t.done || t.reported) continue;
+        if (!t.done || t.reported || t.forParent) continue;
         any = true;
-        r += "## " + t.agent +
+        r += "## " + t.agent + (t.mission ? " (super agent) — MISSION" : "") +
+             (t.parent.empty() ? std::string() : " (tâche lancée par " + t.parent + ", dont la mission est finie)") +
              (!t.stopNote.empty() ? (t.stopBy == "orchestrateur" ? " — INTERROMPUE (à ta demande)" : " — INTERROMPUE PAR L'HUMAIN")
               : t.failed          ? " — ÉCHEC"
               : !t.guardNote.empty() ? " — INTERROMPUE"
@@ -2058,12 +2423,18 @@ std::string Orchestrator::progressSection(int64_t now) const {
             r += "\n";
         }
         if (!t.integNote.empty()) r += t.integNote + "\n";
-        if (std::string c = concurrentEditsNote(t); !c.empty())
-            r += "**⚠ Modifiés par d'autres agents pendant cette tâche :** " + c +
-                 ". Ses tests et vérifications ont pu porter sur une version qui a changé depuis.\n";
+        r += concurrentEditsNote(t);
         r += "\n";
         std::string rep = util::trim(t.report).empty() ? "(aucun texte rendu)" : t.report;
-        r += clipReport(rep, (size_t)std::max(500, settings.reportMaxChars)) + "\n\n";
+        const size_t cap = (size_t)std::max(500, settings.reportMaxChars);
+        r += clipReport(rep, cap) + "\n";
+        if (rep.size() > cap && !t.reportFile.empty())
+            r += "_(Texte complet : `" + t.reportFile + "` — à lire avec Read seulement si l'extrait ne suffit pas.)_\n";
+        r += "\n";
+    }
+    if (std::string j = jobsSection(now, false); !j.empty()) {
+        any = true;
+        r += j;
     }
     if (!teamNotes_.empty()) {
         any = true;
@@ -2075,7 +2446,8 @@ std::string Orchestrator::progressSection(int64_t now) const {
     // Délégations sans modèle : le défaut a servi partout. Rappel pour que le cerveau optimise.
     std::string unchosen;
     for (auto& t : tasks)
-        if (t.done && !t.reported && t.sent && !t.modelChosen) unchosen += (unchosen.empty() ? "" : ", ") + t.agent;
+        if (t.done && !t.reported && t.sent && !t.modelChosen && !t.forParent && !t.mission)
+            unchosen += (unchosen.empty() ? "" : ", ") + t.agent;
     if (!unchosen.empty())
         r += "**Rappel** : tu n'as pas choisi de modèle pour " + unchosen + " — le défaut des agents (" +
              (settings.defaultWorkerModel.empty() ? std::string("celui de leur conversation") : settings.defaultWorkerModel) +
@@ -2084,7 +2456,17 @@ std::string Orchestrator::progressSection(int64_t now) const {
     std::string running;
     for (auto& t : tasks) {
         if (t.done) continue;
-        running += "- **" + t.agent + "** — ";
+        running += "- **" + t.agent + "**" + (t.forParent ? " (pour " + t.parent + ")" : std::string()) + " — ";
+        if (t.mission && t.sent) {
+            int subs = 0;
+            for (auto& s : tasks)
+                if (s.forParent && s.parent == t.agent && !s.done) ++subs;
+            int64_t mins = t.sentAt > 0 && now > t.sentAt ? (now - t.sentAt) / 60 : 0;
+            running += "super agent, mission en cours depuis " + std::to_string(mins) + " min (" +
+                       std::to_string(t.subTasks) + " sous-tâche(s) lancée(s), " + std::to_string(subs) +
+                       " en cours, série " + std::to_string(t.rounds) + ") : " + util::firstLine(t.task, 160) + "\n";
+            continue;
+        }
         if (t.integrating) {
             const AgentLane* l = integ.findLane(t.agent);
             running += "travail fini, en intégration (" +
@@ -2103,6 +2485,13 @@ std::string Orchestrator::progressSection(int64_t now) const {
         }
         running += " : " + util::firstLine(t.task, 160) + "\n";
     }
+    for (auto& j : jobs) {
+        if (!j.running()) continue;
+        int64_t mins = j.startedAt > 0 && now > j.startedAt ? (now - j.startedAt) / 60 : 0;
+        running += "- **Tâche de fond n° " + std::to_string(j.id) + "**" + (j.agent.empty() ? "" : " (" + j.agent + ")") +
+                   " — depuis " + std::to_string(mins) + " min : `" + util::firstLine(j.command, 120) + "` ; sortie `" +
+                   j.output + "`\n";
+    }
     if (!running.empty()) r += "## Toujours en cours\n" + running + "\n";
     return r;
 }
@@ -2113,7 +2502,7 @@ std::string Orchestrator::buildReport(bool partial, int64_t now) const {
     std::string r = (partial ? "# Compte rendu intermédiaire — cycle " : "# Comptes rendus — cycle ") + std::to_string(cycle) +
                     (reportsThisCycle_ > 0 ? ", n° " + std::to_string(reportsThisCycle_ + 1) : std::string()) +
                     "\n\n" + progressSection(now);
-    r += "---\n" + budgetNotes() + "\nCycle " + std::to_string(cycle);
+    r += "---\n" + budgetNotes(true) + "\nCycle " + std::to_string(cycle);
     if (settings.maxCycles > 0) r += " / " + std::to_string(settings.maxCycles);
     if (partial)
         r += ".\nLes agents « toujours en cours » continuent : ne leur confie rien qui dépende de leur résultat. Vérifie ce "
@@ -2147,9 +2536,13 @@ void Orchestrator::budgetPause(OrchestratorHost& h) {
         if (state != OrchState::UsagePause) resumeState_ = state;
         state = OrchState::UsagePause;
         usageWindow_ = "budget";
-        pauseReason = "budget de cette session atteint (" + budgetLabel() + ") : reprise automatique à la prochaine session de 5 h";
+        int64_t r = h.resetsAt("five_hour");
+        pauseDeadline = r > h.now() ? r : 0;
+        pauseReason = "budget de cette session atteint (" + budgetLabel() +
+                      ") : reprise automatique à la prochaine session de 5 h" +
+                      (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());
         changed = true;
-        addLog(&h, "Pause : " + pauseReason, true);
+        addLog(&h, "Pause : " + pauseReasonAt(h.now()), true);
         recapTeam(h, "pause du budget");
         return;
     }
@@ -2168,9 +2561,10 @@ void Orchestrator::brainPause(OrchestratorHost& h, const std::string& note) {
     resumeState_ = OrchState::Thinking;
     state = OrchState::UsagePause;
     usageWindow_ = "brain";
-    pauseReason = pauseUntil > h.now()
-                      ? "l'orchestrateur s'est mis en pause : reprise automatique à la prochaine session de 5 h (dans " +
-                            util::humanDuration(pauseUntil - h.now()) + ")"
+    pauseDeadline = pauseUntil > h.now() ? pauseUntil : 0;
+    pauseReason = pauseDeadline
+                      ? std::string("l'orchestrateur s'est mis en pause : reprise automatique à la prochaine session de 5 h "
+                                    "(dans ") + kRemaining + ")"
                       : "l'orchestrateur s'est mis en pause : reprise automatique dès la prochaine session de 5 h (ou "
                         "cliquez sur Reprendre)";
     changed = true;
@@ -2199,7 +2593,7 @@ std::string Orchestrator::resumeAfterPauseMessage() const {
     std::string quoted;
     for (auto& l : util::splitLines(pauseNote)) quoted += "> " + l + "\n";
     return "# Reprise après ta pause\n\nTu avais suspendu l'orchestration avec ce message :\n\n" + quoted + "\n" +
-           budgetNotes() +
+           jobsSection(snapNow_, true) + budgetNotes(true) +
            "\n\nDes agents ont pu être interrompus pendant la pause : vérifie l'état du dépôt, puis reprends ton plan "
            "(@@DELEGUER / @@HUMAIN / @@PAUSE / @@TERMINE).";
 }
@@ -2208,6 +2602,8 @@ void Orchestrator::pauseFrom(OrchState from, const std::string& reason, Orchestr
     resumeState_ = from;
     state = OrchState::Paused;
     pauseReason = reason;
+    cyclePause_ = false;
+    pausedDirectivesTurn_ = -1;
     changed = true;
     addLog(h, "Pause : " + reason, true);
 }
@@ -2248,6 +2644,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     windowBase = -1;
     windowSpent = 0;
     tasks.clear();
+    jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const BackgroundJob& j) { return !j.running(); }), jobs.end());
     log.clear();
     finalSummary.clear();
     humanQuestion.clear();
@@ -2264,7 +2661,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     subscription = resolveSubscription(settings, h.isSubscription());
     lastFiveHour_ = h.utilization("five_hour");
     if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
-    std::string id = h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules());
+    std::string id = h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules(), brainDirs());
     if (id.empty()) {
         addLog(&h, "Impossible d'ouvrir la conversation de l'orchestrateur.", true);
         return false;
@@ -2296,7 +2693,7 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     // pendant une pause), il repart d'une conversation neuve — le message attend la fin du récap (voir tick).
     // Réglages du cerveau (prompt, outils en lecture seule) tenus à jour : sans effet s'ils n'ont pas changé.
     if (!brainConvId.empty() && h.ensureOpen(brainConvId))
-        h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules());
+        h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules(), brainDirs());
     ParticipantStatus st = h.status(brainConvId);
     if (!st.busy) {
         std::string why = rotationReasonFor(st, brainConvId, h.now(), opt.model, opt.effort);
@@ -2356,7 +2753,7 @@ bool Orchestrator::answerHuman(OrchestratorHost& h, const std::string& answer) {
     // Pendant la question, l'équipe a continué : on joint ce qui a avancé.
     bool news = tasksInFlight() > 0 || !teamNotes_.empty();
     for (auto& t : tasks)
-        if (t.done && !t.reported) news = true;
+        if (t.done && !t.reported && !t.forParent) news = true;
     if (news) {
         msg += "# Avancement de l'équipe pendant la question\n\n" + progressSection(h.now());
         markReported();
@@ -2375,6 +2772,20 @@ std::string Orchestrator::agentRefuseLabel(const std::string& name) { return "Ne
 
 HumanQuestion Orchestrator::agentQuestion(const NewAgent& a) {
     HumanQuestion q;
+    if (a.super) {
+        std::string team;
+        for (auto& m : a.team) team += (team.empty() ? "" : ", ") + m;
+        q.title = "Ajouter le super agent « " + a.name + " » (dirige " + team + ") ?";
+        q.text = "**L'orchestrateur propose un super agent : « " + a.name + " »**, qui dirigerait " + team +
+                 ".\n\nUn super agent reçoit une mission de l'orchestrateur, la répartit entre ces agents, relit leurs "
+                 "comptes rendus et relance, puis rend un seul compte rendu. Il ne modifie rien lui-même. Coût : une "
+                 "conversation de plus (sonnet par défaut), mais moins d'allers-retours pour l'orchestrateur, dont le "
+                 "modèle est le plus cher.\n\n" + a.notes +
+                 "\n\n_Acceptez, refusez, ou choisissez « Autre » pour préciser ce que vous attendez : l'orchestrateur "
+                 "révisera sa proposition._";
+        q.options = {agentAcceptLabel(a.name), agentRefuseLabel(a.name)};
+        return q;
+    }
     q.title = "Ajouter l'agent « " + a.name + " » à l'équipe ?";
     q.text = "**L'orchestrateur propose un nouvel agent : « " + a.name + " »**\n\n" + a.notes +
              "\n\n_Acceptez, refusez, ou choisissez « Autre » pour préciser ce que vous attendez de cet agent : "
@@ -2387,36 +2798,79 @@ std::vector<HumanQuestion> Orchestrator::proposeAgents(OrchestratorHost& h, cons
     std::vector<HumanQuestion> qs;
     if (list.empty()) return qs;
     std::vector<std::string> names;
-    for (auto& a : h.agents()) names.push_back(a.name);
+    std::vector<AgentInfo> ag = h.agents();
+    pruneSuperAgents(ag);
+    for (auto& a : ag) names.push_back(a.name);
     size_t count = names.size();
-    for (const NewAgent& a : list) {
+    size_t supers = settings.superAgents.size();
+    for (auto& p : pendingAgents) supers += p.super ? 1 : 0;
+    for (NewAgent a : list) {
         std::string why;
         bool taken = false;
         for (auto& n : names) taken = taken || normKey(n) == normKey(a.name);
         for (auto& p : pendingAgents) taken = taken || normKey(p.name) == normKey(a.name);
-        if (!settings.allowNewAgents)
+        if (a.super && why.empty()) {
+            // Sous-équipe : des agents existants, ordinaires, sans autre super agent.
+            std::vector<std::string> team, problems;
+            for (auto& m : a.team) {
+                int idx = matchAgent(m, names);
+                if (idx < 0) {
+                    problems.push_back("« " + m + " » n'existe pas");
+                    continue;
+                }
+                const std::string& n = names[(size_t)idx];
+                if (isSuperAgent(n)) problems.push_back("« " + n + " » est lui-même un super agent (un seul niveau)");
+                else if (std::string l = leaderOf(n); !l.empty()) problems.push_back("« " + n + " » est déjà dirigé par " + l);
+                else if (std::find(team.begin(), team.end(), n) == team.end()) team.push_back(n);
+            }
+            for (auto& p : pendingAgents)
+                for (auto& m : p.team)
+                    if (std::find(team.begin(), team.end(), m) != team.end())
+                        problems.push_back("« " + m + " » est déjà dans la sous-équipe proposée pour " + p.name);
+            a.team = team;
+            if (!settings.allowSuperAgents)
+                why = "la création de super agents est désactivée par l'humain (réglages › Exécution) : délègue "
+                      "directement aux agents";
+            else if (settings.maxSuperAgents > 0 && supers >= (size_t)settings.maxSuperAgents)
+                why = "plafond de " + std::to_string(settings.maxSuperAgents) + " super agent(s) atteint";
+            else if (!problems.empty()) {
+                for (auto& p : problems) why += (why.empty() ? "" : " ; ") + p;
+                why = "sous-équipe invalide : " + why;
+            } else if (team.size() < 2)
+                why = "sous-équipe manquante ou trop petite (« | equipe=<agent>, <agent> », deux agents au moins : pour un "
+                      "seul agent, délègue-lui directement)";
+        }
+        // (un super agent a son propre réglage, allowSuperAgents, vérifié plus haut)
+        if (!why.empty()) {
+            // sous-équipe refusée
+        } else if (!settings.allowNewAgents && !a.super) {
             why = "la création d'agents est désactivée par l'humain (réglages › Exécution) : répartis ce travail sur "
                   "l'équipe actuelle, ou signale le besoin par @@HUMAIN";
-        else if (a.name.empty())
-            why = "nom manquant (« @@NOUVEL_AGENT <nom> »)";
-        else if (taken)
+        } else if (a.name.empty()) {
+            why = a.super ? "nom manquant (« @@NOUVEAU_SUPER_AGENT <nom> | equipe=… »)" : "nom manquant (« @@NOUVEL_AGENT <nom> »)";
+        } else if (taken) {
             why = "un agent porte déjà ce nom : utilise-le, ou propose un autre nom";
-        else if (util::trim(a.notes).empty())
+        } else if (util::trim(a.notes).empty()) {
             why = "fiche de rôle vide : explique « Pourquoi : … » puis décris sa mission et ses frontières";
-        else if (settings.maxAgents > 0 && count >= (size_t)settings.maxAgents)
+        } else if (settings.maxAgents > 0 && count >= (size_t)settings.maxAgents) {
             why = "l'équipe a atteint son plafond de " + std::to_string(settings.maxAgents) +
                   " agents (réglable par l'humain) : répartis ce travail sur l'équipe actuelle";
+        }
+        const std::string kindWord = a.super ? "super agent" : "agent";
         if (!why.empty()) {
-            teamNotes_.push_back("Proposition d'agent « " + (a.name.empty() ? std::string("?") : a.name) +
+            teamNotes_.push_back("Proposition de " + kindWord + " « " + (a.name.empty() ? std::string("?") : a.name) +
                                  " » non soumise : " + why + ".");
-            addLog(&h, "Proposition d'agent écartée (" + (a.name.empty() ? std::string("sans nom") : a.name) + ") : " +
-                           util::firstLine(why, 120));
+            addLog(&h, "Proposition de " + kindWord + " écartée (" + (a.name.empty() ? std::string("sans nom") : a.name) +
+                           ") : " + util::firstLine(why, 120));
             continue;
         }
         ++count;
+        if (a.super) ++supers;
         pendingAgents.push_back(a);
         qs.push_back(agentQuestion(a));
-        addLog(&h, "L'orchestrateur propose un nouvel agent : « " + a.name + " » (en attente de votre accord).", true);
+        addLog(&h, "L'orchestrateur propose un " + std::string(a.super ? "super agent" : "nouvel agent") + " : « " + a.name +
+                       " » (en attente de votre accord).",
+               true);
     }
     changed = true;
     return qs;
@@ -2436,7 +2890,16 @@ std::string Orchestrator::resolveAgentProposals(OrchestratorHost& h, const std::
                 notes += "\n\n## Précisions de l'humain\n" + extra;
             std::string error;
             std::string created = h.createAgent(a.name, notes, error);
-            if (!created.empty()) {
+            if (!created.empty() && a.super) {
+                settings.superAgents.push_back({created, a.team});
+                std::string team;
+                for (auto& m : a.team) team += (team.empty() ? "" : ", ") + m;
+                r += "- **" + created + "** : super agent accepté et créé, il dirige " + team +
+                     ". Confie-lui une MISSION (objectif + critère de fin) avec @@DELEGUER " + created + " ; tu recevras "
+                     "son seul compte rendu de mission.\n";
+                addLog(&h, "Super agent créé : « " + created + " » (dirige " + team + ").", true);
+                h.onEvent("Nouveau super agent : « " + created + " »", true);
+            } else if (!created.empty()) {
                 r += "- **" + created + "** : accepté et créé (sa fiche est dans les notes de son thème). Tu peux lui "
                      "confier des tâches avec @@DELEGUER " + created + ".\n";
                 addLog(&h, "Nouvel agent créé : « " + created + " ».", true);
@@ -2481,7 +2944,17 @@ void Orchestrator::pause(const std::string& reason) {
     if (state != OrchState::UsagePause) resumeState_ = state;
     state = OrchState::Paused;
     pauseReason = reason;
+    cyclePause_ = false;
+    pausedDirectivesTurn_ = -1;
     addLog(nullptr, "Pause : " + reason, true);
+}
+
+std::string Orchestrator::pauseReasonAt(int64_t now) const {
+    std::string s = pauseReason;
+    size_t at = s.find(kRemaining);
+    if (at == std::string::npos) return s;
+    std::string left = pauseDeadline > now ? util::countdown(pauseDeadline - now) : std::string("quelques instants");
+    return s.replace(at, std::char_traits<char>::length(kRemaining), left);
 }
 
 void Orchestrator::limitReached(OrchestratorHost& h, const std::string& win) {
@@ -2495,15 +2968,17 @@ void Orchestrator::limitReached(OrchestratorHost& h, const std::string& win) {
     state = OrchState::UsagePause;
     usageWindow_ = win;
     std::string w = win == "seven_day" ? "quota hebdomadaire" : "session de 5 h";
-    pauseReason = "limite du compte atteinte (" + w + ") : reprise automatique " +
-                  (r > now ? "dans " + util::humanDuration(limitUntil_ - now) : std::string("dans 10 min"));
+    pauseDeadline = limitUntil_;  // réinitialisation inconnue : nouvel essai dans 10 min, décomptés aussi
+    pauseReason = "limite du compte atteinte (" + w + ") : reprise automatique dans " + kRemaining;
     changed = true;
-    addLog(&h, "Pause : " + pauseReason, true);
+    addLog(&h, "Pause : " + pauseReasonAt(now), true);
 }
 
 void Orchestrator::stop() {
     if (state == OrchState::Idle) return;
     state = OrchState::Idle;
+    cyclePause_ = false;
+    pausedDirectivesTurn_ = -1;
     pauseReason.clear();
     pauseNote.clear();
     pauseUntil = 0;
@@ -2517,6 +2992,10 @@ void Orchestrator::resume(OrchestratorHost& h) {
     if (state != OrchState::Paused && state != OrchState::UsagePause) return;
     OrchState to = resumeState_;
     draining_ = false;
+    cyclePause_ = false;
+    std::string waiting = pausedDirectivesTurn_ >= 0 ? pausedDirectives_ : std::string();
+    pausedDirectivesTurn_ = -1;
+    pausedDirectives_.clear();
     resumeOnLaunch = false;
     limitUntil_ = 0;  // reprise (automatique ou à la main) : la limite sera de nouveau signalée si elle tient
     if (to != OrchState::Working && to != OrchState::WaitingHuman) to = OrchState::Thinking;
@@ -2528,6 +3007,16 @@ void Orchestrator::resume(OrchestratorHost& h) {
     state = to;
     changed = true;
     addLog(&h, "Reprise.", true);
+    // Travail confié pendant la pause (tickPaused) : il part maintenant. Sans cela, seule la DERNIÈRE réponse du
+    // cerveau était relue (brainChatReply), et des directives suivies d'une simple discussion étaient perdues.
+    if (to == OrchState::Working && !waiting.empty()) {
+        ParticipantStatus st = h.status(brainConvId);
+        brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
+        brainCostAtSend_ = st.costUsd;
+        addLog(&h, "Travail confié pendant la pause : envoyé à l'équipe.");
+        handleBrainAnswer(h, waiting);
+        return;
+    }
     if (to == OrchState::Thinking) {
         ParticipantStatus st = h.status(brainConvId);
         if (!st.exists) {
@@ -2547,10 +3036,20 @@ void Orchestrator::resume(OrchestratorHost& h) {
             const std::string tag = "_(Reprise après interruption";
             if (!util::startsWith(msg, tag))
                 msg = tag + " : ce message a peut-être déjà été traité en partie. Vérifie l'état du dépôt avant d'agir.)_\n\n" + msg;
+            if (std::string j = jobsSection(h.now(), true); !j.empty()) msg += "\n\n" + j;
             snapshotQuota(h);
             sendBrain(h, msg);
         }
     }
+}
+
+void Orchestrator::addCyclesAndResume(OrchestratorHost& h, int extra) {
+    if (state != OrchState::Paused) return;
+    settings.maxCycles = extra <= 0 ? 0 : std::max(cycle, settings.maxCycles) + extra;
+    addLog(&h, settings.maxCycles == 0 ? std::string("Cycles : plus de limite.")
+                                       : "Cycles : plafond porté à " + std::to_string(settings.maxCycles) + ".",
+           true);
+    resume(h);
 }
 
 // Tâches en vol (les agents travaillent aussi pendant que le cerveau réfléchit ou attend une réponse) : conversations
@@ -2559,6 +3058,7 @@ void Orchestrator::reviveTasks(OrchestratorHost& h) {
     for (auto& t : tasks) {
         if (!t.sent || t.done || t.viaLocal || !t.stopNote.empty()) continue;
         h.ensureOpen(t.convId);
+        if (t.mission && t.awaiting) continue;  // super agent : son tour est lu, il attend sa sous-équipe
         ParticipantStatus st = h.status(t.convId);
         if (!st.busy && st.turns <= t.turnsAtSend) t.sent = false;
     }
@@ -2572,6 +3072,9 @@ double Orchestrator::pauseLimit(const std::string& window) const {
 }
 
 bool Orchestrator::usageOk(OrchestratorHost& h) {
+    // Clé API : les fenêtres de 5 h et de la semaine sont celles de l'abonnement, elles ne limitent plus rien (la
+    // dernière mesure reste affichée, et elle bloquait tout : vu sur AIDGE, quota hebdomadaire à 98 %).
+    if (h.apiKeyBilling()) return true;
     for (const char* win : {"five_hour", "seven_day"}) {
         double limit = pauseLimit(win);
         if (limit <= 0) continue;
@@ -2583,13 +3086,20 @@ bool Orchestrator::usageOk(OrchestratorHost& h) {
             state = OrchState::UsagePause;
             usageWindow_ = win;
             std::string w = std::string(win) == "five_hour" ? "fenêtre de 5 h" : "quota hebdomadaire";
-            pauseReason = w + " à " + pct(u) + " (plafond " + pct(limit) + ") : reprise automatique à sa réinitialisation";
+            pauseDeadline = r > h.now() ? r : 0;
+            pauseReason = w + " à " + pct(u) + " (plafond " + pct(limit) + ") : reprise automatique à sa réinitialisation" +
+                          (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());
             changed = true;
-            addLog(&h, "Pause : " + pauseReason, true);
+            addLog(&h, "Pause : " + pauseReasonAt(h.now()), true);
             return false;
         }
     }
     return true;
+}
+
+bool Orchestrator::windowStale(int64_t currentResetsAt, int64_t now) const {
+    if (windowResetsAt_ <= 0) return false;  // fenêtre jamais mesurée : rien à comparer
+    return currentResetsAt > windowResetsAt_ + 60 || now > windowResetsAt_ + 30;
 }
 
 void Orchestrator::trackUsage(OrchestratorHost& h) {
@@ -2643,9 +3153,25 @@ void Orchestrator::tick(OrchestratorHost& h) {
         if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
         addLog(&h, "Abonnement détecté : le budget devient une part du quota de 5 h.", true);
     }
+    // Passage à une clé API en cours de route (typiquement : quota de l'abonnement atteint) : le budget repasse en
+    // dollars, compté à partir de maintenant. Sans cela, la pause du quota restait en place sous clé API et les
+    // délégations données par le cerveau ne partaient jamais.
+    if (settings.budgetMode == "auto" && subscription && state != OrchState::Idle && state != OrchState::Finished &&
+        h.apiKeyBilling()) {
+        subscription = false;
+        costBaseline_ = spentUsd;
+        finalRequested_ = false;
+        changed = true;
+        addLog(&h, "Facturation par clé API : les quotas de l'abonnement ne s'appliquent plus ; budget compté en dollars"
+                   " à partir de maintenant" +
+                       (settings.maxCostUsd > 0 ? " (limite " + util::formatUsd(settings.maxCostUsd) + ")" : std::string()) +
+                       ".",
+               true);
+    }
     collectStopped(h);
     if (state != OrchState::Idle) tickIsolation(h);
     tickPush(h);
+    tickJobs(h);
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
     if (state != OrchState::Idle && state != OrchState::Finished) tickPacer(h);
     else if (state == OrchState::Finished && subscription) absorbUntracked(h);  // affichage et reprise à jour
@@ -2668,6 +3194,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         }
         collectTasks(h);
         dispatch(h);
+        pumpMissions(h);  // comptes rendus de sous-équipe vers les super agents
     }
     // Message au cerveau en attente de son récap (rotation) : il part dès que la nouvelle conversation est prête.
     if (state == OrchState::Thinking && !pendingBrain_.empty()) {
@@ -2679,6 +3206,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         case OrchState::Thinking: tickThinking(h); break;
         case OrchState::Working: tickWorking(h); break;
         case OrchState::Finished: tickFinished(h); break;
+        case OrchState::Paused: tickPaused(h); break;
         case OrchState::WaitingHuman: {
             // Réponse donnée directement dans la conversation de l'orchestrateur.
             ParticipantStatus st = h.status(brainConvId);
@@ -2687,6 +3215,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
                 Directives rd = parseDirectives(st.lastText);
                 if (onlyInterrupts(rd)) {  // interruption décidée en discutant : la question reste posée
                     applyInterrupts(h, rd);
+                    for (auto& jr : rd.jobs) startJob(h, jr);
                     brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
                     brainCostAtSend_ = st.costUsd;
                     break;
@@ -2709,6 +3238,19 @@ void Orchestrator::tick(OrchestratorHost& h) {
             break;
         }
         case OrchState::UsagePause: {
+            // Clé API en service : les quotas de l'abonnement (fenêtres, budget de la session, refus « limite
+            // atteinte ») ne bloquent plus. Seule la pause décidée par l'orchestrateur lui-même reste. (Vu sur
+            // AIDGE : passage à la clé API, « tu peux reprendre », le cerveau délègue… et rien ne partait.)
+            if (usageWindow_ != "brain" && h.apiKeyBilling()) {
+                limitUntil_ = 0;
+                state = OrchState::Paused;
+                addLog(&h, "Facturation par clé API : la pause du quota de l'abonnement est levée.", true);
+                resume(h);
+                break;
+            }
+            // Directives données en discutant pendant la pause : gardées, appliquées par resume() (comme en Paused).
+            // Avant, elles n'étaient ni signalées ni gardées.
+            tickPaused(h);
             if (usageWindow_ == "brain") {  // pause décidée par l'orchestrateur : reprise à la session suivante
                 int64_t r = h.resetsAt("five_hour");
                 if (pauseUntil == 0 && r > h.now()) pauseUntil = r, changed = true;
@@ -2796,6 +3338,23 @@ bool Orchestrator::brainChatReply(OrchestratorHost& h) {
     return true;
 }
 
+// En pause, vous discutez avec l'orchestrateur et il confie du travail : rien ne part (c'est la pause), mais cela
+// doit se voir — vu sur Harvest : plafond de cycles atteint, « Je fais ajouter ces principes » dans la discussion, et
+// aucun agent ne bougeait. brainSeenTurns_ n'avance pas : resume() relira cette réponse et appliquera ses directives.
+void Orchestrator::tickPaused(OrchestratorHost& h) {
+    if (draining_ || brainConvId.empty()) return;
+    ParticipantStatus st = h.status(brainConvId);
+    if (!st.exists || st.busy || st.turns <= pausedDirectivesTurn_) return;
+    if (st.turns <= std::max(brainSeenTurns_, brainTurnsAtSend_)) return;
+    if (!hasDirectives(parseDirectives(st.lastText))) return;
+    pausedDirectivesTurn_ = st.turns;
+    pausedDirectives_ = st.lastText;  // gardé : une réponse suivante sans directive ne doit pas les faire oublier
+    changed = true;
+    addLog(&h, std::string("L'orchestrateur a confié du travail, mais l'orchestration est en pause") +
+                   (cyclePause_ ? " (plus aucun cycle disponible)" : "") + " : rien ne partira avant la reprise.",
+           true);
+}
+
 // Orchestration terminée, mais vous continuez à discuter avec l'orchestrateur. S'il répond par une question
 // (@@HUMAIN) ou confie du travail (@@DELEGUER), l'orchestration reprend du service ; sinon ce n'est qu'une discussion
 // (un nouveau @@TERMINE met simplement le bilan à jour).
@@ -2808,6 +3367,7 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     if (!d.needHuman && d.delegations.empty() && d.localTasks.empty() && d.localTaskErrors.empty()) {
         if (d.push) startPush(h, d.pushNote);
         applyInterrupts(h, d);
+        for (auto& jr : d.jobs) startJob(h, jr);
         brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
         brainCostAtSend_ = st.costUsd;
         if (d.finished && !util::trim(d.summary).empty()) finalSummary = d.summary;
@@ -2825,6 +3385,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     changed = true;
     if (d.push) startPush(h, d.pushNote);
     applyInterrupts(h, d);
+    for (auto& jr : d.jobs) startJob(h, jr);
     absorbLocalTasks(h, d);
     brainSeenTurns_ = h.status(brainConvId).turns;
     // Propositions restées sans décision par le formulaire (l'humain a répondu dans la conversation) : caduques.
@@ -2890,17 +3451,18 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         if (tasksInFlight() == 0) sendReport(h, false);
         return;
     }
-    if (d.delegations.empty() && !d.interrupts.empty() && tasksInFlight() == 0) {
+    if (d.delegations.empty() && !d.interrupts.empty() && tasksInFlight() == 0 && jobsRunning() == 0) {
         // @@INTERROMPRE seul (tâches en file annulées, plus rien en cours) : le compte rendu suivant part aussitôt.
         nudges_ = 0;
         state = OrchState::Working;
         return;
     }
-    if (d.delegations.empty() && tasksInFlight() > 0) {
-        // @@ATTENDRE (ou rien) alors que des agents travaillent encore : on attend leurs comptes rendus.
+    if (d.delegations.empty() && (tasksInFlight() > 0 || jobsRunning() > 0)) {
+        // @@ATTENDRE (ou rien) alors que des agents ou des tâches de fond travaillent encore : on attend leurs résultats.
         nudges_ = 0;
         state = OrchState::Working;
-        addLog(&h, "L'orchestrateur attend les comptes rendus des agents encore au travail.");
+        addLog(&h, tasksInFlight() > 0 ? "L'orchestrateur attend les comptes rendus des agents encore au travail."
+                                       : "L'orchestrateur attend la fin des tâches de fond.");
         return;
     }
     if (d.delegations.empty() && d.push) {
@@ -2918,7 +3480,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         }
         addLog(&h, "Réponse sans directive : relance de l'orchestrateur.");
         sendBrain(h, std::string("Ta réponse ne contient aucune directive") +
-                         (d.wait ? " exploitable : plus aucun agent ne travaille, @@ATTENDRE n'attendrait rien" : "") +
+                         (d.wait ? " exploitable : plus aucun agent ni tâche de fond ne travaille, @@ATTENDRE n'attendrait rien" : "") +
                          ". Termine par un bloc @@DELEGUER <agent> … @@FIN, @@HUMAIN … @@FIN ou @@TERMINE … @@FIN "
                          "(voir le protocole).");
         return;
@@ -3282,6 +3844,7 @@ void Orchestrator::absorbLocalTasks(OrchestratorHost& h, Directives& d) {
 
 void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& dels, bool reportFailures) {
     std::vector<AgentInfo> ag = h.agents();
+    pruneSuperAgents(ag);
     std::vector<std::string> names;
     for (auto& a : ag) names.push_back(a.name);
     std::string available;
@@ -3296,19 +3859,7 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
                 tasks.end());
     int valid = 0;
     for (auto& del : dels) {
-        OrchTask t;
-        t.cycle = cycle;
-        t.task = del.task;
-        t.model = del.model;
-        t.effort = del.effort;
-        t.modelChosen = !del.model.empty();
-        t.localId = del.localId;
-        t.localType = del.localType;
-        t.localDeps = del.localDeps;
-        t.localSpec = del.localSpec;
-        t.tests = del.tests;
-        t.branch = del.branch;
-        t.lane = del.lane;
+        OrchTask t = taskFrom(del, cycle);
         int idx = matchAgent(del.agent, names);
         if (!del.branch.empty() && (!validTaskBranch(del.branch) || del.branch == integ.target)) {
             t.agent = idx >= 0 ? names[idx] : del.agent;
@@ -3334,6 +3885,15 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
             }
         } else {
             t.agent = names[idx];
+            t.mission = isSuperAgent(t.agent);  // super agent : une mission, menée avec sa sous-équipe
+            if (t.mission) {  // il ne travaille pas lui-même : ni branche ni fichiers réservés
+                t.branch.clear();
+                t.reserve.clear();
+            } else if (std::string l = leaderOf(t.agent); !l.empty() && activeMission(l)) {
+                teamNotes_.push_back("Tu as confié une tâche à " + t.agent + " alors que " + l +
+                                     " (son super agent) est en mission : elle passe après ses tâches en cours, et " + l +
+                                     " n'en saura rien.");
+            }
             ++valid;
         }
         tasks.push_back(std::move(t));
@@ -3350,7 +3910,7 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
 void Orchestrator::dispatch(OrchestratorHost& h) {
     int active = 0;
     for (auto& t : tasks)
-        if (t.sent && !t.done) ++active;
+        if (t.sent && !t.done && !t.mission) ++active;  // un super agent coordonne : il ne prend pas de place
     // Raison d'attente de chaque tâche en file, recalculée à chaque passage (carte de l'agent).
     for (auto& t : tasks)
         if (!t.sent && !t.done) t.waitReason.clear();
@@ -3389,7 +3949,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             budgetPause(h);
             return;
         }
-        if (active >= std::max(1, settings.maxParallel)) break;
+        if (active >= std::max(1, settings.maxParallel) && !t.mission) continue;
         if (!t.localDeps.empty()) {  // tâche typée : ses tâches préalables (les tests) d'abord
             bool waiting = false;
             std::string failedDep;
@@ -3425,12 +3985,25 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             t.waitReason = agentIntegrating ? "attend l'intégration de sa tâche précédente" : "attend la fin de sa tâche précédente";
             continue;
         }
+        if (std::string c = reservationConflict(t); !c.empty()) {
+            t.waitReason = "attend " + c;
+            continue;
+        }
+        if (iso && !t.mission) {  // son worktree est recalé au départ de chaque tâche : pas sous une commande qui y tourne
+            bool jobHere = false;
+            for (auto& j : jobs)
+                if (j.running() && j.agent == t.agent && j.dir == integ.agentWorkDir(t.agent)) jobHere = true;
+            if (jobHere) {
+                t.waitReason = "attend la fin de la tâche de fond qui tourne dans son worktree";
+                continue;
+            }
+        }
         if (!usageOk(h)) {
             waitAll("attend le quota du compte");
             return;
         }
         std::string cwd;
-        if (iso) {
+        if (iso && !t.mission) {  // super agent : pas de worktree, il lit le dépôt principal
             if (!integ.ready()) {
                 t.waitReason = integ.repo == Integrator::Repo::Error ? "isolation impossible : " + integ.repoError
                                                                        : "vérifie le dépôt git (isolation)";
@@ -3464,8 +4037,8 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             continue;
         }
         // Modèle / effort : demande du cerveau, sinon défauts, dans les limites autorisées.
-        std::string wantModel = !t.model.empty() ? t.model : settings.defaultWorkerModel;
-        std::string wantEffort = !t.effort.empty() ? t.effort : settings.defaultWorkerEffort;
+        std::string wantModel = !t.model.empty() ? t.model : t.mission ? settings.superModel : settings.defaultWorkerModel;
+        std::string wantEffort = !t.effort.empty() ? t.effort : t.mission ? settings.superEffort : settings.defaultWorkerEffort;
         std::string model = clampModel(wantModel, usableModels(settings.allowedModels, blockedModels));
         std::string effort = clampEffort(wantEffort, settings.maxEffort);
         // Ultra low : Claude (opus, sonnet) donne les consignes, le local écrit ; le pilote étale la consommation de
@@ -3517,10 +4090,20 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         t.writeAtSend = st.cacheWriteTokens;
         t.outAtSend = st.outputTokens;
         const bool browser = isBrowserAgent(t.agent);
-        std::string msg = taskMessage(t, settings.visualChecks, browser, projectKindFromId(settings.projectKind),
-                                      settings.agentGit,
-                                      iso ? (t.branch.empty() ? integ.lane(t.agent).branch : t.branch) : std::string());
-        if (iso && !t.branch.empty())
+        std::string msg;
+        if (t.mission) {
+            // Renvoi après une interruption : son dernier message (mission ou comptes rendus de sa sous-équipe).
+            msg = t.sentAt > 0 && !t.superMsg.empty() ? t.superMsg : missionMessage(h, t);
+            t.superMsg = msg;
+            t.awaiting = false;
+            t.billed = 0;  // coût compté à partir de cette référence (costAtSend)
+        } else {
+            msg = taskMessage(t, settings.visualChecks, browser, projectKindFromId(settings.projectKind),
+                              settings.agentGit,
+                              iso ? (t.branch.empty() ? integ.lane(t.agent).branch : t.branch) : std::string(),
+                              settings.backgroundJobs);
+        }
+        if (iso && !t.branch.empty())  // (jamais pour une mission : branche retirée à la délégation)
             msg += "\n\n**Branche d'expérience** : cette tâche travaille sur `" + t.branch +
                    "` (reprise telle quelle si elle existait déjà, sinon créée depuis l'état intégré). Ton travail y "
                    "sera committé par ClaudeDesk mais PAS fusionné : c'est le cerveau qui décidera, au vu de tes "
@@ -3534,8 +4117,13 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             msg = "_(Reprise après interruption : cette tâche a déjà été commencée. Vérifie ce qui est fait dans le " +
                   std::string(projectKindFromId(settings.projectKind) == ProjectKind::Software ? "dépôt" : "dossier") +
                   " et poursuis sans refaire.)_\n\n" + msg;
-        if (!h.send(id, msg,
-                    SendOptions{settings.workerMode, model, effort, settings.leanAgents, browser, t.lane})) {
+        SendOptions opt{settings.workerMode, model, effort, settings.leanAgents, browser, t.lane};
+        if (t.mission) {
+            t.model = model;  // (superSendOptions lit le modèle de la mission)
+            t.effort = effort;
+            opt = superSendOptions(t);
+        }
+        if (!h.send(id, msg, opt)) {
             t.done = t.failed = true;
             t.report = "Envoi impossible (Claude Code introuvable ?).";
             addLog(&h, t.agent + " : envoi impossible.", true);
@@ -3546,7 +4134,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         t.sentAt = h.now();
         convTasks_[id]++;
         lastActiveAt_ = (double)h.now();
-        ++active;
+        if (!t.mission) ++active;
         changed = true;
         {
             ParticipantStatus sent = h.status(id);
@@ -3558,7 +4146,8 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         if (!model.empty() || !effort.empty())
             tag = " [" + (model.empty() ? std::string("défaut") : model) + (effort.empty() ? "" : " · " + effort) + "]";
         if (!t.account.empty()) tag += " via " + t.account;
-        addLog(&h, "→ " + t.agent + tag + " : " + util::firstLine(t.task, 100));
+        addLog(&h, "→ " + t.agent + (t.mission ? " (super agent, mission)" : t.parent.empty() ? "" : " (pour " + t.parent + ")") +
+                       tag + " : " + util::firstLine(t.task, 100));
     }
 }
 
@@ -3724,9 +4313,10 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             t.cost = std::max(0.0, st.costUsd - t.costAtSend);
         }
         if (st.busy) {
-            // Garde-fous : une tâche qui s'emballe (boucle d'essais, contexte qui enfle) est interrompue.
+            // Garde-fous : une tâche qui s'emballe (boucle d'essais, contexte qui enfle) est interrompue. Une mission
+            // dure plusieurs tours (ses appels se cumulent) : seul le contexte compte pour elle.
             if (t.guardNote.empty()) {
-                if (settings.maxCallsPerTask > 0 && t.calls >= settings.maxCallsPerTask)
+                if (settings.maxCallsPerTask > 0 && t.calls >= settings.maxCallsPerTask && !t.mission)
                     t.guardNote = std::to_string(t.calls) + " appels API pour cette seule tâche (limite " +
                                   std::to_string(settings.maxCallsPerTask) + ")";
                 else if (settings.taskContextLimit > 0 && st.contextTokens >= settings.taskContextLimit)
@@ -3751,6 +4341,17 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
         // Tour fini sur « je rendrai le résultat une fois le run terminé » (commande en arrière-plan) : sous
         // `claude -p` ce résultat n'arrive jamais. Mesuré sur E7 Twin : deux cycles perdus ainsi, chacun relancé par
         // le cerveau. ClaudeDesk relance l'agent lui-même, une fois, sans passer par le cerveau.
+        if (t.mission) {  // super agent : directives à sa sous-équipe, ou fin de mission
+            if (!t.guardNote.empty() && !t.awaiting) {
+                double c = std::max(0.0, st.costUsd - t.costAtSend);
+                if (!st.freeAccount && c > t.billed) spentUsd += c - t.billed;
+                t.billed = std::max(t.billed, c);
+                endMission(h, t, "(mission interrompue par ClaudeDesk : " + t.guardNote + ")\n" + st.lastText, true);
+                continue;
+            }
+            collectMission(h, t, st);
+            continue;
+        }
         if (st.turns > t.turnsAtSend && st.deferredResult && !t.followedUp && t.guardNote.empty()) {
             t.followedUp = true;
             changed = true;
@@ -3823,47 +4424,301 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             recordClaudeAttempt(h, t, !t.failed);
         }
     }
+    // Sous-tâches déléguées par les super agents pendant le parcours : ajoutées maintenant (le parcours tenait des
+    // références sur `tasks`), envoyées par le prochain dispatch.
+    if (!spawned_.empty()) {
+        for (auto& t : spawned_) tasks.push_back(std::move(t));
+        spawned_.clear();
+        changed = true;
+    }
+    releaseEndedMissions(h);
 }
 
 void Orchestrator::refreshFiles(OrchestratorHost& h, OrchTask& t) {
     if (!t.sent || t.convId.empty() || t.sentAt <= 0) return;
-    auto edits = h.editsSince(t.convId, t.sentAt);
-    if (t.done && t.doneAt > 0)
-        edits.erase(std::remove_if(edits.begin(), edits.end(), [&](const FileEdit& e) { return e.time > t.doneAt; }),
-                    edits.end());
-    if (edits.size() > 300) edits.erase(edits.begin(), edits.end() - 300);
+    auto upTo = [&](std::vector<FileEdit> v) {
+        if (t.done && t.doneAt > 0)
+            v.erase(std::remove_if(v.begin(), v.end(), [&](const FileEdit& e) { return e.time > t.doneAt; }), v.end());
+        if (v.size() > 300) v.erase(v.begin(), v.end() - 300);
+        return v;
+    };
+    auto edits = upTo(h.editsSince(t.convId, t.sentAt));
     if (!edits.empty() || t.done) t.files = std::move(edits);
+    auto reads = upTo(h.readsSince(t.convId, t.sentAt));
+    if (!reads.empty() || t.done) t.reads = std::move(reads);
 }
 
+namespace {
+// Documents (notes, plans, journaux) : modifiés par un autre agent, ils ne concernent une tâche que si elle les a lus.
+bool isDocumentPath(const std::string& p) {
+    std::string l = util::toLower(p);
+    for (const char* ext : {".md", ".markdown", ".txt", ".rst", ".adoc", ".org", ".log"})
+        if (util::endsWith(l, ext)) return true;
+    return false;
+}
+}  // namespace
+
+// Ce qu'un autre agent a modifié pendant la tâche : signalé seulement si la tâche a lu, modifié ou réservé ce fichier.
+// Le code modifié ailleurs (non lu) est rappelé à part, en une ligne : une passe de tests a pu porter dessus. Les
+// documents non lus sont tus. Retour d'AIDGE (17/12) : 02 était averti pour PISTES.md en ne touchant qu'à lire_dual.py.
 std::string Orchestrator::concurrentEditsNote(const OrchTask& t) const {
     if (t.sentAt <= 0) return {};
     const int64_t end = t.doneAt > 0 ? t.doneAt : std::numeric_limits<int64_t>::max();
     auto key = [](const std::string& p) { return util::toLower(p); };
-    std::vector<std::string> own;
-    for (auto& f : t.files) own.push_back(key(f.path));
-    std::vector<std::pair<std::string, std::string>> found;  // fichier, agents
+    std::vector<std::string> edited, read;
+    for (auto& f : t.files) edited.push_back(key(f.path));
+    for (auto& f : t.reads) read.push_back(key(f.path));
+    auto has = [](const std::vector<std::string>& v, const std::string& k) { return std::find(v.begin(), v.end(), k) != v.end(); };
+    auto reserved = [&](const std::string& p) {
+        for (auto& r : t.reserve)
+            if (pathMatchesPattern(r, p)) return true;
+        return false;
+    };
+    using Found = std::vector<std::pair<std::string, std::string>>;  // fichier, agents
+    Found touched, elsewhere;
+    auto add = [&](Found& list, const std::string& path, const std::string& agent) {
+        auto it = std::find_if(list.begin(), list.end(), [&](auto& p) { return key(p.first) == key(path); });
+        if (it == list.end()) list.push_back({path, agent});
+        else if (it->second.find(agent) == std::string::npos) it->second += ", " + agent;
+    };
     for (auto& o : tasks) {
         if (&o == &t || o.agent == t.agent) continue;
         for (auto& f : o.files) {
             if (f.time < t.sentAt || f.time > end) continue;
-            auto it = std::find_if(found.begin(), found.end(), [&](auto& p) { return key(p.first) == key(f.path); });
-            if (it == found.end()) found.push_back({f.path, o.agent});
-            else if (it->second.find(o.agent) == std::string::npos) it->second += ", " + o.agent;
+            const std::string k = key(f.path);
+            if (has(edited, k) || has(read, k) || reserved(f.path)) add(touched, f.path, o.agent);
+            else if (!isDocumentPath(f.path)) add(elsewhere, f.path, o.agent);
         }
     }
-    if (found.empty()) return {};
-    // Les fichiers que la tâche a elle-même modifiés d'abord : ce sont des conflits.
-    std::stable_partition(found.begin(), found.end(), [&](auto& p) {
-        return std::find(own.begin(), own.end(), key(p.first)) != own.end();
-    });
+    auto list = [&](const Found& v, size_t max, bool tag) {
+        std::string r;
+        const size_t shown = std::min<size_t>(v.size(), max);
+        for (size_t i = 0; i < shown; ++i) {
+            const std::string k = key(v[i].first);
+            std::string what = !tag ? std::string()
+                               : has(edited, k) ? ", modifié aussi par cette tâche"
+                               : has(read, k)   ? ", lu par cette tâche"
+                                                : ", réservé par cette tâche";
+            r += (i ? ", `" : "`") + v[i].first + "` (" + v[i].second + what + ")";
+        }
+        if (v.size() > shown) r += " et " + std::to_string(v.size() - shown) + " autre(s)";
+        return r;
+    };
+    // Les conflits (modifiés aussi par cette tâche) d'abord.
+    std::stable_partition(touched.begin(), touched.end(), [&](auto& p) { return has(edited, key(p.first)); });
     std::string r;
-    const size_t shown = std::min<size_t>(found.size(), 8);
-    for (size_t i = 0; i < shown; ++i) {
-        bool shared = std::find(own.begin(), own.end(), key(found[i].first)) != own.end();
-        r += (i ? ", `" : "`") + found[i].first + "` (" + found[i].second + (shared ? ", modifié aussi par cette tâche" : "") + ")";
-    }
-    if (found.size() > shown) r += " et " + std::to_string(found.size() - shown) + " autre(s)";
+    if (!touched.empty())
+        r += "**⚠ Modifiés par d'autres agents pendant cette tâche :** " + list(touched, 8, true) +
+             ". Ses tests et vérifications ont pu porter sur une version qui a changé depuis.\n";
+    if (!elsewhere.empty())
+        r += "_Code modifié ailleurs pendant la tâche (qu'elle n'a pas lu ; à considérer seulement si elle a lancé des "
+             "tests) : " + list(elsewhere, 4, false) + "._\n";
     return r;
+}
+
+std::string Orchestrator::reservationConflict(const OrchTask& t) const {
+    if (t.reserve.empty()) return {};
+    for (auto& o : tasks) {
+        if (&o == &t || !o.sent || o.done || o.reserve.empty()) continue;
+        for (auto& a : t.reserve)
+            for (auto& b : o.reserve)
+                if (pathPatternsOverlap(a, b)) return "`" + a + "` (réservé par " + o.agent + ")";
+    }
+    return {};
+}
+
+static std::string fileSlug(const std::string& s) {
+    std::string out;
+    for (unsigned char c : s) {
+        if (std::isalnum(c)) out += (char)std::tolower(c);
+        else if (!out.empty() && out.back() != '-') out += '-';
+    }
+    while (!out.empty() && out.back() == '-') out.pop_back();
+    if (out.size() > 40) out.resize(40);
+    return out.empty() ? std::string("x") : out;
+}
+
+// Dossier non versionné du projet (`_fond/`, `.claudedesk/comptes-rendus/`) : créé avec un .gitignore « * ».
+static bool ensureIgnoredDir(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (!std::filesystem::is_directory(dir, ec)) return false;
+    auto gi = dir / ".gitignore";
+    if (!std::filesystem::exists(gi, ec)) util::writeFileAtomic(gi, "*\n");
+    return true;
+}
+
+void Orchestrator::saveFullReport(OrchestratorHost& h, OrchTask& t) {
+    const std::string root = h.projectDir();
+    if (root.empty() || util::trim(t.report).empty()) return;
+    const std::string rel = ".claudedesk/comptes-rendus";
+    auto dir = util::pathFromUtf8(root) / ".claudedesk" / "comptes-rendus";
+    if (!ensureIgnoredDir(dir)) return;
+    std::string name = "c" + std::to_string(t.cycle) + "-" + fileSlug(t.agent) + "-" +
+                       std::to_string(t.doneAt > 0 ? t.doneAt : h.now()) + ".md";
+    std::string body = "# " + t.agent + " — cycle " + std::to_string(t.cycle) + "\n\n**Tâche :**\n\n" + t.task +
+                       "\n\n---\n\n" + t.report + "\n";
+    if (util::writeFileAtomic(dir / name, body)) t.reportFile = rel + "/" + name;
+}
+
+int Orchestrator::jobsRunning() const {
+    int n = 0;
+    for (auto& j : jobs)
+        if (j.running()) ++n;
+    return n;
+}
+
+bool Orchestrator::jobNews() const {
+    for (auto& j : jobs)
+        if (!j.running() && !j.reported) return true;
+    return false;
+}
+
+// Interpréteur des tâches de fond : bash (Git Bash sous Windows, celui de Claude Code), sinon cmd.exe.
+static void jobShell(const std::string& command, const std::string& outAbs, std::string& exe,
+                     std::vector<std::string>& args) {
+    std::string out = outAbs;
+    std::replace(out.begin(), out.end(), '\\', '/');
+#ifdef _WIN32
+    std::vector<std::string> candidates;
+    if (const char* e = std::getenv("CLAUDE_CODE_GIT_BASH_PATH")) candidates.push_back(e);
+    candidates.push_back("C:/Program Files/Git/bin/bash.exe");
+    candidates.push_back("C:/Program Files (x86)/Git/bin/bash.exe");
+    for (auto& c : candidates) {
+        std::error_code ec;
+        if (!c.empty() && std::filesystem::exists(util::pathFromUtf8(c), ec)) {
+            exe = c;
+            args = {"-c", "{\n" + command + "\n} > \"" + out + "\" 2>&1"};
+            return;
+        }
+    }
+    std::string one;
+    for (auto& l : util::splitLines(command))
+        if (!util::trim(l).empty()) one += (one.empty() ? "" : " & ") + util::trim(l);
+    std::string win = outAbs;
+    std::replace(win.begin(), win.end(), '/', '\\');
+    exe = "cmd.exe";
+    args = {"/d", "/s", "/c", "(" + one + ") > \"" + win + "\" 2>&1"};
+#else
+    exe = "/bin/sh";
+    args = {"-c", "{\n" + command + "\n} > \"" + out + "\" 2>&1"};
+#endif
+}
+
+void Orchestrator::startJob(OrchestratorHost& h, const JobRequest& req) {
+    changed = true;
+    const std::string first = util::firstLine(req.command, 100);
+    if (!settings.backgroundJobs) {
+        teamNotes_.push_back("@@TACHE_DE_FOND refusée : l'humain n'a pas activé les tâches de fond pour ce projet. Confie "
+                             "la commande à un agent.");
+        return;
+    }
+    CommandRunner* r = h.gitRunner();
+    const std::string root = h.projectDir();
+    if (!r || root.empty()) {
+        teamNotes_.push_back("Tâche de fond impossible (dossier du projet inconnu) : `" + first + "`.");
+        return;
+    }
+    if (jobsRunning() >= 3) {
+        teamNotes_.push_back("Tâche de fond refusée (3 tournent déjà) : `" + first + "`. Relance-la quand l'une aura fini.");
+        return;
+    }
+    std::string agent, dir = root;
+    if (!util::trim(req.agent).empty()) {
+        std::vector<std::string> names;
+        for (auto& a : h.agents()) names.push_back(a.name);
+        int idx = matchAgent(req.agent, names);
+        if (idx < 0) {
+            teamNotes_.push_back("Tâche de fond refusée : agent inconnu « " + req.agent + " » (sans agent, elle tourne à "
+                                 "la racine du projet).");
+            return;
+        }
+        agent = names[idx];
+        if (isolationOn(h))
+            if (const AgentLane* l = integ.findLane(agent); l && l->prepared) dir = integ.agentWorkDir(agent);
+    }
+    auto outDir = util::pathFromUtf8(root) / "_fond";
+    if (!ensureIgnoredDir(outDir)) {
+        teamNotes_.push_back("Tâche de fond impossible : dossier `_fond/` non créé.");
+        return;
+    }
+    BackgroundJob j;
+    j.id = ++jobSeq;
+    j.agent = agent;
+    j.command = req.command;
+    j.dir = dir;
+    j.timeoutMinutes = req.timeoutMinutes > 0 ? req.timeoutMinutes : std::max(1, settings.jobTimeoutHours) * 60;
+    const std::string file = std::to_string(j.id) + "-" + fileSlug(agent.empty() ? first : agent) + ".log";
+    j.output = "_fond/" + file;
+    std::string exe;
+    std::vector<std::string> args;
+    jobShell(req.command, util::pathToUtf8(outDir / file), exe, args);
+    j.op = r->start(exe, args, dir, j.timeoutMinutes * 60);
+    j.startedAt = h.now();
+    addLog(&h, "⚙ Tâche de fond n° " + std::to_string(j.id) + (agent.empty() ? "" : " (" + agent + ")") + " lancée : " +
+                   first + " → " + j.output,
+           true);
+    jobs.push_back(std::move(j));
+}
+
+void Orchestrator::tickJobs(OrchestratorHost& h) {
+    CommandRunner* r = nullptr;
+    for (auto& j : jobs) {
+        if (!j.running()) continue;
+        if (j.op < 0) {  // suivi perdu (ClaudeDesk relancé, orchestration rechargée)
+            j.endedAt = h.now();
+            j.error = "suivi perdu (ClaudeDesk relancé ou orchestration rechargée) : la commande a pu être arrêtée ; "
+                      "vérifie sa sortie";
+            changed = true;
+            continue;
+        }
+        if (!r) r = h.gitRunner();
+        if (!r) return;
+        CommandResult res;
+        if (!r->poll(j.op, res)) continue;
+        j.op = -1;
+        j.endedAt = h.now();
+        j.exitCode = res.exitCode;
+        j.error = res.error;
+        // Dernières lignes de la sortie (le fichier, la commande y écrit tout).
+        std::string text;
+        const std::string root = h.projectDir();
+        if (!root.empty()) util::readFile(util::pathFromUtf8(root) / util::pathFromUtf8(j.output), text);
+        if (text.size() > 4000) text = text.substr(utf8Start(text, text.size() - 4000));
+        auto lines = util::splitLines(text);
+        std::string tail;
+        for (size_t i = lines.size() > 15 ? lines.size() - 15 : 0; i < lines.size(); ++i) tail += lines[i] + "\n";
+        j.tail = util::trim(tail);
+        changed = true;
+        const bool ok = j.error.empty() && j.exitCode == 0;
+        addLog(&h, std::string(ok ? "✓" : "⚠") + " Tâche de fond n° " + std::to_string(j.id) + " terminée" +
+                       (j.error.empty() ? " (code " + std::to_string(j.exitCode) + ")" : " : " + j.error) + " en " +
+                       util::humanDuration(j.endedAt - j.startedAt) + ".",
+               !ok);
+    }
+}
+
+std::string Orchestrator::jobsSection(int64_t now, bool running) const {
+    std::string r;
+    for (auto& j : jobs) {
+        if (running != j.running() || (!running && j.reported)) continue;
+        const std::string who = j.agent.empty() ? std::string("racine du projet") : j.agent;
+        if (running) {
+            int64_t mins = j.startedAt > 0 && now > j.startedAt ? (now - j.startedAt) / 60 : 0;
+            r += "- n° " + std::to_string(j.id) + " (" + who + ") — depuis " + std::to_string(mins) + " min : `" +
+                 util::firstLine(j.command, 120) + "` ; sortie `" + j.output + "`\n";
+            continue;
+        }
+        const bool ok = j.error.empty() && j.exitCode == 0;
+        r += "### Tâche de fond n° " + std::to_string(j.id) + " (" + who + ") — " +
+             (ok ? std::string("terminée (code 0)")
+                 : j.error.empty() ? "ÉCHEC (code " + std::to_string(j.exitCode) + ")" : "ÉCHEC : " + j.error) +
+             " en " + util::humanDuration(std::max<int64_t>(0, j.endedAt - j.startedAt)) + "\n`" +
+             util::firstLine(j.command, 160) + "`\nSortie complète : `" + j.output + "`" +
+             (j.tail.empty() ? std::string(" (vide)\n") : ", dernières lignes :\n```\n" + j.tail + "\n```\n") + "\n";
+    }
+    if (r.empty()) return r;
+    return running ? "## Tâches de fond toujours en cours\n" + r + "\n" : "## Tâches de fond terminées\n" + r;
 }
 
 // Compte rendu intermédiaire utile : quelque chose de neuf à rapporter, rien en file (une place libre serait
@@ -3874,18 +4729,21 @@ bool Orchestrator::partialReportUseful(OrchestratorHost& h) const {
     if (settings.localModes.mode == EconomyMode::UltraLow && pacer.active() && lastPacer.state != PacerState::Below)
         return false;
     if (settings.maxCycles > 0 && cycle >= settings.maxCycles) return false;
-    bool fresh = false;
+    bool fresh = jobNews();
     int running = 0;
     std::vector<std::string> busyAgents;
+    bool working = false;
     for (auto& t : tasks) {
-        if (t.done && !t.reported) fresh = true;
-        if (!t.done && !t.sent) return false;  // en file
+        // Travail d'un super agent (forParent) : il en reçoit les comptes rendus, mais il occupe des places.
+        if (t.done && !t.reported && !t.forParent) fresh = true;
+        if (!t.done && !t.sent && !t.forParent) return false;  // en file
         if (!t.done && t.sent) {
-            ++running;
+            working = true;
+            if (!t.mission) ++running;  // un super agent ne prend pas de place
             if (std::find(busyAgents.begin(), busyAgents.end(), t.agent) == busyAgents.end()) busyAgents.push_back(t.agent);
         }
     }
-    if (!fresh || running == 0 || running >= std::max(1, settings.maxParallel)) return false;
+    if (!fresh || !working || running >= std::max(1, settings.maxParallel)) return false;
     return busyAgents.size() < h.agents().size();
 }
 
@@ -3894,11 +4752,13 @@ bool Orchestrator::sendReport(OrchestratorHost& h, bool partial) {
     // Fichiers des tâches encore en cours : pour signaler ce qu'elles modifient sous les comptes rendus terminés.
     for (auto& t : tasks)
         if (t.sent && !t.done) refreshFiles(h, t);
+    for (auto& t : tasks)
+        if (t.done && !t.reported && !t.forParent && t.reportFile.empty()) saveFullReport(h, t);
     std::string report = buildReport(partial, h.now());
     ++reportsThisCycle_;
     std::string done;
     for (auto& t : tasks)
-        if (t.done && !t.reported) done += (done.empty() ? "" : ", ") + t.agent;
+        if (t.done && !t.reported && !t.forParent) done += (done.empty() ? "" : ", ") + t.agent;
     markReported();
     if (partial)
         addLog(&h, "Compte rendu intermédiaire (" + done + ") envoyé à l'orchestrateur ; " +
@@ -3918,6 +4778,17 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
         return;
     }
     if (pushOp_ >= 0) return;  // son résultat part avec ce compte rendu
+    // Plus aucun agent au travail, mais une tâche de fond tourne : le compte rendu attend sa fin, sauf s'il y a du neuf
+    // (tâche d'agent terminée, tâche de fond finie) — le cerveau peut alors relancer l'équipe pendant qu'elle tourne.
+    if (jobsRunning() > 0) {
+        bool fresh = jobNews() || !teamNotes_.empty();
+        for (auto& t : tasks)
+            if (t.done && !t.reported && !t.forParent) fresh = true;
+        if (!fresh) return;
+        if (!finalRequested_ && !usageOk(h)) return;
+        sendReport(h, true);
+        return;
+    }
     // Le plafond du compte passe avant le budget : il suspend (reprise à la prochaine session) sans faire conclure.
     if (!finalRequested_ && !usageOk(h)) return;
     if (exhausted()) {
@@ -3931,6 +4802,7 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
     } else if (settings.maxCycles > 0 && cycle >= settings.maxCycles) {
         pauseFrom(OrchState::Working,
                   "nombre maximal de cycles atteint (" + std::to_string(settings.maxCycles) + ") — augmentez-le puis reprenez", &h);
+        cyclePause_ = true;
         return;
     }
     if (!finalRequested_ && !usageOk(h)) return;
@@ -3943,7 +4815,7 @@ std::string Orchestrator::rotationReasonFor(const ParticipantStatus& st, const s
     bool brain = convId == brainConvId;
     auto it = convTasks_.find(convId);
     int n = it == convTasks_.end() ? 0 : it->second;
-    return rotationReason(settings, st, n, brain, now, cacheTtlSeconds(), nextModel, nextEffort);
+    return rotationReason(settings, st, n, brain, now, cacheTtlSeconds(brain), nextModel, nextEffort);
 }
 
 std::string Orchestrator::holdChatForRotation(OrchestratorHost& h) {
@@ -4029,18 +4901,35 @@ json Orchestrator::toJson() const {
                       {"claudeAttempts", t.claudeAttempts}, {"frozenAtSend", t.frozenAtSend}, {"usageAtSend", t.usageAtSend},
                       {"lastFailure", t.lastFailure}, {"integrating", t.integrating}, {"fixRounds", t.fixRounds}, {"isolated", t.isolated},
                       {"tests", t.tests}, {"integNote", t.integNote}, {"priorReport", t.priorReport},
-                      {"branch", t.branch}, {"lane", t.lane}, {"account", t.account}, {"freeAccount", t.freeAccount}});
+                      {"branch", t.branch}, {"lane", t.lane}, {"account", t.account}, {"freeAccount", t.freeAccount},
+                      {"reserve", t.reserve}, {"reportFile", t.reportFile}});
+        if (t.mission)
+            jt.back().update({{"mission", true}, {"awaiting", t.awaiting}, {"rounds", t.rounds},
+                              {"superNudges", t.superNudges}, {"closing", t.closing}, {"subTasks", t.subTasks},
+                              {"billed", t.billed}, {"superMsg", t.superMsg}, {"superNote", t.superNote},
+                              {"outbox", t.outbox}});
+        if (!t.parent.empty()) jt.back().update({{"parent", t.parent}, {"forParent", t.forParent}});
         json jf = json::array();
         for (auto& f : t.files) jf.push_back({f.path, f.time});
         if (!jf.empty()) jt.back()["files"] = jf;
     }
+    json jj = json::array();
+    for (auto& j : jobs)
+        jj.push_back({{"id", j.id}, {"agent", j.agent}, {"command", j.command}, {"dir", j.dir}, {"output", j.output},
+                      {"timeoutMinutes", j.timeoutMinutes}, {"startedAt", j.startedAt}, {"endedAt", j.endedAt},
+                      {"exitCode", j.exitCode}, {"error", j.error}, {"tail", j.tail}, {"reported", j.reported}});
     json jl = json::array();
     for (auto& l : log) jl.push_back({{"t", l.time}, {"text", l.text}, {"important", l.important}});
     json jq = json::array();
     for (auto& q : questions)
         jq.push_back({{"title", q.title}, {"text", q.text}, {"options", q.options}, {"suggestions", q.suggestions}});
     json ja = json::array();
-    for (auto& a : pendingAgents) ja.push_back({{"name", a.name}, {"notes", a.notes}});
+    for (auto& a : pendingAgents) {
+        ja.push_back({{"name", a.name}, {"notes", a.notes}});
+        if (a.super) ja.back().update({{"super", true}, {"team", a.team}});
+    }
+    json jsa = json::array();
+    for (auto& s : settings.superAgents) jsa.push_back({{"name", s.name}, {"team", s.team}});
     json jh = json::array();
     for (auto& q : qaHistory) jh.push_back({{"t", q.time}, {"q", q.question}, {"a", q.answer}});
     const auto& s = settings;
@@ -4051,7 +4940,15 @@ json Orchestrator::toJson() const {
               {"maxParallel", s.maxParallel},
               {"rollingReports", s.rollingReports},
               {"allowNewAgents", s.allowNewAgents},
+              {"superAgents", jsa},
+              {"allowSuperAgents", s.allowSuperAgents},
+              {"maxSuperAgents", s.maxSuperAgents},
+              {"superMaxRounds", s.superMaxRounds},
+              {"superModel", s.superModel},
+              {"superEffort", s.superEffort},
               {"brainInterrupts", s.brainInterrupts},
+              {"backgroundJobs", s.backgroundJobs},
+              {"jobTimeoutHours", s.jobTimeoutHours},
               {"maxAgents", s.maxAgents},
               {"visualChecks", s.visualChecks}, {"projectKind", s.projectKind},
               {"browserAgents", s.browserAgents},
@@ -4078,6 +4975,7 @@ json Orchestrator::toJson() const {
               {"rotateWhenCold", s.rotateWhenCold},
               {"coldRotateTokens", s.coldRotateTokens},
               {"cacheTtlMinutes", s.cacheTtlMinutes},
+              {"brainLongCache", s.brainLongCache},
               {"rotateOnSwitch", s.rotateOnSwitch},
               {"switchRotateTokens", s.switchRotateTokens},
               {"brainReadOnly", s.brainReadOnly},
@@ -4098,6 +4996,7 @@ json Orchestrator::toJson() const {
             {"state", stateKey(state)},
             {"resumeState", stateKey(resumeState_)},
             {"pauseReason", pauseReason},
+            {"pauseDeadline", pauseDeadline},
             {"cycle", cycle},
             {"runStartedAt", runStartedAt},
             {"pacer", pacer.toJson()},
@@ -4117,6 +5016,8 @@ json Orchestrator::toJson() const {
             {"brainRefresh", brainRefresh_},
             {"agentConv", agentConv},
             {"tasks", jt},
+            {"jobs", jj},
+            {"jobSeq", jobSeq},
             {"log", jl},
             {"finalSummary", finalSummary},
             {"humanQuestion", humanQuestion},
@@ -4130,6 +5031,9 @@ json Orchestrator::toJson() const {
             {"localTaskDone", localTaskDone},
             {"brainTurnsAtSend", brainTurnsAtSend_},
             {"draining", draining_},
+            {"cyclePause", cyclePause_},
+            {"pausedDirectivesTurn", pausedDirectivesTurn_},
+            {"pausedDirectives", pausedDirectives_},
             {"brainResend", brainResend_},
             {"resumeOnLaunch", resumeOnLaunch},
             {"brainSeenTurns", brainSeenTurns_},
@@ -4150,7 +5054,23 @@ void Orchestrator::fromJson(const json& j) {
     st.maxParallel = s.value("maxParallel", st.maxParallel);
     st.rollingReports = s.value("rollingReports", st.rollingReports);
     st.allowNewAgents = s.value("allowNewAgents", st.allowNewAgents);
+    st.superAgents.clear();
+    for (auto& js : s.value("superAgents", json::array())) {
+        if (!js.is_object()) continue;
+        SuperAgentDef d;
+        d.name = js.value("name", std::string());
+        for (auto& m : js.value("team", json::array()))
+            if (m.is_string()) d.team.push_back(m.get<std::string>());
+        if (!d.name.empty()) st.superAgents.push_back(std::move(d));
+    }
+    st.allowSuperAgents = s.value("allowSuperAgents", st.allowSuperAgents);
+    st.maxSuperAgents = std::max(0, s.value("maxSuperAgents", st.maxSuperAgents));
+    st.superMaxRounds = std::max(1, s.value("superMaxRounds", st.superMaxRounds));
+    st.superModel = s.value("superModel", st.superModel);
+    st.superEffort = s.value("superEffort", st.superEffort);
     st.brainInterrupts = s.value("brainInterrupts", st.brainInterrupts);
+    st.backgroundJobs = s.value("backgroundJobs", st.backgroundJobs);
+    st.jobTimeoutHours = std::max(1, s.value("jobTimeoutHours", st.jobTimeoutHours));
     st.maxAgents = std::max(0, s.value("maxAgents", st.maxAgents));
     st.visualChecks = s.value("visualChecks", st.visualChecks);
     st.projectKind = s.value("projectKind", st.projectKind);
@@ -4185,6 +5105,7 @@ void Orchestrator::fromJson(const json& j) {
     if (j.value("version", 0) < 3 && st.coldRotateTokens == 80000) st.coldRotateTokens = OrchestratorSettings{}.coldRotateTokens;
     if (j.value("version", 0) < 4 && st.rotateAtTokens == 120000) st.rotateAtTokens = OrchestratorSettings{}.rotateAtTokens;
     st.cacheTtlMinutes = s.value("cacheTtlMinutes", st.cacheTtlMinutes);
+    st.brainLongCache = s.value("brainLongCache", st.brainLongCache);
     st.rotateOnSwitch = s.value("rotateOnSwitch", st.rotateOnSwitch);
     st.switchRotateTokens = s.value("switchRotateTokens", st.switchRotateTokens);
     st.brainReadOnly = s.value("brainReadOnly", st.brainReadOnly);
@@ -4209,6 +5130,7 @@ void Orchestrator::fromJson(const json& j) {
     state = stateFromKey(j.value("state", std::string("idle")));
     resumeState_ = stateFromKey(j.value("resumeState", std::string("idle")));
     pauseReason = j.value("pauseReason", std::string());
+    pauseDeadline = j.value("pauseDeadline", (int64_t)0);
     cycle = j.value("cycle", 0);
     spentUsd = j.value("spentUsd", 0.0);
     brainSpentUsd = j.value("brainSpentUsd", 0.0);
@@ -4291,7 +5213,43 @@ void Orchestrator::fromJson(const json& j) {
         for (auto& f : jt.value("files", json::array()))
             if (f.is_array() && f.size() == 2 && f[0].is_string() && f[1].is_number_integer())
                 t.files.push_back({f[0].get<std::string>(), f[1].get<int64_t>()});
+        for (auto& f : jt.value("reserve", json::array()))
+            if (f.is_string()) t.reserve.push_back(f.get<std::string>());
+        t.reportFile = jt.value("reportFile", "");
+        t.mission = jt.value("mission", false);
+        t.awaiting = jt.value("awaiting", false);
+        t.rounds = jt.value("rounds", 0);
+        t.superNudges = jt.value("superNudges", 0);
+        t.closing = jt.value("closing", false);
+        t.subTasks = jt.value("subTasks", 0);
+        t.billed = jt.value("billed", 0.0);
+        t.superMsg = jt.value("superMsg", "");
+        t.superNote = jt.value("superNote", "");
+        t.outbox = jt.value("outbox", "");
+        t.parent = jt.value("parent", "");
+        t.forParent = jt.value("forParent", false);
         tasks.push_back(std::move(t));
+    }
+    jobs.clear();
+    jobSeq = j.value("jobSeq", 0);
+    for (auto& jj : j.value("jobs", json::array())) {
+        if (!jj.is_object()) continue;
+        BackgroundJob b;
+        b.id = jj.value("id", 0);
+        b.agent = jj.value("agent", "");
+        b.command = jj.value("command", "");
+        b.dir = jj.value("dir", "");
+        b.output = jj.value("output", "");
+        b.timeoutMinutes = jj.value("timeoutMinutes", 0);
+        b.startedAt = jj.value("startedAt", (int64_t)0);
+        b.endedAt = jj.value("endedAt", (int64_t)0);
+        b.exitCode = jj.value("exitCode", -1);
+        b.error = jj.value("error", "");
+        b.tail = jj.value("tail", "");
+        b.reported = jj.value("reported", false);
+        b.op = -1;  // une commande en cours n'est plus suivie : tickJobs le signale
+        jobSeq = std::max(jobSeq, b.id);
+        jobs.push_back(std::move(b));
     }
     log.clear();
     for (auto& jl : j.value("log", json::array()))
@@ -4313,7 +5271,13 @@ void Orchestrator::fromJson(const json& j) {
     questionSeq = j.value("questionSeq", 0);
     pendingAgents.clear();
     for (auto& ja : j.value("pendingAgents", json::array()))
-        if (ja.is_object()) pendingAgents.push_back({ja.value("name", std::string()), ja.value("notes", std::string())});
+        if (ja.is_object()) {
+            NewAgent a{ja.value("name", std::string()), ja.value("notes", std::string())};
+            a.super = ja.value("super", false);
+            for (auto& m : ja.value("team", json::array()))
+                if (m.is_string()) a.team.push_back(m.get<std::string>());
+            pendingAgents.push_back(std::move(a));
+        }
     teamNotes_.clear();
     for (auto& n : j.value("teamNotes", json::array()))
         if (n.is_string()) teamNotes_.push_back(n.get<std::string>());
@@ -4330,6 +5294,11 @@ void Orchestrator::fromJson(const json& j) {
         qaHistory.push_back({jh.value("t", (int64_t)0), jh.value("q", std::string()), jh.value("a", std::string())});
     brainTurnsAtSend_ = j.value("brainTurnsAtSend", 0);
     draining_ = j.value("draining", false);
+    // Sauvegardes d'avant le drapeau : la raison de la pause dit s'il s'agit du plafond de cycles.
+    cyclePause_ = j.value("cyclePause", util::startsWith(j.value("pauseReason", std::string()), "nombre maximal de cycles"));
+    pausedDirectivesTurn_ = j.value("pausedDirectivesTurn", -1);
+    pausedDirectives_ = j.value("pausedDirectives", std::string());
+    if (pausedDirectives_.empty()) pausedDirectivesTurn_ = -1;
     brainResend_ = j.value("brainResend", false);
     resumeOnLaunch = j.value("resumeOnLaunch", false);
     brainSeenTurns_ = j.value("brainSeenTurns", -1);

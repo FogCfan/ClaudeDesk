@@ -24,6 +24,8 @@ struct DesignAgent {
     std::string model = "sonnet";
     std::string effort = "medium";
     bool browser = false;  // équipé du navigateur (Claude in Chrome)
+    // Super agent : les agents qu'il dirige (vide = agent ordinaire). Il coordonne sa sous-équipe sans rien réaliser.
+    std::vector<std::string> leads;
 };
 
 struct ProjectDesign {

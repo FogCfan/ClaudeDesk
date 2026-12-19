@@ -39,14 +39,18 @@ struct Settings {
     std::vector<PromptPreset> promptPresets;
 
     // Éditeur / affichage
-    float fontSize = 18.0f;
+    float fontSize = 17.0f;             // ≈ 13 px CSS en Segoe UI : la taille de VS Code
     // Polices fournies avec ClaudeDesk (dossier fonts/) : interface "plex" (IBM Plex Sans), "noto", "inter", ou
-    // "system" (Segoe UI…) ; code "jetbrains" ou "system" (Consolas…).
+    // "system" (Segoe UI…) ; code "jetbrains" ou "system" (Consolas…). Sous Windows, défaut = Segoe UI, comme VS Code.
+#ifdef _WIN32
+    std::string uiFont = "system";
+#else
     std::string uiFont = "plex";
+#endif
     std::string monoFont = "jetbrains";
     // Densité du texte (ImFontConfig::RasterizerMultiply) : > 1 épaissit les traits fins, plus net sur fond sombre.
-    float fontWeight = 1.3f;
-    int fontsVersion = 2;               // migrations des réglages de police (voir Settings::load)
+    float fontWeight = 1.15f;
+    int fontsVersion = 3;               // migrations des réglages de police (voir Settings::load)
     float uiScale = 1.0f;
     int theme = 0;                      // 0 sombre, 1 clair, 2 crépuscule
     bool compactUi = false;             // densité compacte (marges et espacements réduits)

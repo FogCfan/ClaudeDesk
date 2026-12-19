@@ -6,3 +6,4 @@ screenshots/
 .claude/settings.local.json
 
 docs/multi-fournisseurs/banc/faux_fournisseur.log
+__pycache__/
