@@ -1,4 +1,5 @@
 // Barre de menus, barre d'état, fenêtres d'aide et journal.
+#include <array>
 #include <cmath>
 
 #include <SDL3/SDL.h>
@@ -21,6 +22,16 @@ void App::drawMenuBar() {
     {
         ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
         menuBarRect_[0] = p.x, menuBarRect_[1] = p.y, menuBarRect_[2] = p.x + sz.x, menuBarRect_[3] = p.y + sz.y;
+        // Icône de l'application en tête de la barre (elle déplace la fenêtre, comme le reste de la barre de titre).
+        titleDrag_[0][0] = titleDrag_[0][1] = titleDrag_[1][0] = titleDrag_[1][1] = 0;
+        if (SDL_Texture* icon = appIconTexture()) {
+            float pad = std::round(sz.y * 0.08f), side = sz.y - 2 * pad;
+            ImVec2 at(ImGui::GetCursorScreenPos().x, p.y + pad);
+            ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)icon, at, ImVec2(at.x + side, at.y + side));
+            ImGui::SetCursorScreenPos(ImVec2(at.x + side + ImGui::GetStyle().ItemSpacing.x, ImGui::GetCursorScreenPos().y));
+            titleDrag_[0][0] = p.x;
+            titleDrag_[0][1] = at.x + side;
+        }
     }
     if (ImGui::BeginMenu("Fichier")) {
         if (ImGui::MenuItem("Nouvelle conversation", "Ctrl+N")) newConversation(nullptr);
@@ -30,6 +41,15 @@ void App::drawMenuBar() {
             showHistory_ = true;
             histProjects_ = claude::listHistoryProjects();
         }
+        // Transfert entre machines : projet + fichiers modifiés par les agents + sessions Claude Code (TransferPanel.cpp)
+        if (ImGui::BeginMenu("Exporter un projet", !workspace_.projects().empty())) {
+            for (auto& p : workspace_.projects())
+                if (ImGui::MenuItem(p->name.c_str())) openProjectExport(p.get());
+            ImGui::EndMenu();
+        }
+        if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("Exporter un projet", ImGuiPopupFlags_AnyPopupId))
+            ImGui::SetTooltip("Archive .zip pour continuer le projet sur une autre machine");
+        if (ImGui::MenuItem("Importer un projet…")) openProjectImport();
         ImGui::Separator();
         if (ImGui::MenuItem("Tout enregistrer", "Ctrl+S")) {
             saveAll();
@@ -192,6 +212,8 @@ void App::drawMenuBar() {
         ImGui::EndMenu();
     }
     drawPageSwitch();
+    const float dragFrom = ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x;
+    const float controlsW = windowControlsWidth();
 
     // À droite : choix de la facturation (cockpit, quand une clé API existe) + rappel de l'usage
     // (session de 5 h avec l'abonnement, crédit / dépenses avec la clé API).
@@ -208,9 +230,15 @@ void App::drawMenuBar() {
         ringW = lhR + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(fiveBuf).x;
     }
     const float rightW = ringW + (showSwitch ? billingSwitchWidth() + (ringW > 0 ? gapR : 0) : 0);
-    if (rightW > 0)
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + gapR,
-                                 ImGui::GetWindowWidth() - rightW - ImGui::GetStyle().WindowPadding.x - 6));
+    float dragTo = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - controlsW;
+    if (rightW > 0) {
+        const float x = std::max(ImGui::GetCursorPosX() + gapR,
+                                 ImGui::GetWindowWidth() - controlsW - rightW - ImGui::GetStyle().WindowPadding.x - 6);
+        ImGui::SameLine(x);
+        dragTo = ImGui::GetWindowPos().x + x - gapR * 0.5f;
+    }
+    titleDrag_[1][0] = dragFrom;
+    titleDrag_[1][1] = std::max(dragFrom, dragTo);
     if (showSwitch) {
         drawBillingSwitch();
         if (ringW > 0) ImGui::SameLine(0, gapR);
@@ -233,7 +261,60 @@ void App::drawMenuBar() {
                                   : "");
         if (ImGui::IsItemClicked()) showUsage_ = true;
     }
+    if (controlsW > 0) {
+        ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
+        drawWindowControls(p.x + sz.x, p.y, p.y + sz.y);
+    }
     ImGui::EndMainMenuBar();
+}
+
+float App::windowControlsWidth() const {
+    return customTitleBar_ ? 3 * std::round(46 * dpiScale_) : 0;
+}
+
+// Réduire / agrandir-restaurer / fermer, à droite de la barre de menus (barre de titre intégrée, Windows).
+void App::drawWindowControls(float barX1, float barY0, float barY1) {
+    const float bw = std::round(46 * dpiScale_), h = barY1 - barY0;
+    const float s = std::round(5 * dpiScale_);                  // demi-côté des glyphes (10 px à 100 %)
+    const float th = std::max(1.0f, std::round(dpiScale_));     // épaisseur des traits
+    const bool maxed = SDL_GetWindowFlags(window_) & SDL_WINDOW_MAXIMIZED;
+    const char* tips[3] = {"Réduire", maxed ? "Restaurer" : "Agrandir", "Fermer"};
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float x = barX1 - 3 * bw;
+    for (int i = 0; i < 3; ++i, x += bw) {
+        ImGui::SetCursorScreenPos(ImVec2(x, barY0));
+        ImGui::PushID(i);
+        const bool clicked = ImGui::InvisibleButton("##fenetre", ImVec2(bw, h));
+        ImGui::PopID();
+        const bool hov = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+        if (hov) ImGui::SetItemTooltip("%s", tips[i]);
+        if (hov || held)
+            dl->AddRectFilled(ImVec2(x, barY0), ImVec2(x + bw, barY1),
+                              i == 2 ? IM_COL32(232, 17, 35, held ? 190 : 255)
+                                     : ImGui::GetColorU32(held ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered));
+        const ImU32 c = i == 2 && (hov || held) ? IM_COL32_WHITE : ImGui::GetColorU32(ImGuiCol_Text);
+        const float cx = std::floor(x + bw * 0.5f) + 0.5f, cy = std::floor(barY0 + h * 0.5f) + 0.5f;
+        if (i == 0) {
+            dl->AddLine(ImVec2(cx - s, cy), ImVec2(cx + s, cy), c, th);
+        } else if (i == 1 && !maxed) {
+            dl->AddRect(ImVec2(cx - s, cy - s), ImVec2(cx + s, cy + s), c, 0, 0, th);
+        } else if (i == 1) {  // restaurer : deux fenêtres décalées
+            const float o = std::round(2 * dpiScale_);
+            dl->AddRect(ImVec2(cx - s, cy - s + o), ImVec2(cx + s - o, cy + s), c, 0, 0, th);
+            dl->AddPolyline(std::array<ImVec2, 4>{ImVec2(cx - s + o, cy - s + o), ImVec2(cx - s + o, cy - s),
+                                                 ImVec2(cx + s, cy - s), ImVec2(cx + s, cy + s - o)}.data(),
+                            4, c, 0, th);
+            dl->AddLine(ImVec2(cx + s, cy + s - o), ImVec2(cx + s - o, cy + s - o), c, th);
+        } else {
+            dl->AddLine(ImVec2(cx - s, cy - s), ImVec2(cx + s, cy + s), c, th);
+            dl->AddLine(ImVec2(cx - s, cy + s), ImVec2(cx + s, cy - s), c, th);
+        }
+        if (clicked) {
+            if (i == 0) SDL_MinimizeWindow(window_);
+            else if (i == 1) maxed ? SDL_RestoreWindow(window_) : SDL_MaximizeWindow(window_);
+            else requestQuit();
+        }
+    }
 }
 
 void App::drawStatusBar() {

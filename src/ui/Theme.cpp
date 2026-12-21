@@ -113,7 +113,7 @@ void applyTheme(ThemeId id, float scale, bool compact) {
         p.diffDel = rgb(240, 110, 100);
         ImVec4 bg = dusk ? rgb(28, 25, 36) : rgb(27, 26, 25);
         ImVec4 bg2 = dusk ? rgb(34, 30, 44) : rgb(33, 32, 30);
-        c[ImGuiCol_Text] = rgb(236, 232, 226);
+        c[ImGuiCol_Text] = rgb(206, 202, 196);  // gris clair, à la manière de VS Code (#CCCCCC), à peine chaud
         c[ImGuiCol_TextDisabled] = p.dim;
         c[ImGuiCol_WindowBg] = bg;
         c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);

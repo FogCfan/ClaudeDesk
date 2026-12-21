@@ -204,6 +204,11 @@ std::vector<claude::EnvOverride> App::sessionEnvironment(claude::ClaudeSession& 
         toast(err, true);
     }
     s.accountLabel = d.account == prov::kDefaultClaudeAccount ? std::string() : hub_.accountName(d.account);
+    // Clé API : le cerveau de l'orchestrateur garde son cache 1 h (voir OrchestratorSettings::brainLongCache).
+    // Variable vérifiée dans le CLI : « Unset = automatic: 1 hour on a Claude subscription […], 5 minutes on an API key ».
+    if (apiBilling() && d.account == prov::kDefaultClaudeAccount && orch_ && orch_->settings.brainLongCache &&
+        isOrchBrain(s.localId))
+        env.push_back({"CLAUDE_CODE_PROMPT_CACHE_TTL", std::string("1h")});
     return env;
 }
 
@@ -272,6 +277,23 @@ void App::routeOneShot(claude::OneShot& j, prov::Role role, const std::string& m
     j.extraEnv = hub_.environmentFor(d, key, j.label);
     j.account = d.viaGateway ? key : d.account;  // passerelle : la route, pour retrouver le compte qui a servi
     hub_.logDecision(j.label, d, t);
+}
+
+// Appel servi par un autre compte qui traîne (ou attendu d'urgence par l'orchestrateur) : il repart sur Claude.
+bool App::moveOneShotToClaude(claude::OneShot& j, const std::string& why) {
+    if (j.finished() || j.account.empty()) return false;
+    const int64_t t = util::nowUnix();
+    if (util::startsWith(j.account, "oneshot:")) hub_.releaseRoute(j.account);
+    hub_.logError(j.label, "repart sur Claude — " + why, t);
+    hub_.noteFallback();
+    return j.restartOnClaude();
+}
+
+// Délai des appels servis par un autre compte (récaps, synthèses) : au-delà, sur Claude.
+void App::tickOneShotFallbacks() {
+    for (auto& j : jobs_)
+        if (!j->finished() && !j->account.empty() && j->fallbackAfterSec > 0 && j->elapsedSec() > j->fallbackAfterSec)
+            moveOneShotToClaude(*j, "pas de réponse en " + std::to_string(j->fallbackAfterSec) + " s");
 }
 
 bool App::oneShotFinished(claude::OneShot& j) {
@@ -1290,7 +1312,8 @@ namespace app {
 // Orchestrateur
 // ===========================================================================================================
 
-void App::orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model) {
+void App::orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model,
+                             const std::vector<std::string>& avoid) {
     auto& s = *oc.session;
     if (!s.config.account.empty()) return;  // compte choisi à la main sur cette conversation : on le respecte
     prov::RouteRequest r = routeRequestFor(oc);
@@ -1299,6 +1322,12 @@ void App::orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool
     r.lane = lane;
     const int64_t t = util::nowUnix();
     prov::RouteDecision d = hub_.route(r, t);
+    // Compte constaté incapable de lancer des commandes, pour une tâche qui en demande : elle part sur Claude.
+    if ((lane.empty() || lane == "auto") && std::find(avoid.begin(), avoid.end(), d.account) != avoid.end()) {
+        r.lane = "claude";
+        d = hub_.route(r, t);
+        d.reason = "tâche à commandes : compte sans commandes écarté — " + d.reason;
+    }
     auto it = sessionRoutes_.find(s.localId);
     std::string before = it != sessionRoutes_.end() ? it->second.account : std::string(prov::kDefaultClaudeAccount);
     bool sameChain = it != sessionRoutes_.end() && it->second.chain == d.chain;
@@ -1313,8 +1342,9 @@ void App::orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool
         hub_.environmentFor(d, s.localId, s.title);  // même compte via la passerelle : la chaîne de secours est mise à jour
 }
 
-std::string App::orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount) const {
+std::string App::orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount, std::string* accountId) const {
     if (freeAccount) *freeAccount = false;
+    if (accountId) accountId->clear();
     auto it = sessionRoutes_.find(s.localId);
     std::string acc = it != sessionRoutes_.end() ? it->second.account : s.config.account;
     if (it != sessionRoutes_.end() && it->second.viaGateway) {
@@ -1322,6 +1352,7 @@ std::string App::orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount
         if (!serving.empty()) acc = serving;
     }
     if (acc.empty() || acc == prov::kDefaultClaudeAccount) return {};
+    if (accountId) *accountId = acc;
     const prov::Account* a = hub_.book().find(acc);
     if (!a) return acc;
     if (freeAccount) *freeAccount = a->plan == prov::PlanKind::Free || a->plan == prov::PlanKind::Local;

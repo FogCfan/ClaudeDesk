@@ -71,11 +71,11 @@ void App::tickAttention() {
             case OrchState::WaitingHuman: flash("page2", pal.warn, true); break;      // question pour vous
             case OrchState::Finished: flash("page2", pal.ok, true); break;            // bilan prêt
             case OrchState::UsagePause:
-            case OrchState::Paused: flash("page2", pal.warn, false); break;          // arrêt inattendu
+            case OrchState::Paused: flash("page2", pal.warn, orch_->cyclesExhausted()); break;  // arrêt ; plus de cycle = décision
             default: break;
         }
     }
-    if (orch_ && orch_->state != claude::OrchState::WaitingHuman && flashes_.count("page2") &&
+    if (orch_ && orch_->state != claude::OrchState::WaitingHuman && !orch_->cyclesExhausted() && flashes_.count("page2") &&
         flashes_["page2"].color.x == pal.warn.x && flashes_["page2"].sticky)
         clearFlash("page2");  // question répondue ailleurs (carte du tableau de bord…)
     prevOrchState_ = st;

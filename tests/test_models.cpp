@@ -42,6 +42,11 @@ TEST_CASE("accès aux modèles selon l'abonnement") {
     CHECK(book.usable("", "pro"));  // défaut
     CHECK(book.usable("fable", "max"));
     CHECK(book.blocked("pro") == std::vector<std::string>{"fable"});
+    // Clé API : tout se paie au jeton, rien n'est « hors abonnement » — même si le compte connecté est un Pro
+    // qui a déjà vu Fable refusé (observation faite sous « pro », elle ne vaut pas pour la clé).
+    book.record("fable", "pro", ModelAccess::NeedsCredits, 50);
+    CHECK(book.usable("fable", kApiKeyPlan));
+    CHECK(book.blocked(kApiKeyPlan).empty());
     // Observation : ne vaut que pour l'abonnement où elle a été faite
     book.record("opus", "max", ModelAccess::Unavailable, 100);
     CHECK_FALSE(book.usable("opus", "max"));

@@ -36,6 +36,8 @@ struct ImGuiContext;
 
 namespace app {
 
+struct TransferUi;  // TransferPanel.cpp
+
 // Cache de rendu d'une entrée (markdown analysé + hauteur mesurée).
 struct EntryCache {
     double appear = -1;   // 0 : à animer à la première apparition ; >0 : instant d'apparition ; -1 : pas d'animation
@@ -147,6 +149,8 @@ public:
     // Move : fenêtre déplacée (dessine à la cadence choisie).
     enum class LiveEvent { Tick, Resize, Move };
     void onLiveResize(uint32_t windowId, LiveEvent kind);
+    // Barre de titre intégrée : zone sous le pointeur (SDL_HitTestResult), appelée par SDL_SetWindowHitTest.
+    int titleHitTest(SDL_Window* win, int x, int y) const;
 
 private:
     // --- Cycle de vie ---
@@ -172,6 +176,13 @@ private:
     void drawAboutWindow();                   // AppMenus.cpp
     void drawLogWindow();                     // AppMenus.cpp
     void drawNewProjectPopup();               // WorkspacePanel.cpp
+    // Transfert de projets entre machines (TransferPanel.cpp, moteur workspace/ProjectTransfer) : fenêtres
+    // « Exporter le projet » (analyse puis archive .zip en arrière-plan) et « Importer un projet ».
+    // `autoPath` / `autoStart` : tests (--panel export:<zip>, import!:<zip>), sans boîte de dialogue ni clic.
+    void openProjectExport(ws::Folder* project, const std::string& autoPath = {});
+    void openProjectImport(const std::string& zip = {}, bool autoStart = false);
+    void drawTransferWindow();
+    void finishProjectImport();
     void drawWorkspacePanel();                // WorkspacePanel.cpp
     void drawFolderNode(ws::Folder* f);       // WorkspacePanel.cpp
     // Ligne d'une conversation. Session d'une suite : `session` = son rang (1 = la plus ancienne) sur `sessions` ;
@@ -271,6 +282,9 @@ private:
     void scriptDesignerExchangeTest();  // --panel designer:echange-cache
     void drawOrchestratorQuestion();
     void drawOrchestratorPauseNote();  // pause décidée par l'orchestrateur (@@PAUSE)
+    // Plus aucun cycle disponible, ou travail confié pendant une pause : rien ne part tant qu'on ne reprend pas.
+    void drawOrchestratorStalledNote();
+    void drawCycleCounter();  // « cycle 18 / 20 », en alerte au dernier cycle
     void drawOrchestratorSettings();
     // Modes d'économie (LocalModesPanel.cpp) : choix du mode, carte « Pilotage », réglages ; bilan de l'orchestration.
     void drawLocalModesChoice(bool settingsLink = true);
@@ -347,12 +361,17 @@ private:
     double thumbsSwept_ = 0;
     const AttachThumb* attachmentThumb(const claude::ImageAttachment& a);
     void sweepThumbs(bool all = false);
+    // Icône de l'application (PNG embarqué, ui/AppIconData.h) en tête de la barre de menus.
+    SDL_Texture* appIconTex_ = nullptr;
+    bool appIconFailed_ = false;
+    SDL_Texture* appIconTexture();
     // `remember` = false : ne pas ajouter le texte à l'historique des prompts (envois automatiques).
     bool sendText(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images = {},
                   bool remember = true);
     void pushActivity(const OpenConversation& oc, ActivityKind kind, const std::string& text);
     void focusConversation(int index);  // affiche la conversation dans le cockpit
-    void requestRecap(const std::string& convId);
+    // onClaude : récap attendu (rotation de contexte d'une orchestration) → jamais sur un compte gratuit.
+    void requestRecap(const std::string& convId, bool onClaude = false);
     void requestFolderRecap(ws::Folder* f);   // récaps manquants/périmés d'abord, puis synthèse
     void runFolderSynthesis(ws::Folder* f);
     void pumpFolderSyntheses();
@@ -393,12 +412,17 @@ private:
     OpenConversation* active();
     void openFolderDialog(std::function<void(const std::string&)> cb, const std::string& start = {});
     void openFileDialog(std::function<void(const std::vector<std::string>&)> cb);
+    // Boîte « Enregistrer sous » (`defaultPath` : dossier ou fichier proposé) et ouverture d'un seul fichier filtré.
+    void saveFileDialog(std::function<void(const std::string&)> cb, const std::string& defaultPath, const char* filterName,
+                        const char* filterPattern);
+    void openOneFileDialog(std::function<void(const std::string&)> cb, const char* filterName, const char* filterPattern);
 
     // --- Orchestrateur (OrchestratorPanel.cpp) ---
     friend class AppOrchHost;
     struct AgentView {                       // un agent de l'équipe, vu depuis l'interface
         std::string name, convId, label;
         std::string detail;                  // deuxième ligne : raison d'attente, file de fusion, vérification…
+        std::string role;                    // super agent (« dirige … ») ou membre d'une sous-équipe, "" sinon
         int64_t since = 0;                   // début de l'état affiché (durée), 0 = sans durée
         const char* icon = "·";
         ImVec4 color{0.5f, 0.5f, 0.5f, 1};
@@ -578,12 +602,16 @@ private:
     bool accountTurnFinished(claude::ClaudeSession& s);  // false = coût fictif (passerelle) : pas une dépense API
     void routeOneShot(claude::OneShot& j, prov::Role role, const std::string& model, bool confidential);
     bool oneShotFinished(claude::OneShot& j);            // idem pour les récaps, synthèses…
+    bool moveOneShotToClaude(claude::OneShot& j, const std::string& why);  // appel servi ailleurs → relancé sur Claude
+    void tickOneShotFallbacks();                          // OneShot::fallbackAfterSec dépassé → sur Claude
     void refreshAccountUsage(const std::string& accountId);
     bool folderConfidential(const ws::Folder* f) const;
     // Orchestrateur : choisit le compte d'une tâche (voie demandée, rôle) avant l'envoi ; relance la session si le
     // compte change. Compte servant (nom, gratuit ?) pour les comptes rendus ; note des voies pour le cerveau.
-    void orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model);
-    std::string orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount) const;
+    // `avoid` : comptes à écarter du routage automatique (constatés sans commandes, pour une tâche qui en demande).
+    void orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model,
+                            const std::vector<std::string>& avoid = {});
+    std::string orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount, std::string* accountId = nullptr) const;
     std::string orchLanesNote();
     std::string sessionAccountLabel(const claude::ClaudeSession& s) const;
     void drawAccountsPage();
@@ -701,6 +729,12 @@ private:
     bool showWelcomeModal_ = false;
     float editorRect_[4] = {0, 0, 0, 0};     // zone de l'éditeur (pour la visite guidée)
     float menuBarRect_[4] = {0, 0, 0, 0};
+    // Barre de titre intégrée (Windows) : fenêtre sans bordure, la barre de menus en tient lieu.
+    // Zones de la barre qui déplacent la fenêtre (x début, x fin), relevées à chaque image par drawMenuBar.
+    bool customTitleBar_ = false;
+    float titleDrag_[2][2] = {{0, 0}, {0, 0}};
+    float windowControlsWidth() const;
+    void drawWindowControls(float barX1, float barY0, float barY1);
     float statusBarRect_[4] = {0, 0, 0, 0};
     int editorRectFrame_ = -10;
     float aideMenuRect_[4] = {0, 0, 0, 0};
@@ -737,6 +771,7 @@ private:
     int configTab_ = -1;           // onglet à sélectionner dans Configuration
     bool openNewProject_ = false;
     bool resetLayout_ = false;
+    std::shared_ptr<TransferUi> transfer_;  // fenêtre de transfert de projet (TransferPanel.cpp), créée à la demande
 
     // Orchestrateur : une seule orchestration à la fois
     std::unique_ptr<claude::Orchestrator> orch_;

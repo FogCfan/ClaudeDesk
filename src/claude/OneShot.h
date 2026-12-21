@@ -1,6 +1,7 @@
 #pragma once
 // Appel ponctuel et asynchrone de Claude (sans outils, sans persistance) :
 // sert à générer les récaps de conversations et de dossiers.
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -28,11 +29,18 @@ public:
     std::string thinkingDisplay;
     std::vector<EnvOverride> extraEnv;  // compte d'IA (passerelle…) : environnement propre à ce processus
     std::string account;                // compte qui sert l'appel (journal, équivalent Claude)
+    // Servi par un autre compte (passerelle) : au-delà de ce délai, l'appel repart sur Claude (0 = jamais). Un
+    // fournisseur gratuit peut rester muet de longues minutes ; un récap attendu par l'orchestrateur le bloquait.
+    int fallbackAfterSec = 0;
 
     void cancel();  // arrête le processus ; onDone est appelé avec l'erreur « Annulé »
 
     bool start(const std::string& exe, const std::string& model, const std::string& prompt, const std::string& cwd);
-    void update();        // appelle onDone quand c'est fini
+    // Relance le même appel sans compte d'IA (extraEnv, account vidés) : sur Claude. onDone n'est pas appelé pour
+    // l'appel abandonné. Faux si l'appel est fini ou n'a jamais démarré.
+    bool restartOnClaude();
+    double elapsedSec() const;  // depuis le (dernier) démarrage
+    void update();              // appelle onDone quand c'est fini
     bool finished() const { return finished_; }
     bool ok() const { return ok_; }
     const std::string& result() const { return result_; }
@@ -41,6 +49,8 @@ public:
 
 private:
     std::unique_ptr<Process> process_;
+    std::string exe_, model_, prompt_, cwd_;  // pour restartOnClaude
+    std::chrono::steady_clock::time_point startedAt_{};
     std::string stdout_, stderr_;
     bool finished_ = false, ok_ = false;
     std::string result_, error_;

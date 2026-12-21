@@ -38,6 +38,7 @@ std::string humanDate(int64_t t);            // "04/11 10:12"
 std::string humanWhen(int64_t t);            // "aujourd'hui 02:10", "demain 07:00", "hier 23:10", "ven. 28/11 07:00"
 int localMinuteOfDay(int64_t t);             // heure locale en minutes depuis minuit (0..1439)
 std::string humanDuration(int64_t seconds);  // "2 h 05", "12 min", "45 s"
+std::string countdown(int64_t seconds);      // compte à rebours à la seconde : "2 h 05 min 09 s", "4 min 07 s", "45 s"
 std::string humanTokens(int64_t n);          // "12,3 k", "1,20 M"
 std::string formatUsd(double usd);           // "0,0123 $"
 

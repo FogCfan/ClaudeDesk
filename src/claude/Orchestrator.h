@@ -45,6 +45,15 @@ struct Delegation {
     // Compte d'IA (`voie=` ou `compte=`) : "" / auto = routage de ClaudeDesk, "claude", "gratuit", "local", ou le nom
     // d'un compte (src/providers).
     std::string lane;
+    // Fichiers réservés (`fichiers=a,b/**`) : motifs de chemins relatifs. Une tâche qui en réclame un déjà réservé par
+    // une tâche en cours attend sa fin (file d'attente) ; l'agent sait qu'il est seul à les modifier.
+    std::vector<std::string> reserve;
+    // Ressources réservées pour TOUTE la durée de la tâche (`ressource=carte,gpu`) : matériel ou service partagé qu'une
+    // seule tâche à la fois peut utiliser (carte de développement, GPU d'entraînement…). Noms libres, casse ignorée.
+    std::vector<std::string> resources;
+    // Suite conditionnelle (`apres=<agent>`) : la tâche part quand la tâche en cours (ou en file) de cet agent a réussi ;
+    // si elle échoue, celle-ci est annulée et le cerveau en est averti. Pas de tour du cerveau entre les deux.
+    std::string after;
     // Tâche typée (@@TACHE_LOCALE) : son id et son type ; `rejected` = refusée par la validation (motif).
     std::string localId, localType, rejected;
     std::vector<std::string> localDeps;  // tâches typées préalables (depends_on)
@@ -59,10 +68,25 @@ struct HumanQuestion {
 };
 
 // @@NOUVEL_AGENT <nom> … @@FIN : le cerveau agrandit l'équipe (un nouveau thème du projet, la fiche de rôle en notes).
+// @@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b … @@FIN : même chose pour un super agent, qui dirigera ces agents.
 struct NewAgent {
     std::string name;
     std::string notes;  // fiche de rôle : mission, fichiers possédés, frontières avec les autres agents
+    bool super = false;              // super agent proposé
+    std::vector<std::string> team;   // sa sous-équipe (noms tels qu'écrits par le cerveau, résolus à la validation)
 };
+
+// Super agent : un agent de l'équipe (un thème du projet) qui ne réalise rien lui-même — il reçoit une MISSION du
+// cerveau, la découpe et la délègue à SA sous-équipe, relit leurs comptes rendus, relance, puis rend UN compte rendu
+// de mission. Le cerveau garde un contexte léger (il ne voit pas les allers-retours de la sous-équipe) et le super
+// agent, sur un modèle moyen, mène les boucles « fait → vérifié → corrigé » à sa place. Un seul niveau : un super
+// agent ne dirige que des agents ordinaires, et un agent n'a qu'un super agent.
+struct SuperAgentDef {
+    std::string name;
+    std::vector<std::string> team;
+};
+// En-tête « Nom | equipe=a, b, c » (ou « dirige= ») : nom et sous-équipe. Sans « | » : nom seul.
+void parseSuperHeader(const std::string& header, std::string& name, std::vector<std::string>& team);
 
 // @@INTERROMPRE <agent> … @@FIN : le cerveau arrête la tâche en cours (ou en file) d'un agent ; le corps donne la raison.
 struct AgentInterrupt {
@@ -70,8 +94,17 @@ struct AgentInterrupt {
     std::string reason;
 };
 
+// @@TACHE_DE_FOND [<agent>] [| delai=<durée>] … @@FIN : une longue commande (entraînement, évaluation) lancée et suivie
+// par ClaudeDesk, sortie dans `_fond/`, sans immobiliser d'agent ; son résultat part au compte rendu suivant.
+struct JobRequest {
+    std::string agent;    // dossier de travail de cet agent ("" = dossier du projet)
+    std::string command;  // corps du bloc
+    int timeoutMinutes = 0;  // 0 = défaut (OrchestratorSettings::jobTimeoutHours)
+};
+
 struct Directives {
     std::vector<Delegation> delegations;
+    std::vector<JobRequest> jobs;            // @@TACHE_DE_FOND
     std::vector<AgentInterrupt> interrupts;  // @@INTERROMPRE
     std::vector<NewAgent> newAgents;
     bool finished = false;
@@ -86,9 +119,13 @@ struct Directives {
     std::vector<HumanQuestion> questions;  // @@HUMAIN : une entrée par bloc, options détectées
     std::vector<LocalTask> localTasks;     // @@TACHE_LOCALE (modes d'économie)
     std::vector<std::string> localTaskErrors;  // blocs @@TACHE_LOCALE illisibles
+    // @@CERVEAU modele=… effort=… : l'orchestrateur change son propre modèle pour la phase qui commence (sonnet pour
+    // synchroniser, committer, relayer ; opus pour concevoir ou diagnostiquer).
+    bool brainSwitch = false;
+    std::string brainModel, brainEffort, brainSwitchNote;
     bool empty() const {
         return delegations.empty() && newAgents.empty() && localTasks.empty() && localTaskErrors.empty() && !finished &&
-               !needHuman && !pause && !push && interrupts.empty();
+               !needHuman && !pause && !push && interrupts.empty() && jobs.empty() && !brainSwitch;
     }
 };
 
@@ -125,6 +162,35 @@ struct FileEdit {
 };
 // Modifications de fichiers faites depuis `since` (secondes Unix), dans l'ordre.
 std::vector<FileEdit> fileEditsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd);
+// Fichiers lus (outil Read) depuis `since`, même format.
+std::vector<FileEdit> fileReadsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd);
+// Texte ajouté par un agent depuis `since` : contenu des Write, nouveaux textes des Edit / MultiEdit, messages des
+// `git commit` lancés par commande. Sert à repérer les traces de pilotage laissées dans le produit.
+struct AddedText {
+    std::string path;  // relatif au dossier de la conversation ; « (commit) » pour un message de commit
+    std::string text;
+};
+std::vector<AddedText> addedTextsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd);
+// Traces de pilotage dans un texte (« agent 07 », « cycle 123 », « ClaudeDesk », « orch/… », noms d'agents de
+// l'équipe) : jusqu'à `max` extraits courts, vides s'il n'y en a pas.
+std::vector<std::string> steeringTraces(const std::string& text, const std::vector<std::string>& agentNames, size_t max = 3);
+// Compte rendu d'agent sans substance : vide, une ligne de politesse, ou une erreur de passerelle seule.
+bool reportIsEmpty(const std::string& report);
+// Le compte rendu donne-t-il une preuve vérifiable (rubrique « Vérifié » / « Preuve » non vide) ?
+bool reportHasProof(const std::string& report);
+// La tâche demande-t-elle de lancer des commandes (build, tests, scripts, carte…) ? Heuristique sur son texte.
+bool taskNeedsShell(const std::string& task);
+// Fichiers de consignes chargés automatiquement par Claude Code dans chaque conversation du dossier (CLAUDE.md,
+// CLAUDE.local.md, .claude/CLAUDE.md et les fichiers qu'ils importent par « @chemin ») : chemin relatif et taille.
+struct ContextFile {
+    std::string path;
+    uint64_t bytes = 0;
+};
+std::vector<ContextFile> autoLoadedFiles(const std::string& projectDir);
+// Motif de chemin (`*` = un niveau, `**` = plusieurs, `?`, « dossier/ » = tout le dossier ; casse et « \ » ignorés).
+bool pathMatchesPattern(const std::string& pattern, const std::string& path);
+// Deux motifs de réservation peuvent-ils désigner un même fichier ? (prudent : dans le doute, oui)
+bool pathPatternsOverlap(const std::string& a, const std::string& b);
 
 // Découpe une réponse du cerveau pour l'affichage : texte libre et blocs de directives.
 struct TextSegment {
@@ -166,6 +232,7 @@ struct ParticipantStatus {
     int64_t lastTurnAt = 0;     // fin du dernier tour (secondes Unix ; 0 = jamais) : au-delà du TTL, le cache est perdu
     std::string model;          // modèle actuel de la conversation (alias ou identifiant ; "" = inconnu)
     std::string account;        // compte d'IA qui sert la conversation ("" = Claude par défaut)
+    std::string accountId;      // son identifiant (src/providers), "" = Claude par défaut
     bool freeAccount = false;   // compte gratuit ou local : son coût est fictif (équivalent Claude), hors budget
     // Interruptions demandées dans cette conversation depuis son ouverture (Échap, bouton Arrêter, ClaudeDesk) : une
     // hausse pendant une tâche sans garde-fou ni @@INTERROMPRE = l'humain l'a coupée depuis la conversation.
@@ -197,7 +264,17 @@ struct SendOptions {
     // Agent équipé du navigateur (--chrome : outils Claude in Chrome) pour vérifier visuellement des pages web.
     bool chrome = false;
     std::string lane;    // compte d'IA demandé (Delegation::lane)
+    // Routage automatique seulement : comptes à écarter pour cet envoi (comptes constatés incapables de lancer des
+    // commandes, pour une tâche qui en demande) ; la tâche part alors sur Claude.
+    std::vector<std::string> avoidAccounts;
     bool brain = false;  // message au cerveau (le routage le garde sur Claude selon la politique)
+    // Réglages Claude Code de la conversation (--settings) : ex. pas de ligne Co-Authored-By dans les commits.
+    bool noAttribution = false;
+    // Super agent : conversation de coordination, outils restreints comme le cerveau (lecture seule). Appliqués à la
+    // conversation si elle diffère (relance --resume).
+    bool coordinator = false;
+    std::vector<std::string> tools;       // outils autorisés (vide = tous)
+    std::vector<std::string> allowRules;  // règles toujours permises (--allowedTools)
 };
 
 class OrchestratorHost {
@@ -207,8 +284,10 @@ public:
     // Ouvre (ou crée) la conversation du cerveau / d'un agent ; renvoie son id ("" = échec).
     // `tools` : outils autorisés au cerveau (vide = tous) ; `allowRules` : règles toujours permises (--allowedTools,
     // ex. « Bash(git status:*) ») — avec le mode dontAsk, toute autre commande est refusée.
+    // `addDirs` : dossiers lisibles en plus du projet (--add-dir), ex. les worktrees des agents.
     virtual std::string openBrain(const std::string& convHint, const std::string& systemPrompt,
-                                  const std::vector<std::string>& tools, const std::vector<std::string>& allowRules) = 0;
+                                  const std::vector<std::string>& tools, const std::vector<std::string>& allowRules,
+                                  const std::vector<std::string>& addDirs) = 0;
     // `cwd` non vide : dossier de travail exigé (worktree de l'agent) — une conversation existante qui travaille
     // ailleurs est remplacée par une neuve dans ce dossier (Claude Code range les sessions par dossier).
     virtual std::string openAgent(const std::string& agent, const std::string& convHint, const std::string& cwd = {}) = 0;
@@ -220,6 +299,8 @@ public:
     virtual double utilization(const std::string& window) = 0;  // 0..1 ; < 0 = inconnu
     virtual int64_t resetsAt(const std::string& window) = 0;    // secondes Unix ; 0 = inconnu
     virtual bool isSubscription() = 0;                          // compte avec abonnement détecté
+    // Facturation par clé API CONFIRMÉE (claude auth status) : les quotas de l'abonnement ne s'appliquent plus.
+    virtual bool apiKeyBilling() { return false; }
     virtual std::string planName() { return {}; }               // « Claude Max »…
     virtual int64_t now() = 0;                                  // secondes Unix
     virtual void onEvent(const std::string& /*text*/, bool /*important*/) {}
@@ -234,6 +315,11 @@ public:
     // Fichiers modifiés dans cette conversation depuis `since` (fileEditsSince) : ClaudeDesk signale au cerveau les
     // modifications faites par d'autres agents pendant une tâche (tests passés sur du code qui changeait, conflits).
     virtual std::vector<FileEdit> editsSince(const std::string& /*convId*/, int64_t /*since*/) { return {}; }
+    // Fichiers lus dans cette conversation depuis `since` (fileReadsSince) : l'alerte ne porte que sur ce que la tâche
+    // a lu, modifié ou réservé.
+    virtual std::vector<FileEdit> readsSince(const std::string& /*convId*/, int64_t /*since*/) { return {}; }
+    // Textes ajoutés dans cette conversation depuis `since` (addedTextsSince) : contrôle « produit propre ».
+    virtual std::vector<AddedText> addedSince(const std::string& /*convId*/, int64_t /*since*/) { return {}; }
     // Fin de phase : récaps de ces conversations, SANS les fermer (mémoire cowork à jour ; une rotation ultérieure
     // repartira d'un récap déjà prêt). L'hôte ignore celles dont le récap est à jour.
     virtual void recapConversations(const std::vector<std::string>& /*convIds*/) {}
@@ -277,9 +363,24 @@ struct OrchestratorSettings {
     // Équipe évolutive : le cerveau peut créer un agent (@@NOUVEL_AGENT) quand un besoin durable n'est couvert par
     // personne — un nouveau thème du projet, sa fiche de rôle en notes. Plafonné par maxAgents (0 = sans plafond).
     bool allowNewAgents = true;
+    // Super agents (SuperAgentDef) : définis par le Designer ou par l'humain, ou proposés par le cerveau
+    // (@@NOUVEAU_SUPER_AGENT, toujours soumis à l'accord de l'humain, comme un nouvel agent).
+    std::vector<SuperAgentDef> superAgents;
+    bool allowSuperAgents = true;   // le cerveau peut en proposer
+    int maxSuperAgents = 3;
+    // Comptes rendus de sous-équipe qu'un super agent reçoit par mission avant de devoir conclure (garde-fou contre
+    // une boucle sans fin entre lui et sa sous-équipe).
+    int superMaxRounds = 8;
+    // Modèle / effort d'un super agent quand le cerveau n'en précise pas : il coordonne, il n'a pas besoin d'opus.
+    std::string superModel = "sonnet";
+    std::string superEffort = "medium";
     // Le cerveau peut interrompre la tâche d'un agent (@@INTERROMPRE) : devenue inutile, partie dans une mauvaise
     // direction, ou qui s'emballe. Son travail partiel n'est pas intégré.
     bool brainInterrupts = true;
+    // Tâches de fond (@@TACHE_DE_FOND) : le cerveau confie une longue commande à ClaudeDesk, qui la lance dans le
+    // dossier d'un agent (sortie dans `_fond/`), la suit et lui rend le résultat ; aucun agent n'attend des heures.
+    bool backgroundJobs = true;
+    int jobTimeoutHours = 12;
     int maxAgents = 12;
     // Vérification visuelle : un changement visible (interface, page, graphique) est livré avec une capture PNG
     // (dossier _captures/ du dépôt, ignoré par git), que l'agent contrôle et que le cerveau peut ouvrir avec Read
@@ -336,6 +437,28 @@ struct OrchestratorSettings {
     std::string defaultWorkerEffort;
     std::string brainModel;            // modèle / effort de l'orchestrateur ("" = inchangés)
     std::string brainEffort;
+    // L'orchestrateur peut changer son propre modèle par phase (@@CERVEAU modele=… effort=…), dans les modèles autorisés.
+    // Audit d'AIDGE (176 cycles) : l'orchestrateur, sur opus même pour synchroniser et committer, pesait ~25 % du coût.
+    bool brainSelfModel = true;
+    // Dossiers lisibles par l'orchestrateur en plus du projet (--add-dir), le temps de l'objectif : un second dépôt à
+    // contrôler, des données de référence… (sinon Read / Grep y sont refusés).
+    std::vector<std::string> brainExtraDirs;
+
+    // « Produit propre » : le produit ne doit garder aucune trace du pilotage (noms d'agents, numéros de cycle,
+    // ClaudeDesk, branches orch/). Consignes aux agents et au cerveau (dater par date ou version, messages de commit
+    // neutres au format conventionnel), et contrôle des textes ajoutés par chaque tâche : traces signalées au cerveau.
+    // Audit d'AIDGE : 757 occurrences à retirer à la fin, 7 tâches de nettoyage.
+    bool cleanProduct = true;
+    // Chemins où ces mentions sont normales (fiches d'agents, documents de pilotage) : non contrôlés.
+    std::vector<std::string> steeringAllowed = {".claudedesk/**", "docs/agents/**", "docs/autopilote/**", "_captures/**",
+                                                "_fond/**"};
+    // Commits des agents sans ligne Co-Authored-By ni mention de Claude (réglage Claude Code passé à chaque agent).
+    bool noAttribution = true;
+    // Fichiers de consignes chargés automatiquement (CLAUDE.md, fichiers importés…) : au-delà de ce poids, ClaudeDesk
+    // prévient (ils sont relus par chaque agent à chaque appel). 0 = jamais.
+    int contextFileWarnKb = 24;
+    // Compte rendu vide : relancé une fois (sur Claude s'il venait d'un compte gratuit) avant d'être compté en échec.
+    bool retryEmptyReports = true;
 
     // Contexte : comme le reste de l'application, on allège régulièrement (récap + nouvelle conversation).
     // Chaque appel API relit tout le contexte : une conversation de 300 k jetons coûte ~4× une de 80 k, à
@@ -358,7 +481,12 @@ struct OrchestratorSettings {
     // jetons écrits (+ le récap) : au-delà de ~40 k, tout réécrire coûte plus cher que repartir. Mesuré le 29/11 : un
     // agent repris à 78 k (sous l'ancien seuil de 80 k) a réécrit 80 k d'un coup.
     int64_t coldRotateTokens = 50000;
-    int cacheTtlMinutes = 0;           // 0 = automatique (55 min abonnement, 4 min API)
+    int cacheTtlMinutes = 0;           // 0 = automatique (55 min abonnement, 4 min API ; cerveau : voir brainLongCache)
+    // Clé API : le cerveau garde son cache 1 h (CLAUDE_CODE_PROMPT_CACHE_TTL=1h, posé par l'hôte) au lieu de 5 min.
+    // Il attend ses agents 5 à 15 min entre deux comptes rendus : avec 5 min, chaque compte rendu trouvait un cache
+    // froid et déclenchait un récap + une conversation neuve (4 rotations en 35 min sur AIDGE, le 19/12). L'écriture
+    // 1 h coûte 2× le prix d'entrée (contre 1,25×), mais la relecture reste à 0,1× : bien moins cher qu'une rotation.
+    bool brainLongCache = true;
     // Le cache est propre au modèle (et aux réglages de réflexion) : changer le modèle ou l'effort d'une grosse
     // conversation la relit entièrement sans cache. Au-delà de ce seuil, la tâche part d'une conversation neuve.
     bool rotateOnSwitch = true;
@@ -377,8 +505,10 @@ struct OrchestratorSettings {
     // Mesuré sur E7 Twin : contexte fixe d'un agent 29,7 k -> 17,6 k jetons, payé à chaque appel et à chaque
     // nouvelle conversation (rotation). Les agents n'ont besoin ni des skills, ni de sous-agents, ni des MCP.
     bool leanAgents = true;
-    // Comptes rendus : longueur maximale transmise au cerveau par tâche (caractères)
-    int reportMaxChars = 3000;
+    // Comptes rendus : longueur maximale transmise au cerveau par tâche (caractères). Le texte complet est enregistré
+    // dans `.claudedesk/comptes-rendus/` du projet, que le cerveau lit au besoin : chaque caractère transmis reste dans
+    // son contexte et se relit à chacun de ses tours.
+    int reportMaxChars = 2000;
     // Garde-fous par tâche (0 = désactivé) : au-delà, ClaudeDesk interrompt l'agent et demande de redécouper
     int maxCallsPerTask = 150;         // appels API pendant une seule tâche
     int64_t taskContextLimit = 250000; // contexte atteint pendant une tâche
@@ -465,6 +595,30 @@ struct OrchTask {
     double usageAtSend = -1;             // fenêtre de 5 h à l'envoi (coût appris)
     std::string lastFailure;             // résumé du dernier échec (étape suivante)
     std::vector<FileEdit> files;  // fichiers modifiés pendant la tâche (relevés par ClaudeDesk)
+    std::vector<FileEdit> reads;  // fichiers lus pendant la tâche (non sauvegardé : sert à l'alerte de concurrence)
+    std::vector<std::string> reserve;  // fichiers réservés (`fichiers=`)
+    std::vector<std::string> resources;  // ressources réservées pour toute la tâche (`ressource=`)
+    int id = 0;                 // numéro unique dans l'orchestration (suites conditionnelles)
+    std::string after;          // `apres=<agent>` tel qu'écrit par le cerveau
+    int afterId = 0;            // tâche dont elle dépend (0 = aucune, ou déjà résolue)
+    int retries = 0;            // relances automatiques pour compte rendu vide
+    bool traceFix = false;      // renvoyée une fois à l'agent pour retirer des traces de pilotage
+    std::vector<std::string> traces;  // traces de pilotage trouvées dans ce qu'elle a ajouté (produit propre)
+    // Super agents. Mission : tâche confiée à un super agent ; elle ne finit pas à la fin de son tour mais à son
+    // @@TERMINE (ou à une question remontée). Sous-tâche : déléguée par un super agent à sa sous-équipe.
+    bool mission = false;
+    bool awaiting = false;      // mission : son dernier tour est lu, il attend les comptes rendus de sa sous-équipe
+    int rounds = 0;             // mission : comptes rendus de sous-équipe déjà reçus
+    int superNudges = 0;        // mission : relances pour réponse sans directive
+    bool closing = false;       // mission : plafond de comptes rendus atteint, conclusion demandée
+    int subTasks = 0;           // mission : sous-tâches lancées
+    double billed = 0;          // mission : coût déjà ajouté à spentUsd (elle dure plusieurs tours)
+    std::string superMsg;       // mission : dernier message envoyé au super agent (renvoyé après une interruption)
+    std::string superNote;      // mission : remarque à joindre à son prochain message (directive refusée…)
+    std::string outbox;         // mission : message à lui envoyer dès que possible (relance), "" = rien
+    std::string parent;         // sous-tâche : super agent qui l'a lancée
+    bool forParent = false;     // sous-tâche : son compte rendu revient au super agent (et non au cerveau)
+    std::string reportFile;    // compte rendu complet enregistré (chemin relatif au projet), "" = aucun
     // Isolation : tour de l'agent fini, intégration en cours (commit, file, fusion, vérification) ; la tâche n'est
     // « done » qu'après. `fixRounds` : renvois à l'agent (conflit, tests rouges) ; `integNote` : ligne du compte rendu.
     bool isolated = false;      // envoyée dans le worktree de l'agent (sinon : arbre partagé, pas d'intégration)
@@ -484,6 +638,22 @@ struct OrchTask {
     int64_t sentAt = 0, doneAt = 0;
 };
 
+// Tâche de fond lancée par ClaudeDesk à la demande du cerveau (@@TACHE_DE_FOND).
+struct BackgroundJob {
+    int id = 0;                 // numéro dans l'orchestration (nom du fichier de sortie)
+    std::string agent;          // "" = dossier du projet
+    std::string command, dir;   // commande, dossier où elle tourne
+    std::string output;         // fichier de sortie, relatif au projet (« _fond/3-eval.log »)
+    int timeoutMinutes = 0;
+    int64_t startedAt = 0, endedAt = 0;
+    int exitCode = -1;
+    std::string error;          // délai dépassé, lancement impossible, ClaudeDesk fermé pendant la commande
+    std::string tail;           // dernières lignes de la sortie, à la fin
+    bool reported = false;      // résultat transmis au cerveau
+    int op = -1;                // commande en cours (CommandRunner), non sauvegardé
+    bool running() const { return endedAt == 0; }
+};
+
 struct OrchLogEntry {
     int64_t time = 0;
     std::string text;
@@ -499,7 +669,12 @@ class Orchestrator {
 public:
     OrchestratorSettings settings;
     OrchState state = OrchState::Idle;
+    // Motif de la pause. kRemaining y marque le temps restant jusqu'à pauseDeadline : l'afficher par pauseReasonAt,
+    // qui le recalcule à chaque image (sinon la durée resterait figée à celle du début de la pause).
     std::string pauseReason;
+    int64_t pauseDeadline = 0;
+    static constexpr const char* kRemaining = "{reste}";
+    std::string pauseReasonAt(int64_t now) const;
     int cycle = 0;
     int64_t runStartedAt = 0;      // départ de l'orchestration (bilan des modes d'économie)
     QuotaPacer pacer;              // ultra low : pilotage du forfait (activé au départ)
@@ -518,6 +693,9 @@ public:
     double windowSpent = 0;        // part de fenêtre consommée PAR l'orchestration dans cette session
     // Part allouée pour cette session : sessionShare × (plafond − windowBase). Toujours à jour (niveau, plafond, usage).
     double sessionAllowance() const;
+    // windowBase / windowSpent datent-ils d'une session de 5 h déjà finie ? Une orchestration terminée ou arrêtée ne
+    // suit plus l'usage : sans ce test, sa consommation passée s'afficherait comme dépensée dans la session en cours.
+    bool windowStale(int64_t currentResetsAt, int64_t now) const;
     // Budget et tolérance si l'usage hors orchestration vaut base (repères ancrés ou part proportionnelle).
     double allowanceFor(double base) const;
     double toleranceFor(double base) const;
@@ -541,6 +719,10 @@ public:
     std::string brainConvId;
     std::map<std::string, std::string> agentConv;  // agent -> conversation utilisée
     std::vector<OrchTask> tasks;                   // tâches en cours, en file, ou terminées pas encore traitées par le cerveau
+    std::vector<BackgroundJob> jobs;               // tâches de fond en cours, et terminées pas encore rapportées
+    int jobSeq = 0;
+    int jobsRunning() const;
+    bool jobNews() const;                          // tâche de fond terminée, résultat pas encore transmis
     // Tâches typées déjà émises (id → type) et leur issue (id → réussie) : validation des dépendances (B4).
     std::map<std::string, std::string> localTaskTypes;
     std::map<std::string, bool> localTaskDone;
@@ -612,6 +794,13 @@ public:
     void finishThenPause(OrchestratorHost& h);
     void suspend(OrchestratorHost& h, bool forLaunch);
     bool draining() const { return draining_; }  // « laisser finir » : agents encore au travail pendant la pause
+    // En pause, le cerveau a donné des directives (en discutant avec vous) : elles partiront à la reprise.
+    bool directivesWaiting() const { return state == OrchState::Paused && pausedDirectivesTurn_ >= 0; }
+    const std::string& waitingDirectives() const { return pausedDirectives_; }  // réponse du cerveau concernée
+    // En pause parce que le plafond de cycles est atteint : il faut l'augmenter pour que quoi que ce soit reparte.
+    bool cyclesExhausted() const { return state == OrchState::Paused && cyclePause_; }
+    // Plafond augmenté de `extra` cycles (0 = sans limite) puis reprise.
+    void addCyclesAndResume(OrchestratorHost& h, int extra);
     bool resumeOnLaunch = false;
 
     // Part du budget consommée (0..1+), -1 si illimité.
@@ -626,6 +815,15 @@ public:
     // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
     std::string economyReport(OrchestratorHost& h) const;
     bool isBrowserAgent(const std::string& agent) const;
+    // Super agents : définition (nullptr = agent ordinaire), super agent qui dirige `agent` ("" = aucun).
+    const SuperAgentDef* superAgent(const std::string& name) const;
+    bool isSuperAgent(const std::string& name) const { return superAgent(name) != nullptr; }
+    std::string leaderOf(const std::string& agent) const;
+    // Mission en cours (envoyée ou en file) de ce super agent, nullptr sinon.
+    const OrchTask* activeMission(const std::string& superName) const;
+    // Retire les super agents dont le thème n'existe plus et les membres disparus (équipe renommée, thème supprimé).
+    // Renvoie vrai si quelque chose a changé.
+    bool pruneSuperAgents(const std::vector<AgentInfo>& agents);
     // Outils du cerveau selon les réglages (vide = tous), règles de commandes permises et mode de permission
     // (lecture seule : dontAsk, tout ce qui n'est pas dans brainAllowRules est refusé sans question).
     std::vector<std::string> brainTools() const;
@@ -637,8 +835,11 @@ public:
         return settings.brainReadOnly && settings.brainEditDocs && !settings.isolation.enabled;
     }
     std::vector<std::string> brainAllowRules() const;
+    // Dossiers lisibles par le cerveau en plus du projet : les worktrees des agents (isolation), pour voir ce qu'ils
+    // produisent hors de git (captures, PDF, journaux).
+    std::vector<std::string> brainDirs() const;
     std::string brainPermissionMode() const;
-    int64_t cacheTtlSeconds() const;
+    int64_t cacheTtlSeconds(bool brain = false) const;
     std::string firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName = {}) const;
 
     nlohmann::json toJson() const;
@@ -653,9 +854,13 @@ public:
 private:
     bool sendBrain(OrchestratorHost& h, const std::string& text);
     void handleBrainAnswer(OrchestratorHost& h, const std::string& text);
+    void applyBrainSwitch(OrchestratorHost& h, const Directives& d);  // @@CERVEAU (brainSelfModel)
     void tickThinking(OrchestratorHost& h);
     void tickWorking(OrchestratorHost& h);
     void tickFinished(OrchestratorHost& h);   // discussion après la fin : une question ou une délégation la relance
+    // Discussion pendant une pause : directives appliquées si la pause n'est que le plafond de cycles (c'est vous qui
+    // menez), sinon gardées pour la reprise et signalées.
+    void tickPaused(OrchestratorHost& h);
     // Réponse du cerveau à un message direct de l'humain (équipe au travail) : appliquée si elle contient des directives.
     bool brainChatReply(OrchestratorHost& h);
     void collectTasks(OrchestratorHost& h);   // relève les tâches terminées (quel que soit l'état du cerveau)
@@ -683,7 +888,17 @@ private:
     // Plafond qui met l'orchestration en pause (et qu'il faut repasser pour reprendre) : fenêtre de 5 h = plafond
     // visé moins la marge en ultra low, sinon usagePause ; semaine = weeklyPause. 0 = aucun.
     double pauseLimit(const std::string& window) const;
-    std::string budgetNotes() const;
+    // `brief` : sous un compte rendu, sans les rappels déjà donnés au départ (chaque caractère reste dans son contexte).
+    std::string budgetNotes(bool brief = false) const;
+    // Tâches de fond : lancement, suivi, et ce qui en est dit au cerveau (en cours, terminées).
+    void startJob(OrchestratorHost& h, const JobRequest& req);
+    void tickJobs(OrchestratorHost& h);
+    // `running` : tâches de fond en cours (reprise après une pause) ; sinon celles terminées pas encore rapportées.
+    std::string jobsSection(int64_t now, bool running) const;
+    // Compte rendu complet d'une tâche enregistré dans le projet (le cerveau ne reçoit qu'un extrait).
+    void saveFullReport(OrchestratorHost& h, OrchTask& t);
+    // Fichiers réservés par une autre tâche en cours qui recoupent ceux de `t` : « `x` (02 Build) », "" = libre.
+    std::string reservationConflict(const OrchTask& t) const;
     // Consigne préparée par l'humain (fichier _orchestrateur.suite.json) : jointe une fois au prochain message au cerveau.
     std::string preparedNote_;
     // @@POUSSER : `git push` dans le dossier du projet (une fois en même temps), résultat au compte rendu suivant.
@@ -716,6 +931,21 @@ private:
     // Crée les tâches d'un nouveau cycle et les envoie ; `reportFailures` : si aucune n'est valable et que personne ne
     // travaille, le compte rendu des échecs part aussitôt (sinon au prochain message au cerveau).
     void delegate(OrchestratorHost& h, const std::vector<Delegation>& dels, bool reportFailures);
+    // Super agents : lecture du tour d'un super agent (directives à sa sous-équipe, fin de mission), envoi des comptes
+    // rendus de sous-équipe, fin de mission (sous-tâches restantes rendues au cerveau).
+    void collectMission(OrchestratorHost& h, OrchTask& m, const ParticipantStatus& st);
+    void pumpMissions(OrchestratorHost& h);
+    void endMission(OrchestratorHost& h, OrchTask& m, const std::string& report, bool failed);
+    void releaseEndedMissions(OrchestratorHost& h);
+    // Envoi au super agent (rotation de contexte, outils de coordination) ; false = pas encore (récap en cours…).
+    bool sendToSuper(OrchestratorHost& h, OrchTask& m, const std::string& text);
+    std::string missionMessage(OrchestratorHost& h, const OrchTask& m) const;
+    std::string superProtocol(OrchestratorHost& h, const SuperAgentDef& def) const;
+    std::string superReport(OrchestratorHost& h, OrchTask& m, bool partial);
+    SendOptions superSendOptions(const OrchTask& m) const;
+    // Tâche tirée d'une délégation (champs communs au cerveau et aux super agents).
+    static OrchTask taskFrom(const Delegation& del, int cycle);
+    std::vector<OrchTask> spawned_;  // sous-tâches créées pendant un parcours de `tasks`, ajoutées après lui
     // Tâches typées (@@TACHE_LOCALE) : validées puis converties en délégations (refusées : motif au cerveau).
     void absorbLocalTasks(OrchestratorHost& h, Directives& d);
     // Mode slow : la tâche typée part-elle dans la voie locale ? (true = soumise)
@@ -734,6 +964,23 @@ private:
     void recapTeam(OrchestratorHost& h, const std::string& why);  // fin de phase (voir recapOnPhaseEnd)
     std::map<std::string, std::pair<double, int>> cloudDurations_;  // type → (somme des durées, nombre) des tâches d'agents
     std::vector<std::string> teamNotes_;  // propositions refusées d'office, pas encore transmises au cerveau
+    int taskSeq_ = 0;                     // dernier OrchTask::id attribué
+    // Tâches terminées et rapportées (les plus récentes en dernier, 40 au plus) : « cycle · agent · issue · tâche ».
+    // Jointes au rappel d'un cerveau neuf : un récap rédigé listait parfois en « reste à faire » ce qui était fait.
+    std::deque<std::string> doneLog_;
+    // Comptes d'IA constatés incapables de lancer des commandes (compte rendu vide ou sans aucun outil sur une tâche
+    // qui en demandait) : écartés du routage automatique des tâches à commandes.
+    std::vector<std::string> noShellAccounts_;
+    std::map<std::string, uint64_t> contextWarned_;  // fichier de consignes → poids déjà signalé
+    // Fichiers de consignes trop lourds (nouveaux ou nettement plus lourds depuis le dernier signalement) : note pour
+    // le cerveau, "" sinon. Au départ et à chaque compte rendu.
+    std::string contextFilesNote(OrchestratorHost& h);
+    void scanTraces(OrchestratorHost& h, OrchTask& t);  // produit propre : traces de pilotage ajoutées par la tâche
+    // Compte rendu vide : relance (sur Claude si un compte gratuit l'a rendu). Vrai si la tâche est relancée.
+    bool retryEmptyReport(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st);
+    // Suites conditionnelles : la tâche dont dépend `t` (nullptr = aucune ou résolue).
+    const OrchTask* dependency(const OrchTask& t) const;
+    bool chainedFollowUp(const OrchTask& done) const;  // une suite conditionnelle part grâce à cette tâche
     void addLog(OrchestratorHost* h, const std::string& text, bool important = false);
     void pauseFrom(OrchState from, const std::string& reason, OrchestratorHost* h);
     void budgetPause(OrchestratorHost& h);
@@ -765,6 +1012,9 @@ private:
     bool reviveOnTick_ = false;              // rechargée avec une question en attente et des tâches en vol
     bool draining_ = false;          // finishThenPause : tâches en cours relevées pendant la pause
     bool brainResend_ = false;       // suspend : le message en cours de l'orchestrateur sera renvoyé à la reprise
+    bool cyclePause_ = false;        // pause due au plafond de cycles (garde-fou contre une boucle autonome)
+    int pausedDirectivesTurn_ = -1;  // tour du cerveau dont les directives attendent la reprise (-1 = aucun)
+    std::string pausedDirectives_;   // sa réponse, appliquée par resume()
     double allowanceOverride_ = -1;  // limite figée par « Relancer le budget » (-1 : calcul normal)
     double overrideShare_ = -1;      // niveau en vigueur lors de la relance (un autre niveau annule la limite figée)
     double costBaseline_ = 0;        // API : dépense déjà comptée avant la dernière relance

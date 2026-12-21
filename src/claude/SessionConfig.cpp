@@ -19,7 +19,7 @@ bool SessionConfig::needsRestartComparedTo(const SessionConfig& o) const {
            disallowedTools != o.disallowedTools || enabledTools != o.enabledTools ||
            systemPromptMode != o.systemPromptMode || systemPrompt != o.systemPrompt || addDirs != o.addDirs ||
            maxBudgetUsd != o.maxBudgetUsd || extraArgs != o.extraArgs || chrome != o.chrome || outputStyle != o.outputStyle ||
-           account != o.account;
+           account != o.account || noAttribution != o.noAttribution;
 }
 
 std::vector<std::string> SessionConfig::toArgs(const std::string& resumeId, const std::string& promptFile,
@@ -69,6 +69,7 @@ void to_json(nlohmann::json& j, const SessionConfig& c) {
          {"outputStyle", c.outputStyle},
          {"chrome", c.chrome}};
     if (!c.account.empty()) j["account"] = c.account;
+    if (c.noAttribution) j["noAttribution"] = true;
 }
 
 void from_json(const nlohmann::json& j, SessionConfig& c) {
@@ -87,6 +88,7 @@ void from_json(const nlohmann::json& j, SessionConfig& c) {
     c.outputStyle = j.value("outputStyle", c.outputStyle);
     c.chrome = j.value("chrome", c.chrome);
     c.account = j.value("account", c.account);
+    c.noAttribution = j.value("noAttribution", c.noAttribution);
 }
 
 const std::vector<Choice>& modelChoices() {

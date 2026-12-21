@@ -461,7 +461,7 @@ void App::drawOrchestrationHero(bool detached) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", o.log.back().text.c_str());
         }
     }
-    if (paused && !o.pauseReason.empty()) ImGui::TextColored(pal.warn, "En pause : %s", util::truncateUtf8(o.pauseReason, 160).c_str());
+    if (paused && !o.pauseReason.empty()) ImGui::TextColored(pal.warn, "En pause : %s", util::truncateUtf8(o.pauseReasonAt(util::nowUnix()), 160).c_str());
 
     // Question en attente
     if (question) {

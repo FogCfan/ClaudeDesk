@@ -22,7 +22,8 @@ json isolationToJson(const IsolationSettings& s) {
             {"maxFixRounds", s.maxFixRounds},
             {"autoResolve", s.autoResolve},
             {"setupCommand", s.setupCommand},
-            {"setupTimeoutSeconds", s.setupTimeoutSeconds}};
+            {"setupTimeoutSeconds", s.setupTimeoutSeconds},
+            {"sharedDirs", s.sharedDirs}};
 }
 
 IsolationSettings isolationFromJson(const json& j) {
@@ -36,6 +37,11 @@ IsolationSettings isolationFromJson(const json& j) {
     s.autoResolve = j.value("autoResolve", s.autoResolve);
     s.setupCommand = j.value("setupCommand", s.setupCommand);
     s.setupTimeoutSeconds = j.value("setupTimeoutSeconds", s.setupTimeoutSeconds);
+    if (j.contains("sharedDirs") && j["sharedDirs"].is_array()) {
+        s.sharedDirs.clear();
+        for (auto& d : j["sharedDirs"])
+            if (d.is_string() && !util::trim(d.get<std::string>()).empty()) s.sharedDirs.push_back(d.get<std::string>());
+    }
     return s;
 }
 
@@ -137,6 +143,12 @@ std::vector<std::string> buildDirsIn(const std::vector<std::string>& paths) {
 // ---------------------------------------------------------------------------------------------------------------
 // Chemins
 // ---------------------------------------------------------------------------------------------------------------
+
+std::string Integrator::commitMessage(const std::string& agent, const std::string& title) const {
+    std::string t = util::firstLine(title, 72);
+    if (settings.neutralCommits) return t.empty() ? std::string("chore: intégration") : t;
+    return agent + " : " + t;
+}
 
 std::string Integrator::worktreeRoot() const {
     if (repoDir.empty()) return {};
@@ -287,6 +299,40 @@ void Integrator::excludeDirs(const std::vector<std::string>& dirs) {
     if (!cur.empty() && cur.back() != '\n') cur += '\n';
     if (cur.find("# ClaudeDesk") == std::string::npos) cur += "# ClaudeDesk (isolation des agents)\n";
     util::writeFileAtomic(ex, cur + add);
+}
+
+// Dossiers partagés (IsolationSettings::sharedDirs) : lien du worktree de l'agent vers le dossier du projet principal.
+// Rien si le worktree n'existe pas sur le disque (bancs simulés) ; un vrai dossier non vide déjà là est laissé tel quel.
+void Integrator::linkSharedDirs(const std::string& agent) {
+    if (settings.sharedDirs.empty() || projectDir.empty()) return;
+    const std::string work = agentWorkDir(agent);
+    std::error_code ec;
+    if (work.empty() || !fs::is_directory(util::pathFromUtf8(work), ec)) return;
+    const std::string rel = relativeIn(projectDir, repoDir);
+    std::vector<std::string> excl;
+    for (const std::string& raw : settings.sharedDirs) {
+        std::string d = util::trim(raw);
+        std::replace(d.begin(), d.end(), '\\', '/');
+        while (!d.empty() && (d.back() == '/' || d.front() == '/')) d.back() == '/' ? d.pop_back() : (void)d.erase(0, 1);
+        if (d.empty() || d.find("..") != std::string::npos) continue;
+        // Sans « / » final : le motif couvre aussi un lien (git ne voit pas toujours une jonction comme un dossier).
+        excl.push_back("/" + (rel.empty() ? d : rel + "/" + d));
+        fs::path target = util::pathFromUtf8(projectDir) / util::pathFromUtf8(d);
+        fs::path link = util::pathFromUtf8(work) / util::pathFromUtf8(d);
+        if (util::isDirectoryLink(link)) continue;
+        fs::create_directories(target, ec);
+        if (fs::exists(fs::symlink_status(link, ec))) {
+            if (!fs::is_directory(link, ec) || !fs::is_empty(link, ec)) {
+                event(agent + " : « " + d + "/ » existe déjà dans son worktree, non partagé.");
+                continue;
+            }
+            fs::remove(link, ec);
+        }
+        fs::create_directories(link.parent_path(), ec);
+        std::string err;
+        if (!util::linkDirectory(target, link, &err)) event(agent + " : partage de « " + d + "/ » impossible — " + err, true);
+    }
+    excludeDirs(excl);
 }
 
 bool Integrator::hasOp(OpKind k, const std::string& agent) const {
@@ -639,6 +685,7 @@ void Integrator::runPrepare(Op& op, const CommandResult* r) {
                 continue;
             }
             case 20:
+                linkSharedDirs(op.agent);
                 l.prepared = true;
                 l.needsReset = false;
                 setStage(l, AgentStage::Ready);
@@ -700,7 +747,7 @@ void Integrator::runCollect(Op& op, const CommandResult* r) {
                 return fail(op.a + " fichiers à committer : un dossier de build ou de dépendances n'est sans doute pas "
                             "ignoré (.gitignore)");
             case 4:
-                if (!r) return startGit(op, l.dir, {"commit", "-q", "-m", op.agent + " : " + util::firstLine(l.title, 72)});
+                if (!r) return startGit(op, l.dir, {"commit", "-q", "-m", commitMessage(op.agent, l.title)});
                 if (!r->ok()) return fail(gitFailure(*r));
                 op.step = 5, r = nullptr;
                 continue;
@@ -867,8 +914,12 @@ void Integrator::runMerge(Op& op, const CommandResult* r) {
             case 4:
                 if (!r)
                     return startGit(op, dir, {"commit", "-q", "-m",
-                                              op.agent + " : " + util::firstLine(l.title, 72) +
-                                                  (op.unionTried ? "\n\nConflit résolu par fusion union (ClaudeDesk) : " + op.files : "")});
+                                              commitMessage(op.agent, l.title) +
+                                                  (op.unionTried ? (settings.neutralCommits
+                                                                        ? "\n\nConflit résolu par fusion union : "
+                                                                        : "\n\nConflit résolu par fusion union (ClaudeDesk) : ") +
+                                                                       op.files
+                                                                 : std::string())});
                 if (!r->ok()) {
                     op.a = gitFailure(*r);
                     op.step = 30, r = nullptr;

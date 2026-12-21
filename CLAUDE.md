@@ -50,6 +50,7 @@ Code, commentaires et textes d'interface en **français**.
   `Orchestrator::limitReached` (pause jusqu'à `resetsAt`, tâche renvoyée avec « Reprise après interruption »),
   `Orchestrator` (moteur de l'orchestrateur, sans UI : directives `@@DELEGUER/@@HUMAIN/@@ATTENDRE/@@TERMINE/@@NOUVEL_AGENT`, comptes rendus au fil de l'eau, garde-fous ;
   un nouvel agent n'est JAMAIS créé sans l'accord de l'humain : `pendingAgents` → question → `OrchestratorHost::createAgent` ;
+  super agents (`src/claude/SuperAgents.cpp`, `OrchestratorSettings::superAgents` = `SuperAgentDef{name, team}`) : une délégation à un super agent devient une MISSION (`OrchTask::mission`, pas de place dans maxParallel, pas de worktree, outils du cerveau via `SendOptions::coordinator`) ; son tour est lu par `collectMission` (ses @@DELEGUER → sous-tâches `parent`/`forParent`, ajoutées après le parcours via `spawned_` ; @@TERMINE ou @@HUMAIN = fin de mission), `pumpMissions` lui envoie les comptes rendus de sa sous-équipe (exclus de ceux du cerveau : `markReported`/`progressSection` sautent `forParent`), `releaseEndedMissions` rend au cerveau les sous-tâches d'une mission finie ou interrompue ; plafond `superMaxRounds`. Proposés par `@@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b` (même accord que les agents : `NewAgent::super`), définis aussi par le Designer (`DesignAgent::leads` → `applyDesign`) ou dans Exécution › Super agents ;
   `OrchestratorSettings::agentGit` ("" | "commit" | "push", réglage « Git des agents ») règle À LA FOIS le prompt du
   cerveau et la consigne de fin des tâches — ne jamais les laisser se contredire ; défaut "commit" (pas de dépôt →
   pas de commit) + `brainPush` (défaut oui) : le cerveau décide du push par `@@POUSSER … @@FIN`, ClaudeDesk lance
@@ -69,12 +70,43 @@ Code, commentaires et textes d'interface en **français**.
   l'avance rapide exige un arbre propre) ;
   coût du cerveau suivi à part (`brainSpentUsd`, `addBrainCost`) et annoncé dans `budgetNotes` avec les coûts
   observés par modèle/effort (`observedCostsNote`, part de fenêtre via `windowPerUsd`) ;
-  comptes rendus coupés au milieu par `clipReport`),
+  comptes rendus coupés au milieu par `clipReport` (défaut 2 000 caractères ; texte complet enregistré par
+  `saveFullReport` dans `<projet>/.claudedesk/comptes-rendus/`, chemin donné au cerveau sous l'extrait) ;
+  notes de budget abrégées sous les comptes rendus (`budgetNotes(true)`) ; `observedCostsNote` exclut les tâches des
+  comptes gratuits (`OrchTask::freeAccount`, coût fictif sans cache) ; `finalTurnText`/`lastTurnText` ignorent une
+  entrée d'erreur qui répète le texte final (passerelle → compte rendu en double « [Erreur] »).
+  Retours de l'orchestrateur d'AIDGE (17/12) : `brainReadCommands()` = liste exacte, reprise dans le prompt
+  (`brainCommandList`, consigne « UNE commande par appel », sans `;`/`&&`) : git status/log/diff --stat|--name-only/
+  show/ls-tree/worktree list/branch --list, gh run list/view, ls/tail/head/wc ; avec l'isolation, le cerveau lit les
+  worktrees des agents (`brainDirs()` → `--add-dir <dépôt>.agents`, 5e argument de `OrchestratorHost::openBrain`).
+  Réservations : `fichiers=a,b/**` dans `@@DELEGUER` (`Delegation::reserve`, `OrchTask::reserve`) → une tâche dont un
+  motif recoupe celui d'une tâche en cours attend (`reservationConflict`, `pathPatternsOverlap`) ; l'agent est prévenu.
+  Alerte de concurrence (`concurrentEditsNote`) : seulement les fichiers que la tâche a lus (`readsSince` →
+  `fileReadsSince`), modifiés ou réservés ; code modifié ailleurs en une ligne à part ; documents non lus tus.
+  Tâches de fond : `@@TACHE_DE_FOND [<agent>] | delai=6h … @@FIN` (`JobRequest`, réglages `backgroundJobs`, défaut
+  oui, et `jobTimeoutHours`) → `startJob` lance la commande (Git Bash sous Windows, sinon cmd.exe ; `/bin/sh` ailleurs)
+  par `gitRunner()` dans le dossier de l'agent, sortie `<projet>/_fond/<n>-<agent>.log` ; `tickJobs` relève la fin
+  (code, 15 dernières lignes) ; `jobsSection` : en cours dans « Toujours en cours » et aux reprises, terminées au compte
+  rendu suivant ; @@ATTENDRE attend aussi les tâches de fond ; en isolation, l'agent qui l'héberge ne reçoit pas de
+  tâche avant sa fin. Une tâche de fond rechargée depuis le JSON n'est plus suivie (signalé au cerveau).
+  Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste** au lieu de l'attendre.
+  Retours de l'audit d'AIDGE (21/12) : `apres=<agent>` (suite conditionnelle, `OrchTask::afterId`, sans tour du
+  cerveau : `chainedFollowUp`), `ressource=<nom>` (exclusive pour toute la tâche, dans `reservationConflict`),
+  `@@CERVEAU modele=… effort=…` (`brainSelfModel`), `brainExtraDirs` (--add-dir), « produit propre » (`cleanProduct` :
+  consignes, commits neutres `Integrator::commitMessage`, `scanTraces` sur `addedTextsSince` → renvoi une fois à
+  l'agent, `steeringAllowed`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé
+  (`retryEmptyReport`, compte gratuit sans commandes → `noShellAccounts_` → `SendOptions::avoidAccounts`), preuve
+  absente signalée (`reportHasProof`), `clipReport` garde Reste/Vérifié/Décisions, alerte `contextFilesNote`
+  (`autoLoadedFiles` suit les imports `@`), état des tâches `doneLog_` dans `brainRefresher`),
   `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans
   `<dépôt>.agents/<agent>` (branche `orch/<agent>`), fusion squash + vérification (commande du projet, sinon `Verifier`
   CMake, filtre `tests=` des délégations) dans `<dépôt>.agents/_integration` (branche `orch/integration`), avance
   rapide de la branche de l'humain seulement si son arbre est propre. Commande de préparation
-  (`IsolationSettings::setupCommand`) lancée une fois par worktree neuf, agents et `_integration`. Branches
+  (`IsolationSettings::setupCommand`) lancée une fois par worktree neuf, agents et `_integration`. Dossiers partagés
+  (`IsolationSettings::sharedDirs`, défaut `_captures`) : `linkSharedDirs` pose dans chaque worktree d'agent un lien
+  vers le dossier du projet principal (`util::linkDirectory` : jonction NTFS sans droit particulier, lien symbolique
+  ailleurs) et l'exclut par `/<chemin>` dans info/exclude (sans « / » final ; vérifié : git voit la jonction comme un
+  dossier). ⚠ Ne jamais `remove_all` un dossier qui contient une jonction : retirer le lien d'abord (`fs::remove`). Branches
   d'expérience : `branche=exp/x` dans une délégation (`Delegation::branch`, `validTaskBranch`) fait travailler l'agent
   sur cette branche (créée depuis l'intégration ou reprise), committée sans fusion (`AgentStage::Branched`, ligne
   **Branche** du compte rendu) ; l'adoption passe par une tâche normale qui `git merge --squash` la branche. Une tâche isolée n'est « done » qu'après
@@ -146,18 +178,42 @@ Code, commentaires et textes d'interface en **français**.
   `ClaudeSession::envProvider`, `OneShot::extraEnv` → `Process::extraEnv`. App : `src/ui/AccountsPanel.cpp` (page 4
   « Comptes », Ctrl+5 ; `sessionEnvironment`, `onProviderUnavailable` → renvoi sur Claude différé dans `tickAccounts`,
   `accountTurnFinished` : coût d'un tour passé par la passerelle = équivalent Claude, JAMAIS compté dans ApiBudget ;
-  `routeOneShot` pour les récaps ; `orchPrepareAccount`/`orchLanesNote` pour l'orchestrateur, `voie=` dans
+  `routeOneShot` pour les récaps (servis ailleurs : `OneShot::fallbackAfterSec` 90 s puis `moveOneShotToClaude` ; récap attendu par une rotation de contexte ou du cerveau = toujours sur Claude, `requestRecap(id, true)` — le 19/12, NVIDIA NIM muet 5 min a bloqué l'orchestration d'AIDGE ; délai d'inactivité amont 90 s, `UpstreamRequest::idleTimeoutMs`) ; `orchPrepareAccount`/`orchLanesNote` pour l'orchestrateur, `voie=` dans
   `@@DELEGUER`). `SessionConfig::account` ("" = auto), `Folder::confidential` (menu du projet). Captures :
   `--panel comptes[:comptes|:abonnements|:routage|:journal|:ajout|:fiche]`. Banc sans quota : faux fournisseur
   `docs/multi-fournisseurs/banc/faux_fournisseur.py` + compte `ollama` pointé dessus dans une instance isolée.
 - `src/workspace` — `Workspace` : vrais dossiers + `_dossier.json` + `*.conv.json`, corbeille, `buildContext`
+  · `ProjectTransfer` (transfert de projets entre machines : `planExport` → `writeExport` = archive .zip `util/Zip`
+  (zlib, sans ZIP64) avec manifeste `claudedesk-projet.json`, `projet/`, `travail/` (fichiers modifiés par les agents =
+  `fileEditsSince` des conversations + `git status` + `.claudedesk/` ; ou tout le dossier via `git ls-files -co
+  --exclude-standard`), `agents/<agent>/` (worktrees), `claude/<dossier encodé>/` (sessions .jsonl + mémoire, pour
+  `--resume`), `git/depot.bundle` ; `importProject` : `PathMap` réécrit les chemins des JSON (sauf "entries") et le
+  "cwd" des sessions (rangées sous le dossier encodé du NOUVEAU dossier), orchestration mise en pause, rien d'écrasé
+  (fichier différent → `<Projets>/.corbeille/import …/`, session plus complète ici gardée), extraction dans
+  `<Projets>/.import-xxxx` puis `App::finishProjectImport` (ancien projet à la corbeille si « Remplacer », copie =
+  nouveaux identifiants). UI `src/ui/TransferPanel.cpp` (threads + `transfer::Progress`), Fichier › Exporter /
+  Importer un projet, menu du projet, archive glissée sur la fenêtre. Tests `tests/test_transfer.cpp` (dont un vrai
+  dépôt git) ; captures `--panel export[:<zip>]` (avec chemin : export lancé seul), `import:<zip>`, `import!:<zip>`
+  (import lancé avec les choix proposés) — sur un projet ARTIFICIEL seulement).
+  Gros fichiers (au-delà de `largeThreshold`, 512 Mo par défaut, réglable dans la fenêtre ; ou les plus gros tant que
+  l'archive dépasse `archiveLimit` 3,5 Gio) : `ExportPlan::large`, carte `drawLargeFilesCard` → `pushLargeFiles` :
+  `git init` si pas de dépôt, distant `origin` existant sinon `gh repo create --private` (ou adresse donnée), commit
+  par Git LFS sur la branche `claudedesk/transfert` construit avec un INDEX TEMPORAIRE (`GIT_INDEX_FILE`) et des
+  attributs temporaires (`core.attributesFile`, filtres LFS passés en `-c`) : index, branches et `.gitattributes` de
+  l'utilisateur intacts ; parent = branche du distant (jamais de push forcé) ; copie locale des objets LFS supprimée
+  après l'envoi. Manifeste `largeFiles` (distant, branche, commit, liste). Import : `fetchLargeFiles` clone la branche
+  dans `<corbeille>/import …/_git-transfert` puis place les fichiers. `--panel export:<zip>` n'envoie JAMAIS par git
+  (créerait un vrai dépôt GitHub).
 - `src/util` — chemins, chaînes, fichiers
 - `tests/` — doctest (`desk_tests`) : protocole, workspace, chaînes, modèles
-- `assets/fonts` — polices fournies (IBM Plex Sans par défaut, Noto Sans, Inter, JetBrains Mono ; licence SIL OFL), copiées
+- `assets/fonts` — polices fournies (IBM Plex Sans, Noto Sans, Inter, JetBrains Mono ; licence SIL OFL), copiées
   dans `fonts/` à côté de l'exe ; `Settings::uiFont` ("plex"/"noto"/"inter"/"system"), `monoFont`, `fontWeight`
-  (RasterizerMultiply, 1,3). Rendu par défaut : `fontRenderer` 3 = hinting de la police. Le rendu « sans grille » (1)
+  (RasterizerMultiply, 1,15). Style de VS Code (polices v3) : Segoe UI ("system") par défaut sous Windows, 17 px
+  (≈ 13 px CSS), texte gris clair (206, 202, 196) au lieu de presque blanc. Rendu par défaut : `fontRenderer` 3 = hinting de la police. Le rendu « sans grille » (1)
   rend le texte FLOU (traits à cheval sur deux pixels) : l'utilisateur l'a rejeté. Migrations : `fontsVersion`
 - `cmake/CopyRuntimeDeps.cmake` — copie des DLL à côté des exécutables
+- `assets/icon` — icône : `make_icon.py` régénère `claudedesk.ico` (rendu agrandi jusqu'à 32 px) et
+  `src/ui/AppIconData.h` (PNG embarqué : barre de menus, icône de fenêtre hors Windows)
 
 ## Compiler et tester
 Mettre `C:\msys64\ucrt64\bin` dans le PATH, puis :
@@ -229,6 +285,11 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
 - Panneaux : un seul × (sur l'onglet) — drapeaux `NoWindowMenuButton | NoCloseButton` sur le dockspace.
 
 ## Pièges connus
+- Barre de titre intégrée (Windows) : fenêtre `SDL_WINDOW_BORDERLESS`, la barre de menus en tient lieu. Zones de
+  déplacement géométriques (`titleDrag_`, relevées par `drawMenuBar` : icône + vide entre les pages et la droite) lues
+  par `App::titleHitTest` (SDL_SetWindowHitTest, bords de redimensionnement) ; boutons `drawWindowControls`. Un nouvel
+  élément dans la barre de menus doit rester hors de ces zones, sinon il ne reçoit plus la souris (clic = déplacement).
+  La fenêtre détachée du tableau de bord garde sa barre native.
 - ImGui : une fenêtre `NoBringToFrontOnFocus` passe derrière l'hôte du dockspace.
 - Pages 1 à 3 (fenêtres plein écran) : un clic dans la page ou son retour à l'écran la passait DEVANT les fenêtres
   flottantes (« Échange avec Claude », guide, notifications…), perdues derrière elle. `beginPage` (App.cpp) la renvoie

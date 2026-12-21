@@ -1,0 +1,3 @@
+// Icône de l'exécutable (Explorateur, raccourcis du Bureau, barre des tâches).
+// L'identifiant 1 est repris par SDL_HINT_WINDOWS_INTRESOURCE_ICON (App.cpp) pour l'icône des fenêtres.
+1 ICON "claudedesk.ico"
