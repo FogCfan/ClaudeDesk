@@ -144,6 +144,12 @@ std::vector<std::string> buildDirsIn(const std::vector<std::string>& paths) {
 // Chemins
 // ---------------------------------------------------------------------------------------------------------------
 
+std::string Integrator::commitMessage(const std::string& agent, const std::string& title) const {
+    std::string t = util::firstLine(title, 72);
+    if (settings.neutralCommits) return t.empty() ? std::string("chore: intégration") : t;
+    return agent + " : " + t;
+}
+
 std::string Integrator::worktreeRoot() const {
     if (repoDir.empty()) return {};
     fs::path r = util::pathFromUtf8(repoDir);
@@ -741,7 +747,7 @@ void Integrator::runCollect(Op& op, const CommandResult* r) {
                 return fail(op.a + " fichiers à committer : un dossier de build ou de dépendances n'est sans doute pas "
                             "ignoré (.gitignore)");
             case 4:
-                if (!r) return startGit(op, l.dir, {"commit", "-q", "-m", op.agent + " : " + util::firstLine(l.title, 72)});
+                if (!r) return startGit(op, l.dir, {"commit", "-q", "-m", commitMessage(op.agent, l.title)});
                 if (!r->ok()) return fail(gitFailure(*r));
                 op.step = 5, r = nullptr;
                 continue;
@@ -908,8 +914,12 @@ void Integrator::runMerge(Op& op, const CommandResult* r) {
             case 4:
                 if (!r)
                     return startGit(op, dir, {"commit", "-q", "-m",
-                                              op.agent + " : " + util::firstLine(l.title, 72) +
-                                                  (op.unionTried ? "\n\nConflit résolu par fusion union (ClaudeDesk) : " + op.files : "")});
+                                              commitMessage(op.agent, l.title) +
+                                                  (op.unionTried ? (settings.neutralCommits
+                                                                        ? "\n\nConflit résolu par fusion union : "
+                                                                        : "\n\nConflit résolu par fusion union (ClaudeDesk) : ") +
+                                                                       op.files
+                                                                 : std::string())});
                 if (!r->ok()) {
                     op.a = gitFailure(*r);
                     op.step = 30, r = nullptr;

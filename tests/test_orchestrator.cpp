@@ -249,6 +249,8 @@ struct FakeHost : OrchestratorHost {
             if (f.time >= since) out.push_back(f);
         return out;
     }
+    std::map<std::string, std::vector<AddedText>> added;
+    std::vector<AddedText> addedSince(const std::string& id, int64_t) override { return added[id]; }
     std::map<std::string, std::vector<FileEdit>> edits;
     std::vector<FileEdit> editsSince(const std::string& id, int64_t since) override {
         std::vector<FileEdit> out;
@@ -3037,7 +3039,10 @@ TEST_CASE("isolation : branche= fait travailler l'agent sur une expérience, com
     CHECK(rep.find("**Branche** : travail committé sur `exp/Tuiles-416`") != std::string::npos);
     CHECK(rep.find("NON fusionné") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(repo.dir / "tuiles.txt"));
-    CHECK(repo.git({"log", "-1", "--format=%s", "exp/Tuiles-416"}).output.find("01 Modèle") != std::string::npos);
+    // Produit propre (défaut) : message de commit neutre, sans le nom de l'agent.
+    const std::string subject = repo.git({"log", "-1", "--format=%s", "exp/Tuiles-416"}).output;
+    CHECK(subject.find("tuiles") != std::string::npos);
+    CHECK(subject.find("01 Modèle") == std::string::npos);
 
     // Nom réservé : refusé sans envoi.
     h.answer("brain", "@@DELEGUER 01 Modèle | branche=orch/integration\nx\n@@FIN");
@@ -3761,4 +3766,265 @@ TEST_CASE("super agents : désactivés par l'humain, et nettoyés quand un thèm
     CHECK(p.settings.superAgents[0].team == std::vector<std::string>{"01 Modèle", "02 Build"});
     CHECK(p.leaderOf("02 Build") == "10 Pilote");
     CHECK(p.leaderOf("03 Check").empty());
+}
+
+// --- Retours de l'audit d'AIDGE (176 cycles) ----------------------------------------------------------------------
+
+TEST_CASE("audit : apres=, ressource= et @@CERVEAU sont lus") {
+    Directives d = parseDirectives(
+        "@@DELEGUER 03 Check | modele=sonnet apres=02 ressource=Carte,gpu\nMesure.\n@@FIN\n"
+        "@@CERVEAU modele=sonnet effort=medium\nphase mécanique\n@@FIN");
+    REQUIRE(d.delegations.size() == 1);
+    CHECK(d.delegations[0].after == "02");
+    CHECK(d.delegations[0].resources == std::vector<std::string>{"carte", "gpu"});
+    CHECK(d.delegations[0].model == "sonnet");
+    CHECK(d.brainSwitch);
+    CHECK(d.brainModel == "sonnet");
+    CHECK(d.brainEffort == "medium");
+    CHECK(d.brainSwitchNote == "phase mécanique");
+}
+
+TEST_CASE("audit : une suite conditionnelle part sans réveiller le cerveau") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02 Build\nPrépare.\n@@FIN\n@@DELEGUER 03 Check | apres=02\nMesure.\n@@FIN");
+    o.tick(h);
+    CHECK(h.convs["conv:02 Build"].received.size() == 1);
+    CHECK(h.convs.count("conv:03 Check") == 0);  // attend la fin de 02
+    h.answer("conv:02 Build", "**Fait** : préparé\n**Vérifié** : `make` → 0 erreur");
+    o.tick(h);
+    o.tick(h);
+    CHECK(h.convs["conv:03 Check"].received.size() == 1);
+    CHECK(h.convs["brain"].received.size() == 1);  // pas de compte rendu intermédiaire pour un simple relais
+    h.answer("conv:03 Check", "**Fait** : mesuré\n**Vérifié** : top-1 = 91,2 % (bench.py)");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    const std::string rep = h.convs["brain"].received[1];
+    CHECK(rep.find("## 02 Build") != std::string::npos);
+    CHECK(rep.find("## 03 Check") != std::string::npos);
+}
+
+TEST_CASE("audit : une suite conditionnelle est annulée si la tâche préalable échoue") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02 Build\nPrépare.\n@@FIN\n@@DELEGUER 03 Check | apres=02\nMesure.\n@@FIN");
+    o.tick(h);
+    h.convs["conv:02 Build"].st.busy = false;  // processus arrêté sans finir son tour : échec
+    o.tick(h);
+    o.tick(h);
+    CHECK(h.convs.count("conv:03 Check") == 0);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("Non lancée") != std::string::npos);
+}
+
+TEST_CASE("audit : une ressource réservée l'est pour toute la tâche") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02 Build | ressource=carte\nFlashe.\n@@FIN\n@@DELEGUER 03 Check | ressource=carte\nMesure.\n@@FIN");
+    o.tick(h);
+    CHECK(h.convs["conv:02 Build"].received.size() == 1);
+    CHECK(h.convs["conv:02 Build"].received[0].find("Ressource réservée") != std::string::npos);
+    CHECK(h.convs.count("conv:03 Check") == 0);
+    REQUIRE(o.tasks.size() == 2);
+    CHECK(o.tasks[1].waitReason.find("carte") != std::string::npos);
+    h.answer("conv:02 Build", "**Fait** : flashé\n**Vérifié** : sha256 identique");
+    o.tick(h);
+    o.tick(h);
+    CHECK(h.convs["conv:03 Check"].received.size() == 1);
+}
+
+TEST_CASE("audit : l'orchestrateur change de modèle par @@CERVEAU") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.brainModel = "opus";
+    REQUIRE(o.start(h));
+    CHECK(h.convs["brain"].last.model == "opus");
+    CHECK(h.brainPrompt.find("@@CERVEAU") != std::string::npos);
+    h.answer("brain", "@@CERVEAU modele=sonnet effort=medium\nsynchronisation\n@@FIN\n@@DELEGUER 02 Build\nx\n@@FIN");
+    o.tick(h);
+    CHECK(o.settings.brainModel == "sonnet");
+    CHECK(o.settings.brainEffort == "medium");
+    h.answer("conv:02 Build", "**Fait** : x");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].last.model == "sonnet");
+
+    // Désactivé : ignoré, et le cerveau en est prévenu.
+    Orchestrator p;
+    p.settings.objective = "x";
+    p.settings.brainSelfModel = false;
+    FakeHost h2;
+    REQUIRE(p.start(h2));
+    h2.answer("brain", "@@CERVEAU modele=haiku\n@@FIN\n@@DELEGUER 02 Build\nx\n@@FIN");
+    p.tick(h2);
+    CHECK(p.settings.brainModel.empty());
+    CHECK(h2.brainPrompt.find("@@CERVEAU") == std::string::npos);
+}
+
+TEST_CASE("audit : compte rendu vide relancé une fois, puis compté en échec") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02 Build\nCompile.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:02 Build", "");
+    o.tick(h);
+    REQUIRE(h.convs["conv:02 Build"].received.size() == 2);
+    CHECK(h.convs["conv:02 Build"].received[1].find("sans compte rendu") != std::string::npos);
+    CHECK_FALSE(o.tasks[0].done);
+    CHECK(h.convs["brain"].received.size() == 1);
+    h.answer("conv:02 Build", "  ");
+    o.tick(h);
+    REQUIRE_FALSE(o.tasks.empty());
+    CHECK(o.tasks[0].failed);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("compte rendu vide") != std::string::npos);
+}
+
+TEST_CASE("audit : compte gratuit muet → reprise sur Claude, puis écarté des tâches à commandes") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02 Build\nLance `ctest` et rends le résultat.\n@@FIN");
+    o.tick(h);
+    auto& c = h.convs["conv:02 Build"];
+    c.st.freeAccount = true;
+    c.st.account = "NVIDIA NIM";
+    c.st.accountId = "nim";
+    h.answer("conv:02 Build", "");
+    o.tick(h);
+    REQUIRE(c.received.size() == 2);
+    CHECK(c.last.lane == "claude");
+    CHECK(c.received[1].find("reprise sur Claude") != std::string::npos);
+    c.st.freeAccount = false;
+    h.answer("conv:02 Build", "**Fait** : ctest\n**Vérifié** : 42/42 tests verts");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    // Tâche suivante à commandes, routage automatique : le compte muet est écarté.
+    h.answer("brain", "@@DELEGUER 01 Modèle\nCompile le projet avec cmake.\n@@FIN");
+    o.tick(h);
+    CHECK(h.convs["conv:01 Modèle"].last.avoidAccounts == std::vector<std::string>{"nim"});
+    CHECK(h.convs["conv:01 Modèle"].last.noAttribution);
+    // Une tâche sans commande peut toujours y aller.
+    CHECK_FALSE(taskNeedsShell("Rédige la section 3 du rapport."));
+    CHECK(taskNeedsShell("Lance pytest -q"));
+}
+
+TEST_CASE("audit : l'extrait garde entières les rubriques qui décident de la suite") {
+    std::string rep = "Intro.\n**Fait** : " + std::string(3000, 'x') +
+                      "\n**Vérifié** : top-1 = 91,27 % (rejeu 58/58, diff JSON vide)\n**Fichiers** : a, b\n"
+                      "**Reste / bloquant** : le détecteur 512 doit être recopié depuis exp/tuiles.";
+    std::string c = clipReport(rep, 1200);
+    CHECK(c.size() < 1500);
+    CHECK(c.find("top-1 = 91,27 %") != std::string::npos);
+    CHECK(c.find("le détecteur 512 doit être recopié depuis exp/tuiles.") != std::string::npos);
+    CHECK(c.find("**Fichiers** : a, b") != std::string::npos);
+}
+
+TEST_CASE("audit : preuve, traces de pilotage, message de commit") {
+    CHECK(reportHasProof("**Fait** : x\n**Vérifié** : `ctest` → 42/42"));
+    CHECK(reportHasProof("- **Vérifié** :\n  sha256 identique à la référence"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Vérifié** : non"));
+    CHECK_FALSE(reportHasProof("**Fait** : tout est bon"));
+    CHECK(reportIsEmpty("  \n[Erreur] API Error"));
+    CHECK_FALSE(reportIsEmpty("ok"));
+
+    std::vector<std::string> names = {"07 Rapport", "Interface"};
+    CHECK(steeringTraces("Mesuré au cycle 123 : 91 %", names).size() == 1);
+    CHECK(steeringTraces("Voir le travail de l'agent 07.", names).size() == 1);
+    CHECK(steeringTraces("Écrit par 07 Rapport", names).size() == 1);
+    CHECK(steeringTraces("Branche orch/integration", names).size() == 1);
+    CHECK(steeringTraces("Généré par ClaudeDesk", names).size() == 1);
+    CHECK(steeringTraces("Le cycle de vie du capteur, version 6.7 du 2026-12-20.\nL'Interface graphique.", names).empty());
+
+    CHECK(commitTitle("**Message de commit** : `feat(detecteur): seuil adaptatif`\n**Fait** : seuil", "t") ==
+          "feat(detecteur): seuil adaptatif");
+    CHECK(commitTitle("**Fait** : seuil adaptatif", "t") == "seuil adaptatif");
+}
+
+TEST_CASE("audit : traces de pilotage renvoyées une fois à l'agent avant le compte rendu") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / "cd_test_traces";
+    fs::remove_all(dir);
+    fs::create_directories(dir / "docs");
+    util::writeFileAtomic(dir / "docs" / "HISTORIQUE.md", "# Historique\nv6.7 mesurée au cycle 172 : 91 %\n");
+    FakeHost h;
+    h.projDir = util::pathToUtf8(dir);
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02 Build\nÉcris l'historique.\n@@FIN");
+    o.tick(h);
+    h.added["conv:02 Build"] = {{"docs/HISTORIQUE.md", "v6.7 mesurée au cycle 172 : 91 %"},
+                                {"docs/agents/02.md", "Agent 02, cycle 4"}};  // fiche d'agent : permise
+    h.answer("conv:02 Build", "**Fait** : historique\n**Vérifié** : relu");
+    o.tick(h);
+    auto& c = h.convs["conv:02 Build"];
+    REQUIRE(c.received.size() == 2);
+    CHECK(c.received[1].find("docs/HISTORIQUE.md") != std::string::npos);
+    CHECK(c.received[1].find("docs/agents") == std::string::npos);
+    CHECK(h.convs["brain"].received.size() == 1);
+    // L'agent corrige : la ligne n'est plus dans le fichier, rien n'est signalé au cerveau.
+    util::writeFileAtomic(dir / "docs" / "HISTORIQUE.md", "# Historique\nv6.7 (2026-12-20) : 91 %\n");
+    h.answer("conv:02 Build", "**Fait** : historique corrigé\n**Vérifié** : relu");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("Traces de pilotage") == std::string::npos);
+    fs::remove_all(dir);
+}
+
+TEST_CASE("audit : fichiers de consignes trop lourds signalés au départ (imports @ compris)") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / "cd_test_ctxfiles";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    util::writeFileAtomic(dir / "CLAUDE.md", "# Règles\n> voir @AGENTS.md.\n```\n@pas_un_import.md\n```\n");
+    util::writeFileAtomic(dir / "AGENTS.md", std::string(40 * 1024, 'a'));
+    auto files = autoLoadedFiles(util::pathToUtf8(dir));
+    REQUIRE(files.size() == 2);
+    CHECK(files[1].path == "AGENTS.md");
+    FakeHost h;
+    h.projDir = util::pathToUtf8(dir);
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.brainExtraDirs = {"C:/Dev/Autre"};
+    REQUIRE(o.start(h));
+    CHECK(h.convs["brain"].received[0].find("Contexte fixe trop lourd") != std::string::npos);
+    CHECK(h.convs["brain"].received[0].find("`AGENTS.md` (40 Ko)") != std::string::npos);
+    CHECK(h.brainDirs == std::vector<std::string>{"C:/Dev/Autre"});
+    fs::remove_all(dir);
+}
+
+TEST_CASE("audit : réglages et état enregistrés") {
+    Orchestrator o;
+    o.settings.cleanProduct = false;
+    o.settings.brainSelfModel = false;
+    o.settings.brainExtraDirs = {"D:/x"};
+    o.settings.contextFileWarnKb = 10;
+    OrchTask t;
+    t.agent = "02 Build";
+    t.id = 7;
+    t.afterId = 3;
+    t.after = "01";
+    t.resources = {"carte"};
+    o.tasks.push_back(t);
+    Orchestrator p;
+    p.fromJson(o.toJson());
+    CHECK_FALSE(p.settings.cleanProduct);
+    CHECK_FALSE(p.settings.brainSelfModel);
+    CHECK(p.settings.brainExtraDirs == std::vector<std::string>{"D:/x"});
+    CHECK(p.settings.contextFileWarnKb == 10);
+    REQUIRE(p.tasks.size() == 1);
+    CHECK(p.tasks[0].id == 7);
+    CHECK(p.tasks[0].afterId == 3);
+    CHECK(p.tasks[0].resources == std::vector<std::string>{"carte"});
 }

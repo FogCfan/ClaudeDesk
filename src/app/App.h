@@ -608,8 +608,10 @@ private:
     bool folderConfidential(const ws::Folder* f) const;
     // Orchestrateur : choisit le compte d'une tâche (voie demandée, rôle) avant l'envoi ; relance la session si le
     // compte change. Compte servant (nom, gratuit ?) pour les comptes rendus ; note des voies pour le cerveau.
-    void orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model);
-    std::string orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount) const;
+    // `avoid` : comptes à écarter du routage automatique (constatés sans commandes, pour une tâche qui en demande).
+    void orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model,
+                            const std::vector<std::string>& avoid = {});
+    std::string orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount, std::string* accountId = nullptr) const;
     std::string orchLanesNote();
     std::string sessionAccountLabel(const claude::ClaudeSession& s) const;
     void drawAccountsPage();

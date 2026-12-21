@@ -40,6 +40,9 @@ struct IsolationSettings {
     // dossier du projet principal. Une capture déposée par un agent se lit alors à la racine du dépôt, par le cerveau
     // comme par l'humain. Chemins relatifs au dossier du projet ; exclus de git (info/exclude).
     std::vector<std::string> sharedDirs = {"_captures"};
+    // Messages de commit sans nom d'agent ni mention de ClaudeDesk (réglage « produit propre » de l'orchestrateur,
+    // recopié à chaque départ ; non enregistré ici).
+    bool neutralCommits = false;
 };
 nlohmann::json isolationToJson(const IsolationSettings& s);
 IsolationSettings isolationFromJson(const nlohmann::json& j);
@@ -142,6 +145,8 @@ public:
 
     nlohmann::json toJson() const;
     void fromJson(const nlohmann::json& j);
+    // Message d'un commit de l'intégrateur : « <agent> : <titre> », ou le titre seul (neutralCommits).
+    std::string commitMessage(const std::string& agent, const std::string& title) const;
 
 private:
     enum class OpKind { Repo, Prepare, Collect, Merge, Target };

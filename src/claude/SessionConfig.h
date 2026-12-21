@@ -29,6 +29,8 @@ struct SessionConfig {
     // Claude par défaut, sinon l'id d'un compte. Changer de compte relance le processus (--resume) : l'historique de la
     // session est local, il suit.
     std::string account;
+    // Commits sans ligne Co-Authored-By ni mention de Claude (--settings includeCoAuthoredBy / attribution).
+    bool noAttribution = false;
 
     // Options qui exigent un redémarrage du processus pour être appliquées
     // (le modèle et le mode, eux, se changent à chaud).

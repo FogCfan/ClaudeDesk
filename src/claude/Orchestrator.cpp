@@ -8,7 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <limits>
+#include <regex>
 
 #include "claude/ProjectKind.h"
 #include "util/Paths.h"
@@ -108,6 +110,21 @@ void parseDelegationHeader(const std::string& header, Delegation& d) {
         params.erase(p, (e == std::string::npos ? params.size() : e) - p);
         break;
     }
+    // ressource=carte,gpu (ou ressources=, resource=) : noms libres, en minuscules
+    for (const char* key : {"ressources=", "ressource=", "resources=", "resource="}) {
+        size_t p = util::toLower(params).find(key);
+        if (p == std::string::npos) continue;
+        size_t k = std::string(key).size();
+        size_t e = params.find_first_of(" \t|;", p + k);
+        std::string v = params.substr(p + k, e == std::string::npos ? std::string::npos : e - p - k);
+        for (const std::string& raw : util::split(v, ',')) {
+            std::string r = util::toLower(cleanName(util::trim(raw)));
+            if (!r.empty() && std::find(d.resources.begin(), d.resources.end(), r) == d.resources.end())
+                d.resources.push_back(r);
+        }
+        params.erase(p, (e == std::string::npos ? params.size() : e) - p);
+        break;
+    }
     for (char& c : params)
         if (c == ',' || c == ';' || c == '|') c = ' ';
     for (const std::string& tok : util::split(params, ' ')) {
@@ -118,7 +135,24 @@ void parseDelegationHeader(const std::string& header, Delegation& d) {
         if (k == "modele" || k == "model") d.model = v;
         else if (k == "effort") d.effort = v;
         else if (k == "voie" || k == "compte" || k == "lane" || k == "account") d.lane = v;
+        else if (k == "apres" || k == "après" || k == "after" || k == "si" || k == "quand") d.after = v;
     }
+}
+
+// « @@CERVEAU modele=sonnet effort=medium » : modèle et effort que l'orchestrateur se donne pour la suite.
+void parseBrainSwitch(const std::string& header, Directives& d) {
+    std::string params = header;
+    for (char& c : params)
+        if (c == ',' || c == ';' || c == '|') c = ' ';
+    for (const std::string& tok : util::split(params, ' ')) {
+        size_t eq = tok.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = normKey(tok.substr(0, eq));
+        std::string v = util::toLower(cleanName(tok.substr(eq + 1)));
+        if (k == "modele" || k == "model") d.brainModel = v;
+        else if (k == "effort") d.brainEffort = v;
+    }
+    d.brainSwitch = !d.brainModel.empty() || !d.brainEffort.empty();
 }
 
 // Ligne d'option : « - x », « * x », « • x », « 1. x », « 2) x », « A) x », « b. x ».
@@ -474,7 +508,7 @@ void parseSuperHeader(const std::string& header, std::string& name, std::vector<
 
 Directives parseDirectives(const std::string& text) {
     Directives d;
-    enum class Mode { None, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt, Job } mode = Mode::None;
+    enum class Mode { None, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt, Job, Brain } mode = Mode::None;
     Delegation cur;
     JobRequest jobCur;
     AgentInterrupt stopCur;
@@ -547,6 +581,9 @@ Directives parseDirectives(const std::string& text) {
                 d.summary += (d.summary.empty() ? "" : "\n\n") + b;
                 break;
             case Mode::Wait: d.wait = true; break;
+            case Mode::Brain:
+                if (d.brainSwitch) d.brainSwitchNote = b;
+                break;
             case Mode::Push:
                 d.push = true;
                 d.pushNote += (d.pushNote.empty() ? "" : "\n") + b;
@@ -652,6 +689,12 @@ Directives parseDirectives(const std::string& text) {
                 flush();
                 mode = Mode::Done;
                 body = afterKeyword(t) + "\n";
+                continue;
+            }
+            if (util::startsWith(k, "@@cerveau") || util::startsWith(k, "@@orchestrateur") || util::startsWith(k, "@@brain")) {
+                flush();
+                mode = Mode::Brain;
+                parseBrainSwitch(afterKeyword(t), d);
                 continue;
             }
             if (util::startsWith(k, "@@attendre")) {
@@ -887,6 +930,163 @@ static std::vector<FileEdit> fileToolsSince(const std::vector<Entry>& entries, i
     return out;
 }
 
+std::vector<AddedText> addedTextsSince(const std::vector<Entry>& entries, int64_t since, const std::string& cwd) {
+    std::string root = cwd;
+    std::replace(root.begin(), root.end(), '\\', '/');
+    while (!root.empty() && root.back() == '/') root.pop_back();
+    const std::string rootKey = util::toLower(root) + "/";
+    auto rel = [&](std::string p) {
+        std::replace(p.begin(), p.end(), '\\', '/');
+        if (!root.empty() && util::startsWith(util::toLower(p), rootKey)) p = p.substr(rootKey.size());
+        return p;
+    };
+    size_t first = entries.size();
+    while (first > 0 && entries[first - 1].time >= since) --first;
+    std::vector<AddedText> out;
+    for (size_t i = first; i < entries.size(); ++i) {
+        const Entry& e = entries[i];
+        if (e.kind != EntryKind::ToolUse || e.toolError) continue;
+        const std::string& n = e.toolName;
+        if (n != "Write" && n != "Edit" && n != "MultiEdit" && n != "NotebookEdit" && n != "Bash") continue;
+        if (n == "Bash" && e.toolInput.find("git commit") == std::string::npos) continue;
+        json in = json::parse(e.toolInput, nullptr, false);
+        if (!in.is_object()) continue;
+        auto str = [&](const char* k) { return in.contains(k) && in[k].is_string() ? in[k].get<std::string>() : std::string(); };
+        if (n == "Bash") {
+            out.push_back({"(commit)", str("command")});
+            continue;
+        }
+        std::string path = rel(str(n == "NotebookEdit" ? "notebook_path" : "file_path"));
+        if (n == "Write") out.push_back({path, str("content")});
+        else if (n == "Edit") out.push_back({path, str("new_string")});
+        else if (n == "NotebookEdit") out.push_back({path, str("new_source")});
+        else if (in.contains("edits") && in["edits"].is_array())
+            for (auto& ed : in["edits"])
+                if (ed.is_object() && ed.contains("new_string") && ed["new_string"].is_string())
+                    out.push_back({path, ed["new_string"].get<std::string>()});
+    }
+    return out;
+}
+
+std::vector<std::string> steeringTraces(const std::string& text, const std::vector<std::string>& agentNames, size_t max) {
+    std::vector<std::string> found;
+    if (text.empty() || max == 0) return found;
+    // Motifs ASCII : la recherche se fait sur le texte en minuscules (octets UTF-8 inchangés hors ASCII).
+    static const std::regex agentNum(R"(\bagents?\s+\d{1,2}\b)");
+    static const std::regex cycleNum(R"(\bcycles?\s+\d{1,4}\b)");
+    static const std::regex tool(R"(claudedesk|\borch/[a-z0-9_-]+|t(â|a)che de l'orchestrateur)");
+    // Noms d'agents numérotés (« 07 Rapport ») : les noms sans numéro sont des mots ordinaires, pas des traces.
+    std::vector<std::string> names;
+    for (const std::string& a : agentNames)
+        if (!a.empty() && std::isdigit((unsigned char)a[0]) && a.find(' ') != std::string::npos) names.push_back(util::toLower(a));
+    for (const std::string& raw : util::splitLines(text)) {
+        std::string low = util::toLower(raw);
+        bool hit = std::regex_search(low, agentNum) || std::regex_search(low, cycleNum) || std::regex_search(low, tool);
+        for (size_t k = 0; !hit && k < names.size(); ++k) hit = low.find(names[k]) != std::string::npos;
+        if (!hit) continue;
+        std::string line = util::trim(raw);
+        found.push_back(util::truncateUtf8(line, 100));
+        if (found.size() >= max) break;
+    }
+    return found;
+}
+
+bool reportIsEmpty(const std::string& report) {
+    std::string meaningful;
+    for (const std::string& raw : util::splitLines(report)) {
+        std::string l = util::trim(raw);
+        if (l.empty() || util::startsWith(l, "[Erreur]")) continue;
+        meaningful += l;
+    }
+    for (const char* deco : {"*", "#", "_", "`", "-", " "}) util::replaceAll(meaningful, deco, "");
+    // Rien du tout (ou seulement une erreur de passerelle) : une réponse courte (« ok ») reste un compte rendu.
+    return meaningful.empty() || meaningful == "(nocontent)" || meaningful == "(aucuntexterendu)";
+}
+
+bool reportHasProof(const std::string& report) {
+    std::vector<std::string> lines = util::splitLines(report);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        std::string l = util::trim(lines[i]);
+        size_t k = 0;
+        while (k < l.size() && (l[k] == '*' || l[k] == '#' || l[k] == '-' || l[k] == ' ' || l[k] == '_')) ++k;
+        std::string rest = l.substr(k);
+        std::string key = normKey(rest.substr(0, std::min<size_t>(rest.size(), 12)));
+        if (!util::startsWith(key, "verifi") && !util::startsWith(key, "preuve")) continue;
+        // Contenu de la rubrique : la suite de la ligne, sinon la ligne suivante.
+        size_t colon = rest.find(':');
+        std::string body = colon == std::string::npos ? std::string() : rest.substr(colon + 1);
+        for (const char* deco : {"*", "_", "`"}) util::replaceAll(body, deco, "");
+        body = util::trim(body);
+        if (body.empty() && i + 1 < lines.size()) body = util::trim(lines[i + 1]);
+        std::string b = normKey(body);
+        if (body.size() >= 8 && !util::startsWith(b, "non") && !util::startsWith(b, "rien") && !util::startsWith(b, "aucun") &&
+            !util::startsWith(b, "pas "))
+            return true;
+    }
+    return false;
+}
+
+bool taskNeedsShell(const std::string& task) {
+    std::string t = " " + util::toLower(task) + " ";
+    static const char* const words[] = {" lance",  "lancer", "exécute", "execute", "compile", " build", "ctest",
+                                        "pytest",  "cmake",  " npm ",   " git ",   "flash",   "commande",
+                                        "script",  "mesure", " test",   "bench",   "python ", ".py",
+                                        ".sh",     ".bat",   "make "};
+    for (const char* w : words)
+        if (t.find(w) != std::string::npos) return true;
+    return false;
+}
+
+std::vector<ContextFile> autoLoadedFiles(const std::string& projectDir) {
+    std::vector<ContextFile> out;
+    if (projectDir.empty()) return out;
+    namespace fs = std::filesystem;
+    const fs::path root = util::pathFromUtf8(projectDir);
+    std::vector<std::string> seen;
+    // Fichier chargé + ses imports « @chemin » (deux niveaux, comme les imports de Claude Code, hors blocs de code).
+    std::function<void(const fs::path&, int)> add = [&](const fs::path& f, int depth) {
+        std::error_code ec;
+        if (!fs::is_regular_file(f, ec)) return;
+        fs::path canon = fs::weakly_canonical(f, ec);
+        std::string key = util::toLower(util::pathToUtf8(ec ? f : canon));
+        if (std::find(seen.begin(), seen.end(), key) != seen.end()) return;
+        seen.push_back(key);
+        uint64_t size = fs::file_size(f, ec);
+        std::string rel = util::pathToUtf8(f.lexically_relative(root));
+        if (rel.empty() || util::startsWith(rel, "..")) rel = util::pathToUtf8(f);
+        std::replace(rel.begin(), rel.end(), '\\', '/');
+        out.push_back({rel, ec ? 0 : size});
+        if (depth >= 2) return;
+        std::string text;
+        if (!util::readFile(f, text)) return;
+        bool code = false;
+        for (const std::string& raw : util::splitLines(text)) {
+            std::string l = util::trim(raw);
+            if (util::startsWith(l, "```")) {
+                code = !code;
+                continue;
+            }
+            if (code) continue;
+            for (size_t p = l.find('@'); p != std::string::npos; p = l.find('@', p + 1)) {
+                if (p > 0 && !std::isspace((unsigned char)l[p - 1]) && l[p - 1] != '(') continue;
+                size_t e = p + 1;
+                while (e < l.size() && !std::isspace((unsigned char)l[e]) && l[e] != ')' && l[e] != '`') ++e;
+                std::string ref = l.substr(p + 1, e - p - 1);
+                while (!ref.empty() && (ref.back() == '.' || ref.back() == ',' || ref.back() == ';' || ref.back() == ':'))
+                    ref.pop_back();
+                if (ref.size() < 3 || ref.find('.') == std::string::npos) continue;  // pas un fichier (« @alice »)
+                fs::path target = ref[0] == '~' ? util::pathFromUtf8(util::pathToUtf8(util::homeDir()) + ref.substr(1))
+                                                : f.parent_path() / util::pathFromUtf8(ref);
+                add(target, depth + 1);
+            }
+        }
+    };
+    add(root / "CLAUDE.md", 0);
+    add(root / "CLAUDE.local.md", 0);
+    add(root / ".claude" / "CLAUDE.md", 0);
+    return out;
+}
+
 bool looksLikePauseNotice(const std::string& body) {
     std::string b = util::trim(body);
     if (b.empty() || b.find('?') != std::string::npos) return false;
@@ -1043,6 +1243,55 @@ std::string clipReport(const std::string& rep, size_t cap) {
         size_t c = rep.rfind("**Commit**", f);
         if (c != std::string::npos && f - c < 400) f = c;
         if (rep.size() - f + 200 <= cap) tail = f;
+    }
+    // Section trop longue : les rubriques qui décident de la suite (Reste / bloquant, Décisions, Vérifié / preuve,
+    // chiffres retenus, Commit, Branche) sont gardées entières, le récit (Fait, Fichiers…) est raccourci. Audit
+    // d'AIDGE : une valeur de top-1 « coupée dans le compte rendu » a dû être retrouvée deux cycles plus tard.
+    if (tail == std::string::npos && f != std::string::npos) {
+        struct Part {
+            std::string text;
+            bool keep = false;
+        };
+        std::vector<Part> parts;
+        for (const std::string& line : util::splitLines(rep.substr(f))) {
+            std::string l = util::trim(line);
+            while (!l.empty() && (l[0] == '-' || l[0] == '#' || l[0] == ' ')) l.erase(0, 1);
+            if (util::startsWith(l, "**") || parts.empty()) {
+                std::string key = l.size() > 2 ? normKey(l.substr(2, std::min<size_t>(l.size() - 2, 24))) : std::string();
+                bool keep = false;
+                for (const char* k : {"reste", "bloqu", "decision", "verifi", "preuve", "chiffre", "mesure", "resultat",
+                                      "commit", "branche", "message de commit"})
+                    if (util::startsWith(key, k)) keep = true;
+                parts.push_back({line + "\n", keep});
+            } else {
+                parts.back().text += line + "\n";
+            }
+        }
+        size_t kept = 0, others = 0;
+        for (auto& p : parts) {
+            if (p.keep) p.text = util::truncateUtf8(p.text, cap / 2);
+            (p.keep ? kept : others) += p.text.size();
+        }
+        if (kept + mark.size() + 120 <= cap) {
+            size_t room = cap - kept - mark.size();
+            std::string out;
+            int clipped = 0;
+            for (auto& p : parts) {
+                if (p.keep || p.text.size() <= room / 2) {
+                    out += p.text;
+                    if (!p.keep) room -= std::min(room, p.text.size());
+                    continue;
+                }
+                ++clipped;
+                size_t n = std::max<size_t>(60, room / 2);
+                out += util::truncateUtf8(p.text, n) + "\n";
+                room -= std::min(room, n);
+            }
+            std::string head = rep.substr(0, f);
+            size_t headRoom = cap > out.size() + mark.size() ? cap - out.size() - mark.size() : 0;
+            std::string intro = headRoom >= 120 ? util::truncateUtf8(head, headRoom) : std::string();
+            return intro + (clipped > 0 || intro.size() < head.size() ? mark : std::string("\n")) + out;
+        }
     }
     size_t head;
     if (tail != std::string::npos) {
@@ -1646,10 +1895,14 @@ std::vector<std::string> Orchestrator::brainAllowRules() const {
 }
 
 std::vector<std::string> Orchestrator::brainDirs() const {
-    if (!settings.isolation.enabled) return {};
-    std::string root = integ.worktreeRoot();
-    if (root.empty()) return {};
-    return {root};
+    std::vector<std::string> dirs;
+    if (settings.isolation.enabled)
+        if (std::string root = integ.worktreeRoot(); !root.empty()) dirs.push_back(root);
+    for (const std::string& d : settings.brainExtraDirs) {
+        std::string t = util::trim(d);
+        if (!t.empty() && std::find(dirs.begin(), dirs.end(), t) == dirs.end()) dirs.push_back(t);
+    }
+    return dirs;
 }
 
 std::string Orchestrator::brainPermissionMode() const {
@@ -1665,6 +1918,43 @@ std::string Orchestrator::brainPrompt() const {
     std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
                                  settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds,
                                  brainPushes());
+    // Retours de l'audit d'AIDGE (176 cycles) : preuves comparables, suites sans relais, ressources matérielles,
+    // modèle de l'orchestrateur par phase, produit sans traces de pilotage.
+    p += "\n\n## Preuves\n"
+         "Une affirmation d'agent (« 58/58 identiques », « binaires de référence copiés ») n'est pas une preuve. Exige "
+         "dans la tâche la preuve COMPARABLE et contrôle-la : sortie de commande résumée avec ses chiffres, diff du "
+         "résultat contre la référence, sha256 des fichiers copiés comparés à leur source, chemin d'une capture. "
+         "ClaudeDesk signale sous un compte rendu l'absence de preuve dans « Vérifié ». Une copie de fichiers de "
+         "référence se vérifie toujours par sha (ou par un build relié à sa source).\n"
+         "\n## Suites conditionnelles et ressources\n"
+         "- `apres=<agent>` dans une délégation : la tâche part dès que la tâche en cours (ou en file) de cet agent a "
+         "RÉUSSI, sans repasser par toi ; si celle-ci échoue ou est interrompue, la suite est annulée et tu reçois les "
+         "deux comptes rendus. Exemple : « @@DELEGUER 03 Mesure | modele=sonnet apres=02 ». Le compte rendu de la "
+         "première tâche ne te réveille pas : il arrive avec le suivant. Sers-t'en pour enchaîner sans tour de relais "
+         "(préparer → mesurer, corriger → vérifier, synchroniser → committer).\n"
+         "- `ressource=<nom>` (ex. `ressource=carte`, plusieurs séparées par des virgules) : matériel ou service qu'une "
+         "seule tâche à la fois peut utiliser, réservé pour TOUTE la durée de la tâche (pas seulement le temps d'une "
+         "commande). Une autre tâche qui le réclame attend la fin de celle-ci.\n";
+    if (settings.brainSelfModel)
+        p += "\n## Ton propre modèle\n"
+             "Tu peux changer de modèle pour la phase qui commence, par un bloc :\n"
+             "@@CERVEAU modele=<sonnet|opus|…> effort=<low|medium|high>\n<raison en une ligne>\n@@FIN\n"
+             "Chacun de tes tours relit tout ton contexte sur TON modèle : dans une phase mécanique (synchroniser, "
+             "committer, pousser, relayer des comptes rendus, attendre), passe sur sonnet ; reviens sur opus pour "
+             "concevoir, arbitrer ou diagnostiquer. Le changement vaut à partir de ton message suivant ; il fait repartir "
+             "ta conversation d'un récap si elle est chargée : ne bascule pas à chaque tour, seulement aux changements "
+             "de phase.\n";
+    if (settings.cleanProduct)
+        p += "\n## Produit propre\n"
+             "Le produit (code, documents, messages de commit) ne doit garder aucune trace du pilotage : ni nom ou numéro "
+             "d'agent, ni numéro de cycle, ni « orchestrateur », « ClaudeDesk » ou branches `orch/…`. Dans tes tâches et "
+             "dans les documents que tu fais tenir, date les faits par date (AAAA-MM-JJ) ou par version, jamais par cycle, "
+             "et rattache-les aux exigences. Les documents de pilotage (fiches d'agents, plan de coordination) peuvent "
+             "nommer les agents ; le reste non. ClaudeDesk contrôle ce que chaque tâche ajoute, renvoie une fois à l'agent "
+             "les traces trouvées et te signale celles qui restent.\n"
+             "Garde CLAUDE.md et les fichiers qu'il importe (`@…`) courts : ils sont relus par chaque agent à chaque appel. "
+             "Les mesures, l'historique des versions et le déroulé vont dans un journal lu à la demande, jamais dans ces "
+             "fichiers.\n";
     if (settings.brainInterrupts)
         p += "\n\n## Interrompre un agent\n"
              "@@INTERROMPRE <nom exact de l'agent>\n<raison, en une phrase>\n@@FIN\n"
@@ -1857,6 +2147,8 @@ t'envoie un **compte rendu intermédiaire** (ce qui vient de finir + qui travail
   moyen de garder l'équipe occupée ;
 - sinon réponds @@ATTENDRE : ClaudeDesk te renverra la suite dès le prochain agent terminé.
 Une tâche confiée à un agent encore occupé part après la sienne (file d'attente).
+**Un agent libre n'est PAS une raison de lancer une tâche.** Ne lance que ce qui est prioritaire et prêt : ce qui part
+« pour avancer » consomme le budget qui manquera pour terminer l'essentiel. @@ATTENDRE est une bonne réponse.
 
 ## Optimiser, toujours
 Le budget est un PLAFOND, pas un objectif : quel que soit le niveau (même élevé ou sans limite), cherche la façon la plus
@@ -1918,9 +2210,7 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
   ClaudeDesk dit lui-même à l'agent qu'il est seul à les modifier.
 - Comptes rendus : tu n'en reçois qu'un extrait quand ils sont longs ; le texte complet est enregistré dans
   `.claudedesk/comptes-rendus/` (chemin donné sous l'extrait). Ne l'ouvre que si l'extrait ne suffit pas.
-@@SHARED_TREE@@- Un agent libre n'est pas une raison de lancer une tâche : en fin de budget, ce qui est lancé sans être prioritaire
-  manque ensuite pour terminer l'essentiel.
-
+@@SHARED_TREE@@
 ## Questions à l'humain
 Une seule question par bloc @@HUMAIN ; pour plusieurs questions, écris plusieurs blocs. ClaudeDesk les affiche dans un formulaire :
 - si la réponse est un choix, termine le bloc par la liste des options, une par ligne au format « - [ ] option » : l'humain pourra cliquer ; mets en premier celle que tu recommandes, suivie de « (recommandé) » ;
@@ -2094,7 +2384,7 @@ std::string Orchestrator::firstMessage(const std::vector<AgentInfo>& agents, con
 
 static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browser, ProjectKind kind,
                                const std::string& agentGit, const std::string& isolationBranch = {},
-                               bool backgroundJobs = false) {
+                               bool backgroundJobs = false, bool cleanProduct = false) {
     const bool isolated = !isolationBranch.empty();
     const bool commits = !isolated && (agentGit == "commit" || agentGit == "push");
     const bool push = !isolated && agentGit == "push";
@@ -2122,6 +2412,19 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
         reserved = "\n\n**Fichiers réservés pour cette tâche** : " + reserved +
                    ". Aucun autre agent ne les modifie tant qu'elle n'est pas finie : tu peux les modifier sans craindre "
                    "d'écraser le travail d'un autre.";
+    std::string held;
+    for (auto& r : t.resources) held += (held.empty() ? "`" : ", `") + r + "`";
+    if (!held.empty())
+        reserved += "\n\n**Ressource réservée pour toute cette tâche** : " + held +
+                    ". Aucune autre tâche ne s'en sert avant la fin de la tienne : enchaîne toutes tes commandes dessus "
+                    "(flash, mesures…) sans craindre qu'un autre agent la reprenne entre deux.";
+    // Produit propre : rien du pilotage dans les fichiers ni dans l'historique (audit d'AIDGE : 757 traces à effacer).
+    const std::string clean =
+        cleanProduct ? "Les fichiers du " + folder + " et les messages de commit ne parlent jamais du pilotage : ni nom ou "
+                       "numéro d'agent, ni numéro de cycle ou de tâche, ni « orchestrateur », « ClaudeDesk » ou branche "
+                       "`orch/…`. Date les faits par date (AAAA-MM-JJ) ou par version, et rattache-les aux exigences du "
+                       "projet, pas au déroulé du travail.\n"
+                     : std::string();
     const std::string longCommands =
         backgroundJobs ? " Une commande qui doit durer plus de ~15 min (entraînement, évaluation complète, long banc) : "
                          "ne l'attends pas. Prépare-la, vérifie qu'elle démarre (essai court ou sur un petit "
@@ -2143,7 +2446,9 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                              " de TON travail (si le " + folder + " n'est pas un dépôt git, n'en crée pas : pas de "
                              "commit) : une fois la tâche vérifiée, ajoute tes fichiers nommément (`git add "
                              "<chemins>`, jamais `-A`, `.` ni un dossier commun : d'autres agents travaillent dans le même "
-                             "arbre), contrôle `git diff --cached --stat`, puis committe" +
+                             "arbre), contrôle `git diff --cached --stat`, puis committe avec un message neutre au format "
+                             "conventionnel (`feat(<module>): …`, `fix: …`, `docs: …`), qui cite les exigences concernées s'il "
+                             "y en a" +
                              (push ? " et pousse (`git pull --rebase` si le push est refusé)" : "") +
                              ", sans ligne Co-Authored-By. Pas de commit si tes tests sont rouges" +
                              (push ? " ; ne surveille la CI que si la tâche le demande.\n" : ".\n")) +
@@ -2157,12 +2462,19 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                             : "Économise ton contexte (chaque appel d'outil relit toute la conversation) : lis les documents "
                               "par parties utiles, n'ouvre que ce qui sert la tâche.") +
            " Si la tâche s'avère bien plus grosse que prévu, livre une étape propre et arrête-toi : "
-           "l'orchestrateur redécoupera la suite.\n" + visual +
+           "l'orchestrateur redécoupera la suite.\n" + clean + visual +
            "Termine par un compte rendu COURT (10 lignes au plus, une ou deux par rubrique), sans journaux ni contenu "
            "recopiés — l'orchestrateur le relit à chacun de ses tours ; le détail utile (mesures, tableaux) va dans un "
            "fichier dont tu donnes le chemin : " +
            std::string(commits ? "**Commit** en première ligne (hash, ou « non » et pourquoi), puis " : "") +
-           "**Fait**, **Vérifié** (" + taskVerifyHint(kind) + "), **Fichiers**, **Reste / bloquant**.";
+           std::string(isolated ? "**Message de commit** en première ligne (une ligne neutre au format conventionnel, ex. "
+                                  "`feat(detecteur): seuil adaptatif` : ClaudeDesk s'en sert pour committer ton travail), "
+                                  "puis "
+                                : "") +
+           "**Fait**, **Vérifié** (" + taskVerifyHint(kind) +
+           " — une PREUVE que l'orchestrateur peut contrôler : commande lancée et son résultat chiffré, sha256, diff "
+           "contre la référence, chemin d'une capture ; jamais une simple affirmation), **Fichiers**, **Reste / "
+           "bloquant**.";
 }
 
 int Orchestrator::tasksInFlight() const {
@@ -2369,7 +2681,15 @@ void Orchestrator::suspend(OrchestratorHost& h, bool forLaunch) {
 
 void Orchestrator::markReported() {
     for (auto& t : tasks)
-        if (t.done && !t.forParent) t.reported = true;  // celles des super agents leur reviennent
+        if (t.done && !t.forParent) {  // celles des super agents leur reviennent
+            if (!t.reported) {
+                std::string outcome = !t.stopNote.empty() ? "interrompue" : t.failed ? "échec" : !t.guardNote.empty() ? "coupée" : "réussie";
+                doneLog_.push_back("cycle " + std::to_string(t.cycle) + " · " + t.agent + " · " + outcome + " · " +
+                                   util::firstLine(t.task, 110));
+                while (doneLog_.size() > 40) doneLog_.pop_front();
+            }
+            t.reported = true;
+        }
     for (auto& j : jobs)
         if (!j.running()) j.reported = true;
     jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const BackgroundJob& j) { return j.reported; }), jobs.end());
@@ -2424,6 +2744,15 @@ std::string Orchestrator::progressSection(int64_t now) const {
         }
         if (!t.integNote.empty()) r += t.integNote + "\n";
         r += concurrentEditsNote(t);
+        if (!t.traces.empty()) {
+            r += "**⚠ Traces de pilotage laissées dans le produit**" +
+                 std::string(t.traceFix ? " (malgré une demande de retrait)" : "") + " :\n";
+            for (auto& tr : t.traces) r += "- " + tr + "\n";
+            r += "Fais-les retirer (date ou version, exigences) avant qu'elles ne se multiplient.\n";
+        }
+        if (!t.failed && t.stopNote.empty() && t.guardNote.empty() && !t.mission && !reportHasProof(t.report))
+            r += "_⚠ Pas de preuve dans « Vérifié » (commande et résultat, sha, diff, capture) : ne considère pas l'étape "
+                 "comme faite sur la seule affirmation de l'agent._\n";
         r += "\n";
         std::string rep = util::trim(t.report).empty() ? "(aucun texte rendu)" : t.report;
         const size_t cap = (size_t)std::max(500, settings.reportMaxChars);
@@ -2626,6 +2955,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
             addLog(&h, "Isolation des agents indisponible ici : les agents partagent le même dossier.", true);
         } else {
             integ.settings = settings.isolation;
+    integ.settings.neutralCommits = settings.cleanProduct;
             integ.begin(h.projectDir());
         }
     }
@@ -2644,6 +2974,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     windowBase = -1;
     windowSpent = 0;
     tasks.clear();
+    doneLog_.clear();
     jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const BackgroundJob& j) { return !j.running(); }), jobs.end());
     log.clear();
     finalSummary.clear();
@@ -2672,6 +3003,8 @@ bool Orchestrator::start(OrchestratorHost& h) {
            true);
     snapshotQuota(h);
     std::string first = firstMessage(ag, h.planName());
+    contextWarned_.clear();
+    if (std::string cf = contextFilesNote(h); !cf.empty()) first += "\n\n" + cf;
     if (h.status(brainConvId).turns > 0)
         first = "_(Relance de l'orchestration. Cette conversation contient déjà ton travail précédent : repars de l'état "
                 "actuel du dépôt, sans refaire ce qui est fait.)_\n\n" + first;
@@ -2689,6 +3022,7 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     SendOptions opt{brainPermissionMode(), clampModel(settings.brainModel, usableModels(settings.allowedModels, blockedModels)),
                     clampEffort(settings.brainEffort, settings.maxEffort), settings.leanAgents};
     opt.brain = true;
+    opt.noAttribution = settings.noAttribution;
     // Avant d'écrire au cerveau : s'il est trop chargé, ou froid (cache expiré pendant que l'équipe travaillait ou
     // pendant une pause), il repart d'une conversation neuve — le message attend la fin du récap (voir tick).
     // Réglages du cerveau (prompt, outils en lecture seule) tenus à jour : sans effet s'ils n'ont pas changé.
@@ -3223,6 +3557,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
                 // @@ATTENDRE compte ici : le cerveau a pris la réponse (« C'est noté… ») et attend l'équipe. Sans cela,
                 // la question restait affichée alors qu'il y avait répondu (vu sur Harvest : « Réponse 1 » ignorée).
                 if (!hasDirectives(rd) && !rd.wait) {
+                    applyBrainSwitch(h, rd);
                     // Simple discussion (une précision, une question de votre part) : la question reste posée.
                     brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
                     brainCostAtSend_ = st.costUsd;
@@ -3331,7 +3666,11 @@ bool Orchestrator::brainChatReply(OrchestratorHost& h) {
     brainCostAtSend_ = st.costUsd;
     brainSeenTurns_ = st.turns;
     changed = true;
-    if (!hasDirectives(parseDirectives(st.lastText))) return false;  // simple discussion : l'équipe continue
+    Directives cd = parseDirectives(st.lastText);
+    if (!hasDirectives(cd)) {  // simple discussion : l'équipe continue
+        applyBrainSwitch(h, cd);
+        return false;
+    }
     addLog(&h, "Directives données pendant votre discussion avec l'orchestrateur.");
     brainTurnsAtSend_ = st.turns;
     handleBrainAnswer(h, st.lastText);
@@ -3366,6 +3705,7 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     Directives d = parseDirectives(st.lastText);
     if (!d.needHuman && d.delegations.empty() && d.localTasks.empty() && d.localTaskErrors.empty()) {
         if (d.push) startPush(h, d.pushNote);
+        applyBrainSwitch(h, d);
         applyInterrupts(h, d);
         for (auto& jr : d.jobs) startJob(h, jr);
         brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
@@ -3380,9 +3720,29 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     handleBrainAnswer(h, st.lastText);
 }
 
+void Orchestrator::applyBrainSwitch(OrchestratorHost& h, const Directives& d) {
+    if (!d.brainSwitch) return;
+    if (!settings.brainSelfModel) {
+        teamNotes_.push_back("@@CERVEAU ignoré : ton modèle est fixé par l'humain pour cette orchestration.");
+        return;
+    }
+    std::string m = d.brainModel.empty() ? settings.brainModel
+                                         : clampModel(d.brainModel, usableModels(settings.allowedModels, blockedModels));
+    std::string e = d.brainEffort.empty() ? settings.brainEffort : clampEffort(d.brainEffort, settings.maxEffort);
+    if (m == settings.brainModel && e == settings.brainEffort) return;
+    settings.brainModel = m;
+    settings.brainEffort = e;
+    changed = true;
+    addLog(&h, "Orchestrateur : passe sur " + (m.empty() ? std::string("le modèle par défaut") : m) +
+                   (e.empty() ? std::string() : " · " + e) +
+                   (d.brainSwitchNote.empty() ? std::string() : " — " + util::firstLine(d.brainSwitchNote, 100)) + ".",
+           true);
+}
+
 void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& text) {
     Directives d = parseDirectives(text);
     changed = true;
+    applyBrainSwitch(h, d);
     if (d.push) startPush(h, d.pushNote);
     applyInterrupts(h, d);
     for (auto& jr : d.jobs) startJob(h, jr);
@@ -3855,12 +4215,40 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
     ++cycle;
     reportsThisCycle_ = 0;
     // On garde les tâches encore en cours / en file et les comptes rendus pas encore transmis.
-    tasks.erase(std::remove_if(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && t.reported; }),
+    // (sauf une tâche dont une suite conditionnelle attend encore l'issue)
+    std::vector<int> awaited;
+    for (auto& o : tasks)
+        if (!o.done && o.afterId != 0) awaited.push_back(o.afterId);
+    tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
+                               [&](const OrchTask& t) {
+                                   return t.done && t.reported &&
+                                          (t.id == 0 || std::find(awaited.begin(), awaited.end(), t.id) == awaited.end());
+                               }),
                 tasks.end());
+    for (auto& o : tasks)
+        if (o.id == 0) o.id = ++taskSeq_;
     int valid = 0;
     for (auto& del : dels) {
         OrchTask t = taskFrom(del, cycle);
+        t.id = ++taskSeq_;
         int idx = matchAgent(del.agent, names);
+        // Suite conditionnelle : la dernière tâche de l'agent nommé (en cours, en file, ou finie mais pas encore
+        // rapportée). Rien de tel : la tâche part normalement.
+        if (!del.after.empty()) {
+            int a = matchAgent(del.after, names);
+            const OrchTask* dep = nullptr;
+            if (a >= 0)
+                for (auto& o : tasks)
+                    if (o.agent == names[a] && !(o.done && o.reported) && (!dep || o.id > dep->id)) dep = &o;
+            if (a < 0)
+                teamNotes_.push_back("`apres=" + del.after + "` : agent inconnu, la tâche de " +
+                                     (idx >= 0 ? names[idx] : del.agent) + " part sans attendre.");
+            else if (!dep)
+                teamNotes_.push_back("`apres=" + del.after + "` : " + names[a] +
+                                     " n'avait aucune tâche en cours, la suite part sans attendre.");
+            else
+                t.afterId = dep->id;
+        }
         if (!del.branch.empty() && (!validTaskBranch(del.branch) || del.branch == integ.target)) {
             t.agent = idx >= 0 ? names[idx] : del.agent;
             t.done = t.failed = true;
@@ -3908,6 +4296,8 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
 }
 
 void Orchestrator::dispatch(OrchestratorHost& h) {
+    for (auto& o : tasks)
+        if (o.id == 0) o.id = ++taskSeq_;  // sous-tâches des super agents, anciennes sauvegardes
     int active = 0;
     for (auto& t : tasks)
         if (t.sent && !t.done && !t.mission) ++active;  // un super agent coordonne : il ne prend pas de place
@@ -3948,6 +4338,24 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             }
             budgetPause(h);
             return;
+        }
+        if (t.afterId > 0) {  // suite conditionnelle : elle part si la tâche dont elle dépend a réussi
+            if (const OrchTask* dep = dependency(t)) {
+                if (!dep->done) {
+                    t.waitReason = "attend la fin de la tâche de " + dep->agent + " (suite prévue)";
+                    continue;
+                }
+                if (dep->failed || !dep->guardNote.empty() || !dep->stopNote.empty()) {
+                    t.done = t.failed = true;
+                    t.doneAt = h.now();
+                    t.report = "Non lancée : elle ne devait partir que si la tâche de " + dep->agent +
+                               " réussissait, et celle-ci a échoué ou été interrompue (voir son compte rendu).";
+                    addLog(&h, "Suite prévue pour " + t.agent + " annulée : la tâche de " + dep->agent + " n'a pas abouti.",
+                           true);
+                    changed = true;
+                    continue;
+                }
+            }
         }
         if (active >= std::max(1, settings.maxParallel) && !t.mission) continue;
         if (!t.localDeps.empty()) {  // tâche typée : ses tâches préalables (les tests) d'abord
@@ -4101,7 +4509,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             msg = taskMessage(t, settings.visualChecks, browser, projectKindFromId(settings.projectKind),
                               settings.agentGit,
                               iso ? (t.branch.empty() ? integ.lane(t.agent).branch : t.branch) : std::string(),
-                              settings.backgroundJobs);
+                              settings.backgroundJobs, settings.cleanProduct);
         }
         if (iso && !t.branch.empty())  // (jamais pour une mission : branche retirée à la délégation)
             msg += "\n\n**Branche d'expérience** : cette tâche travaille sur `" + t.branch +
@@ -4118,6 +4526,10 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                   std::string(projectKindFromId(settings.projectKind) == ProjectKind::Software ? "dépôt" : "dossier") +
                   " et poursuis sans refaire.)_\n\n" + msg;
         SendOptions opt{settings.workerMode, model, effort, settings.leanAgents, browser, t.lane};
+        opt.noAttribution = settings.noAttribution;
+        // Routage automatique d'une tâche à commandes : pas vers un compte qui s'est montré incapable d'en lancer.
+        if ((t.lane.empty() || t.lane == "auto") && !noShellAccounts_.empty() && taskNeedsShell(t.task))
+            opt.avoidAccounts = noShellAccounts_;
         if (t.mission) {
             t.model = model;  // (superSendOptions lit le modèle de la mission)
             t.effort = effort;
@@ -4162,6 +4574,18 @@ std::string commitTitle(const std::string& report, const std::string& task) {
         return util::firstLine(s, 72);
     };
     std::string r = report;
+    // Message rédigé par l'agent (« **Message de commit** : feat(x): … ») : neutre et au format conventionnel.
+    for (const char* key : {"**Message de commit**", "**Message de commit :**", "Message de commit"}) {
+        size_t m = r.rfind(key);
+        if (m == std::string::npos) continue;
+        std::string rest = r.substr(m + std::string(key).size());
+        int n = 0;
+        for (auto& l : util::splitLines(rest)) {
+            std::string c = clean(l);
+            if (!c.empty()) return c;
+            if (++n > 2) break;
+        }
+    }
     if (size_t f = r.rfind("**Fait**"); f != std::string::npos) {
         std::string rest = r.substr(f + 8);
         for (auto& l : util::splitLines(rest)) {
@@ -4184,6 +4608,7 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
     CommandRunner* runner = h.gitRunner();
     if (!runner) return;
     integ.settings = settings.isolation;
+    integ.settings.neutralCommits = settings.cleanProduct;
     if (integ.repo == Integrator::Repo::Unknown) integ.begin(h.projectDir());
     integ.tick(*runner, h.now());
     if (!integ.events.empty()) {
@@ -4369,12 +4794,47 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
                 continue;
             }
         }
+        // Compte rendu vide (ou compte gratuit qui n'a lancé aucune commande) : relancé une fois sans passer par le
+        // cerveau — sur Claude s'il venait d'un compte gratuit. Audit d'AIDGE : deux comptes rendus vides de NVIDIA NIM
+        // transmis comme des succès, chacun un cycle perdu et un tour d'orchestrateur pour le constater.
+        if (st.turns > t.turnsAtSend && t.guardNote.empty() && retryEmptyReport(h, t, st)) continue;
+        // Produit propre : traces de pilotage écrites dans les fichiers renvoyées une fois à l'agent, AVANT l'intégration.
+        if (st.turns > t.turnsAtSend && t.guardNote.empty() && settings.cleanProduct) {
+            scanTraces(h, t);
+            bool inFiles = false;
+            for (auto& tr : t.traces)
+                if (!util::startsWith(tr, "(commit)")) inFiles = true;
+            if (inFiles && !t.traceFix) {
+                t.traceFix = true;
+                changed = true;
+                std::string list;
+                for (auto& tr : t.traces) list += "- " + tr + "\n";
+                std::string msg = "[Suite de la tâche de l'orchestrateur — produit propre]\n\nAvant que ton travail soit "
+                                  "repris, ces lignes que tu as écrites parlent du pilotage (agents, cycles, orchestrateur, "
+                                  "ClaudeDesk, branches orch/) — le produit ne doit en garder aucune trace :\n" + list +
+                                  "\nReformule-les sans ces mentions (date AAAA-MM-JJ ou version, exigences du projet), sans "
+                                  "rien changer d'autre, puis rends de nouveau ton compte rendu complet, au même format.";
+                SendOptions opt{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane};
+                opt.noAttribution = settings.noAttribution;
+                if (h.send(t.convId, msg, opt)) {
+                    t.turnsAtSend = st.turns;
+                    addLog(&h, "✎ " + t.agent + " : traces de pilotage dans ses fichiers, renvoyé pour les retirer (" +
+                                   std::to_string(t.traces.size()) + ").");
+                    continue;
+                }
+            }
+        }
         t.done = true;
         t.doneAt = h.now();
         changed = true;
         refreshFiles(h, t);
         if (st.turns > t.turnsAtSend) {
             t.report = !util::trim(st.reportText).empty() ? st.reportText : st.lastText;
+            if (reportIsEmpty(t.report) && t.retries > 0) {
+                t.failed = true;
+                t.report = "(compte rendu vide, même après une relance automatique" +
+                           std::string(t.account.empty() ? "" : " — compte « " + t.account + " »") + ")\n" + t.report;
+            }
             if (!t.priorReport.empty())
                 t.report = t.priorReport + "\n\n— Après correction demandée par ClaudeDesk (" + std::to_string(t.fixRounds) +
                            ") —\n" + t.report;
@@ -4517,9 +4977,13 @@ std::string Orchestrator::concurrentEditsNote(const OrchTask& t) const {
 }
 
 std::string Orchestrator::reservationConflict(const OrchTask& t) const {
-    if (t.reserve.empty()) return {};
+    if (t.reserve.empty() && t.resources.empty()) return {};
     for (auto& o : tasks) {
-        if (&o == &t || !o.sent || o.done || o.reserve.empty()) continue;
+        if (&o == &t || !o.sent || o.done) continue;
+        for (auto& r : t.resources)
+            if (std::find(o.resources.begin(), o.resources.end(), r) != o.resources.end())
+                return "la ressource « " + r + " » (utilisée par " + o.agent + ")";
+        if (o.reserve.empty()) continue;
         for (auto& a : t.reserve)
             for (auto& b : o.reserve)
                 if (pathPatternsOverlap(a, b)) return "`" + a + "` (réservé par " + o.agent + ")";
@@ -4546,6 +5010,126 @@ static bool ensureIgnoredDir(const std::filesystem::path& dir) {
     auto gi = dir / ".gitignore";
     if (!std::filesystem::exists(gi, ec)) util::writeFileAtomic(gi, "*\n");
     return true;
+}
+
+const OrchTask* Orchestrator::dependency(const OrchTask& t) const {
+    if (t.afterId <= 0) return nullptr;
+    for (auto& o : tasks)
+        if (o.id == t.afterId && &o != &t) return &o;
+    return nullptr;
+}
+
+bool Orchestrator::chainedFollowUp(const OrchTask& d) const {
+    if (d.id <= 0 || !d.done || d.failed || !d.guardNote.empty() || !d.stopNote.empty()) return false;
+    for (auto& o : tasks)
+        if (o.afterId == d.id && !o.done) return true;
+    return false;
+}
+
+bool Orchestrator::retryEmptyReport(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st) {
+    // (escalade des modes d'économie : elle a sa propre vérification)
+    if (!settings.retryEmptyReports || t.retries >= 1 || t.mission || t.viaLocal || ultraVerifies(t)) return false;
+    const std::string rep = !util::trim(st.reportText).empty() ? st.reportText : st.lastText;
+    const bool empty = reportIsEmpty(rep);
+    // Compte gratuit qui a répondu sans lancer le moindre outil (un seul appel) à une tâche qui demandait des commandes.
+    const int calls = st.apiCalls >= t.callsAtSend ? st.apiCalls - t.callsAtSend : 0;
+    const bool noShell = st.freeAccount && calls == 1 && taskNeedsShell(t.task);
+    if (!empty && !noShell) return false;
+    ++t.retries;
+    changed = true;
+    SendOptions opt{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane};
+    opt.noAttribution = settings.noAttribution;
+    std::string msg;
+    if (st.freeAccount) {
+        std::string who = st.account.empty() ? std::string("gratuit") : st.account;
+        if (!st.accountId.empty() && taskNeedsShell(t.task) &&
+            std::find(noShellAccounts_.begin(), noShellAccounts_.end(), st.accountId) == noShellAccounts_.end()) {
+            noShellAccounts_.push_back(st.accountId);
+            addLog(&h, "Le compte « " + who + " » n'a lancé aucune commande : les tâches à commandes ne lui seront plus "
+                       "confiées d'office.", true);
+        }
+        t.lane = opt.lane = "claude";
+        msg = "[Suite de la tâche de l'orchestrateur — reprise sur Claude]\n\n_(Le compte « " + who +
+              "» n'a rendu aucun travail exploitable" + (noShell && !empty ? " (aucune commande lancée)" : "") +
+              " : la tâche est reprise ici.)_ Reprends la tâche ci-dessus en vérifiant d'abord ce qui est déjà fait, mène-la "
+              "au bout, puis termine par le compte rendu demandé : **Fait**, **Vérifié** (preuve), **Fichiers**, **Reste / "
+              "bloquant**.";
+    } else {
+        msg = "[Suite de la tâche de l'orchestrateur]\n\nTon tour s'est terminé sans compte rendu. Si la tâche n'est pas "
+              "finie, termine-la ; puis rends le compte rendu demandé : **Fait**, **Vérifié** (preuve), **Fichiers**, "
+              "**Reste / bloquant**.";
+    }
+    if (!h.send(t.convId, msg, opt)) return false;
+    t.turnsAtSend = st.turns;
+    addLog(&h, "↻ " + t.agent + " : compte rendu " + (empty ? "vide" : "sans aucune commande") + ", relancé" +
+                   (st.freeAccount ? " sur Claude" : "") + " (sans passer par l'orchestrateur).");
+    return true;
+}
+
+void Orchestrator::scanTraces(OrchestratorHost& h, OrchTask& t) {
+    t.traces.clear();
+    if (!settings.cleanProduct || t.convId.empty() || t.sentAt <= 0) return;
+    std::vector<std::string> names;
+    for (auto& a : h.agents()) names.push_back(a.name);
+    const std::string base = t.isolated && settings.isolation.enabled ? integ.agentWorkDir(t.agent) : h.projectDir();
+    // ClaudeDesk lui-même (ou un projet qui s'en sert comme sujet) : son nom n'est pas une trace.
+    const bool selfProject = util::toLower(base).find("claudedesk") != std::string::npos;
+    std::map<std::string, std::string> disk;  // contenu actuel des fichiers (une trace déjà retirée ne compte plus)
+    for (const AddedText& a : h.addedSince(t.convId, t.sentAt)) {
+        bool allowed = false;
+        for (auto& pat : settings.steeringAllowed) allowed = allowed || pathMatchesPattern(pat, a.path);
+        if (allowed) continue;
+        for (std::string tr : steeringTraces(a.text, names, 3)) {
+            if (selfProject && util::toLower(tr).find("claudedesk") != std::string::npos) continue;
+            std::string line = tr;
+            if (util::endsWith(line, "…")) line.resize(line.size() - std::string("…").size());
+            if (a.path != "(commit)" && !base.empty()) {
+                auto it = disk.find(a.path);
+                if (it == disk.end()) {
+                    std::string content;
+                    std::filesystem::path f = util::pathFromUtf8(a.path);
+                    if (!f.is_absolute()) f = util::pathFromUtf8(base) / f;
+                    if (!util::readFile(f, content)) content.clear();
+                    it = disk.emplace(a.path, content).first;
+                }
+                if (it->second.find(line) == std::string::npos) continue;
+            }
+            std::string entry = a.path == "(commit)" ? "(commit) « " + tr + " »" : "`" + a.path + "` : « " + tr + " »";
+            if (std::find(t.traces.begin(), t.traces.end(), entry) == t.traces.end()) t.traces.push_back(entry);
+            if (t.traces.size() >= 6) return;
+        }
+    }
+}
+
+std::string Orchestrator::contextFilesNote(OrchestratorHost& h) {
+    if (settings.contextFileWarnKb <= 0) return {};
+    const uint64_t limit = (uint64_t)settings.contextFileWarnKb * 1024;
+    std::vector<ContextFile> files = autoLoadedFiles(h.projectDir());
+    uint64_t total = 0;
+    for (auto& f : files) total += f.bytes;
+    std::string heavy;
+    bool fresh = false;
+    for (auto& f : files) {
+        if (f.bytes < limit) continue;
+        heavy += (heavy.empty() ? "" : ", ") + std::string("`") + f.path + "` (" + std::to_string(f.bytes / 1024) + " Ko)";
+        auto it = contextWarned_.find(f.path);
+        // Nouveau, ou grossi d'un quart depuis le dernier signalement.
+        if (it == contextWarned_.end() || f.bytes > it->second + it->second / 4) {
+            contextWarned_[f.path] = f.bytes;
+            fresh = true;
+        }
+    }
+    if (!fresh) return {};
+    const uint64_t tokens = total / 4;  // ~4 octets par jeton (français, Markdown)
+    addLog(&h, "⚠ Consignes chargées dans chaque conversation trop lourdes : " + heavy + " — ~" + kTokens((int64_t)tokens) +
+                   " jetons relus par chaque agent à chaque appel.",
+           true);
+    return "**⚠ Contexte fixe trop lourd** : " + heavy + " — chargés automatiquement dans CHAQUE conversation (toi et "
+           "chaque agent, à chaque appel), soit ~" + kTokens((int64_t)tokens) + " jetons au total. Fais-les découper tôt "
+           "(tâche courte, haiku) : n'y garder que les faits stables et les règles ; déplacer le journal (mesures, "
+           "historique des versions, sha, déroulé) dans un fichier lu seulement à la demande (ex. `docs/journal.md`), "
+           "cité par un simple lien SANS « @ » (un « @chemin » l'importerait de nouveau). Ne fais plus consigner de "
+           "journal dans ces fichiers.";
 }
 
 void Orchestrator::saveFullReport(OrchestratorHost& h, OrchTask& t) {
@@ -4735,7 +5319,8 @@ bool Orchestrator::partialReportUseful(OrchestratorHost& h) const {
     bool working = false;
     for (auto& t : tasks) {
         // Travail d'un super agent (forParent) : il en reçoit les comptes rendus, mais il occupe des places.
-        if (t.done && !t.reported && !t.forParent) fresh = true;
+        // Une tâche dont la suite conditionnelle vient de partir n'appelle pas le cerveau : son compte rendu attend.
+        if (t.done && !t.reported && !t.forParent && !chainedFollowUp(t)) fresh = true;
         if (!t.done && !t.sent && !t.forParent) return false;  // en file
         if (!t.done && t.sent) {
             working = true;
@@ -4755,6 +5340,10 @@ bool Orchestrator::sendReport(OrchestratorHost& h, bool partial) {
     for (auto& t : tasks)
         if (t.done && !t.reported && !t.forParent && t.reportFile.empty()) saveFullReport(h, t);
     std::string report = buildReport(partial, h.now());
+    if (std::string cf = contextFilesNote(h); !cf.empty()) {
+        size_t cut = report.find("\n---\n");
+        report.insert(cut == std::string::npos ? report.size() : cut, "\n" + cf + "\n");
+    }
     ++reportsThisCycle_;
     std::string done;
     for (auto& t : tasks)
@@ -4872,10 +5461,28 @@ void Orchestrator::conversationReplaced(const std::string& oldId, const std::str
 }
 
 std::string Orchestrator::brainRefresher() const {
-    return "_(Contexte allégé : ta conversation précédente a été résumée ; son récap figure dans ton contexte, avec les "
-           "notes du projet. Le protocole @@DELEGUER / @@HUMAIN / @@TERMINE est inchangé.)_\n\n# Rappel de l'objectif\n" +
-           util::trim(settings.objective) + "\n\nCycle " + std::to_string(cycle) + " ; utilise les noms d'agents exacts "
-           "(liste dans ton contexte).\n\n";
+    std::string r = "_(Contexte allégé : ta conversation précédente a été résumée ; son récap figure dans ton contexte, avec "
+                    "les notes du projet. Le protocole @@DELEGUER / @@HUMAIN / @@TERMINE est inchangé.)_\n\n# Rappel de "
+                    "l'objectif\n" +
+                    util::trim(settings.objective) + "\n\nCycle " + std::to_string(cycle) +
+                    " ; utilise les noms d'agents exacts (liste dans ton contexte).\n\n";
+    // État tenu par ClaudeDesk : il fait foi sur le récap rédigé (qui peut dater ou se tromper).
+    std::string open, queued;
+    for (auto& t : tasks) {
+        if (t.done || t.forParent) continue;
+        std::string line = "- " + t.agent + " · " + util::firstLine(t.task, 110) + "\n";
+        (t.sent ? open : queued) += line;
+    }
+    if (doneLog_.empty() && open.empty() && queued.empty()) return r;
+    r += "## État des tâches relevé par ClaudeDesk (fait foi sur le récap)\n";
+    if (!doneLog_.empty()) {
+        r += "Terminées (les plus récentes en dernier) :\n";
+        size_t from = doneLog_.size() > 20 ? doneLog_.size() - 20 : 0;
+        for (size_t i = from; i < doneLog_.size(); ++i) r += "- " + doneLog_[i] + "\n";
+    }
+    if (!open.empty()) r += "En cours :\n" + open;
+    if (!queued.empty()) r += "En file :\n" + queued;
+    return r + "\nAvant de relancer un « reste à faire » du récap, vérifie qu'il n'est pas déjà dans les terminées.\n\n";
 }
 
 // ---------------------------------------------------------------------------
@@ -4902,7 +5509,12 @@ json Orchestrator::toJson() const {
                       {"lastFailure", t.lastFailure}, {"integrating", t.integrating}, {"fixRounds", t.fixRounds}, {"isolated", t.isolated},
                       {"tests", t.tests}, {"integNote", t.integNote}, {"priorReport", t.priorReport},
                       {"branch", t.branch}, {"lane", t.lane}, {"account", t.account}, {"freeAccount", t.freeAccount},
-                      {"reserve", t.reserve}, {"reportFile", t.reportFile}});
+                      {"reserve", t.reserve}, {"reportFile", t.reportFile}, {"id", t.id}});
+        if (!t.resources.empty()) jt.back()["resources"] = t.resources;
+        if (t.afterId) jt.back().update({{"after", t.after}, {"afterId", t.afterId}});
+        if (t.retries) jt.back()["retries"] = t.retries;
+        if (t.traceFix) jt.back()["traceFix"] = true;
+        if (!t.traces.empty()) jt.back()["traces"] = t.traces;
         if (t.mission)
             jt.back().update({{"mission", true}, {"awaiting", t.awaiting}, {"rounds", t.rounds},
                               {"superNudges", t.superNudges}, {"closing", t.closing}, {"subTasks", t.subTasks},
@@ -4990,6 +5602,13 @@ json Orchestrator::toJson() const {
               {"defaultWorkerEffort", s.defaultWorkerEffort},
               {"brainModel", s.brainModel},
               {"brainEffort", s.brainEffort},
+              {"brainSelfModel", s.brainSelfModel},
+              {"brainExtraDirs", s.brainExtraDirs},
+              {"cleanProduct", s.cleanProduct},
+              {"steeringAllowed", s.steeringAllowed},
+              {"noAttribution", s.noAttribution},
+              {"contextFileWarnKb", s.contextFileWarnKb},
+              {"retryEmptyReports", s.retryEmptyReports},
               {"localModes", s.localModes.toJson()},
               {"isolation", isolationToJson(s.isolation)}}},
             {"integrator", integ.toJson()},
@@ -5018,6 +5637,9 @@ json Orchestrator::toJson() const {
             {"tasks", jt},
             {"jobs", jj},
             {"jobSeq", jobSeq},
+            {"taskSeq", taskSeq_},
+            {"doneLog", doneLog_},
+            {"noShellAccounts", noShellAccounts_},
             {"log", jl},
             {"finalSummary", finalSummary},
             {"humanQuestion", humanQuestion},
@@ -5124,6 +5746,19 @@ void Orchestrator::fromJson(const json& j) {
     st.defaultWorkerEffort = s.value("defaultWorkerEffort", st.defaultWorkerEffort);
     st.brainModel = s.value("brainModel", st.brainModel);
     st.brainEffort = s.value("brainEffort", st.brainEffort);
+    st.brainSelfModel = s.value("brainSelfModel", st.brainSelfModel);
+    auto strings = [&](const char* key, std::vector<std::string>& out) {
+        if (!s.contains(key) || !s[key].is_array()) return;
+        out.clear();
+        for (auto& v : s[key])
+            if (v.is_string()) out.push_back(v.get<std::string>());
+    };
+    strings("brainExtraDirs", st.brainExtraDirs);
+    st.cleanProduct = s.value("cleanProduct", st.cleanProduct);
+    strings("steeringAllowed", st.steeringAllowed);
+    st.noAttribution = s.value("noAttribution", st.noAttribution);
+    st.contextFileWarnKb = s.value("contextFileWarnKb", st.contextFileWarnKb);
+    st.retryEmptyReports = s.value("retryEmptyReports", st.retryEmptyReports);
     if (s.contains("localModes")) st.localModes.fromJson(s["localModes"]);
     if (s.contains("isolation")) st.isolation = isolationFromJson(s["isolation"]);
 
@@ -5216,6 +5851,15 @@ void Orchestrator::fromJson(const json& j) {
         for (auto& f : jt.value("reserve", json::array()))
             if (f.is_string()) t.reserve.push_back(f.get<std::string>());
         t.reportFile = jt.value("reportFile", "");
+        t.id = jt.value("id", 0);
+        for (auto& r : jt.value("resources", json::array()))
+            if (r.is_string()) t.resources.push_back(r.get<std::string>());
+        t.after = jt.value("after", "");
+        t.afterId = jt.value("afterId", 0);
+        t.retries = jt.value("retries", 0);
+        t.traceFix = jt.value("traceFix", false);
+        for (auto& r : jt.value("traces", json::array()))
+            if (r.is_string()) t.traces.push_back(r.get<std::string>());
         t.mission = jt.value("mission", false);
         t.awaiting = jt.value("awaiting", false);
         t.rounds = jt.value("rounds", 0);
@@ -5228,8 +5872,16 @@ void Orchestrator::fromJson(const json& j) {
         t.outbox = jt.value("outbox", "");
         t.parent = jt.value("parent", "");
         t.forParent = jt.value("forParent", false);
+        taskSeq_ = std::max(taskSeq_, t.id);
         tasks.push_back(std::move(t));
     }
+    taskSeq_ = std::max(taskSeq_, j.value("taskSeq", 0));
+    doneLog_.clear();
+    for (auto& l : j.value("doneLog", json::array()))
+        if (l.is_string()) doneLog_.push_back(l.get<std::string>());
+    noShellAccounts_.clear();
+    for (auto& a : j.value("noShellAccounts", json::array()))
+        if (a.is_string()) noShellAccounts_.push_back(a.get<std::string>());
     jobs.clear();
     jobSeq = j.value("jobSeq", 0);
     for (auto& jj : j.value("jobs", json::array())) {

@@ -81,8 +81,17 @@ bool ClaudeSession::startProcess() {
     bool resume = !claudeSessionId.empty();
     auto args = config.toArgs(resume ? claudeSessionId : "", promptFile, !util::trim(extraContext).empty());
     if (resume && freshPrompt_) args.insert(args.end(), {"--system-prompt-snapshot", "off"});
-    if (!config.outputStyle.empty() && config.outputStyle != "default")
-        args.insert(args.end(), {"--settings", json{{"outputStyle", config.outputStyle}}.dump()});
+    {
+        json settings = json::object();
+        if (!config.outputStyle.empty() && config.outputStyle != "default") settings["outputStyle"] = config.outputStyle;
+        // Vérifié (CLI 2.1.3xx, commande locale /usage) : réglages acceptés. Sans eux, le prompt système de Claude Code
+        // demande une ligne Co-Authored-By à chaque commit, contre les règles des projets qui l'interdisent.
+        if (config.noAttribution) {
+            settings["includeCoAuthoredBy"] = false;
+            settings["attribution"] = {{"commit", ""}, {"pr", ""}};
+        }
+        if (!settings.empty()) args.insert(args.end(), {"--settings", settings.dump()});
+    }
 
     process_ = std::make_unique<Process>();
     if (envProvider) process_->extraEnv = envProvider(*this);

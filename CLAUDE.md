@@ -89,7 +89,15 @@ Code, commentaires et textes d'interface en **français**.
   (code, 15 dernières lignes) ; `jobsSection` : en cours dans « Toujours en cours » et aux reprises, terminées au compte
   rendu suivant ; @@ATTENDRE attend aussi les tâches de fond ; en isolation, l'agent qui l'héberge ne reçoit pas de
   tâche avant sa fin. Une tâche de fond rechargée depuis le JSON n'est plus suivie (signalé au cerveau).
-  Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste** au lieu de l'attendre),
+  Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste** au lieu de l'attendre.
+  Retours de l'audit d'AIDGE (21/12) : `apres=<agent>` (suite conditionnelle, `OrchTask::afterId`, sans tour du
+  cerveau : `chainedFollowUp`), `ressource=<nom>` (exclusive pour toute la tâche, dans `reservationConflict`),
+  `@@CERVEAU modele=… effort=…` (`brainSelfModel`), `brainExtraDirs` (--add-dir), « produit propre » (`cleanProduct` :
+  consignes, commits neutres `Integrator::commitMessage`, `scanTraces` sur `addedTextsSince` → renvoi une fois à
+  l'agent, `steeringAllowed`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé
+  (`retryEmptyReport`, compte gratuit sans commandes → `noShellAccounts_` → `SendOptions::avoidAccounts`), preuve
+  absente signalée (`reportHasProof`), `clipReport` garde Reste/Vérifié/Décisions, alerte `contextFilesNote`
+  (`autoLoadedFiles` suit les imports `@`), état des tâches `doneLog_` dans `brainRefresher`),
   `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans
   `<dépôt>.agents/<agent>` (branche `orch/<agent>`), fusion squash + vérification (commande du projet, sinon `Verifier`
   CMake, filtre `tests=` des délégations) dans `<dépôt>.agents/_integration` (branche `orch/integration`), avance

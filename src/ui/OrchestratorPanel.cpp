@@ -297,7 +297,13 @@ public:
             s.applyConfig(cfg);
         }
         // Compte d'IA de la tâche (voie demandée par le cerveau, sinon politique de routage) : relance si besoin.
-        app.orchPrepareAccount(*oc, opt.lane, opt.brain, opt.model);
+        // Commits sans attribution : appliqué au prochain démarrage du processus seulement (le changer en cours de route
+        // relancerait la conversation et réécrirait tout son cache).
+        if (s.config.noAttribution != opt.noAttribution && !s.processRunning()) {
+            s.config.noAttribution = opt.noAttribution;
+            s.dirty = true;
+        }
+        app.orchPrepareAccount(*oc, opt.lane, opt.brain, opt.model, opt.avoidAccounts);
         if (oc->meta.status.empty() || oc->meta.status == "idea") oc->meta.status = "active";
         if (!app.sendText(*oc, text, {}, false)) return false;  // plafond de dépenses API : l'orchestrateur se met en pause
         return s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
@@ -329,7 +335,7 @@ public:
         st.cacheWriteTokens = s.stats.cacheWriteTokens;
         st.outputTokens = s.stats.outputTokens;
         st.interrupts = s.interruptCount;
-        st.account = app.orchAccountOf(s, &st.freeAccount);
+        st.account = app.orchAccountOf(s, &st.freeAccount, &st.accountId);
         if (!st.busy) {
             st.lastText = claude::lastTurnText(s.entries);
             st.reportText = claude::finalTurnText(s.entries);
@@ -347,6 +353,12 @@ public:
         OpenConversation* oc = find(id);
         if (!oc) return {};
         return claude::fileReadsSince(oc->session->entries, since, oc->session->cwd);
+    }
+
+    std::vector<claude::AddedText> addedSince(const std::string& id, int64_t since) override {
+        OpenConversation* oc = find(id);
+        if (!oc) return {};
+        return claude::addedTextsSince(oc->session->entries, since, oc->session->cwd);
     }
 
     double utilization(const std::string& window) override {
@@ -2221,6 +2233,12 @@ void App::drawOrchestratorSettings() {
             ui::helpMarker("L'orchestrateur relit toute sa discussion à chaque tour. Opus se justifie pour un projet\n"
                            "flou ou une architecture à trancher ; une fois le plan et les contrats posés, Sonnet\n"
                            "suffit souvent pour déléguer et contrôler, pour bien moins de quota.");
+            changedIf(ImGui::Checkbox("Il change lui-même de modèle selon la phase", &o.settings.brainSelfModel));
+            ImGui::SameLine();
+            ui::helpMarker("L'orchestrateur peut se mettre sur Sonnet pour les phases mécaniques (synchroniser,\n"
+                           "committer, pousser, relayer) et revenir sur Opus pour concevoir ou diagnostiquer\n"
+                           "(directive @@CERVEAU), dans les modèles autorisés. Chaque changement est noté au journal.\n\n"
+                           "Audit d'AIDGE : sur Opus du début à la fin, l'orchestrateur pesait ~25 % du coût total.");
             if (o.brainSpentUsd > 0) {
                 ImGui::TextDisabled("Dépensé par l'orchestrateur : %s sur %s (équivalent API)",
                                     util::formatUsd(o.brainSpentUsd).c_str(), util::formatUsd(o.spentUsd).c_str());
@@ -2488,6 +2506,39 @@ void App::drawOrchestratorSettings() {
                            "Sans effet avec l'isolation des agents (worktrees) : ses modifications non commitées\n"
                            "empêcheraient d'avancer votre branche.");
             ImGui::Unindent();
+            {
+                // Dossiers lisibles en plus du projet (--add-dir), un par ligne.
+                std::string dirs;
+                for (auto& d : o.settings.brainExtraDirs) dirs += d + "\n";
+                ImGui::TextUnformatted("Dossiers qu'il peut lire en plus du projet (un par ligne)");
+                ImGui::SameLine();
+                ui::helpMarker("Un second dépôt à contrôler, des données de référence… Sans cela, Read, Glob et Grep\n"
+                               "y sont refusés à l'orchestrateur (audit d'AIDGE : il n'avait pas pu relire le README du\n"
+                               "nouveau dépôt qu'il venait de faire créer). S'applique à son prochain message.");
+                if (ImGui::InputTextMultiline("##brainDirs", &dirs, ImVec2(-1, ImGui::GetTextLineHeight() * 2.6f))) {
+                    o.settings.brainExtraDirs.clear();
+                    for (const std::string& l : util::splitLines(dirs))
+                        if (!util::trim(l).empty()) o.settings.brainExtraDirs.push_back(util::trim(l));
+                    o.changed = true;
+                }
+            }
+            changedIf(ImGui::Checkbox("Relancer d'office un compte rendu vide", &o.settings.retryEmptyReports));
+            ImGui::SameLine();
+            ui::helpMarker("Un agent qui finit sans aucun compte rendu est relancé une fois, sans passer par\n"
+                           "l'orchestrateur ; sur Claude si un compte gratuit l'avait servi. Un compte gratuit qui ne\n"
+                           "lance aucune commande n'est plus choisi d'office pour les tâches qui en demandent.\n"
+                           "Toujours vide ensuite : la tâche est comptée en échec.");
+            {
+                ImGui::SetNextItemWidth(w);
+                if (ImGui::SliderInt("Alerte : consignes chargées (CLAUDE.md…)", &o.settings.contextFileWarnKb, 0, 100,
+                                     o.settings.contextFileWarnKb == 0 ? "jamais" : "%d Ko"))
+                    o.changed = true;
+                ImGui::SameLine();
+                ui::helpMarker("CLAUDE.md, CLAUDE.local.md et les fichiers qu'ils importent (« @AGENTS.md ») sont relus\n"
+                               "par chaque agent à chaque appel. Au-delà de ce poids, ClaudeDesk prévient l'orchestrateur\n"
+                               "(au départ, puis s'ils grossissent) pour qu'il sépare les faits stables du journal.\n\n"
+                               "Audit d'AIDGE : un AGENTS.md devenu journal de mesures (51 Ko) chargé partout.");
+            }
             ImGui::SetNextItemWidth(w);
             if (ImGui::SliderInt("Compte rendu transmis (max)", &o.settings.reportMaxChars, 1000, 8000, "%d caractères"))
                 o.changed = true;
@@ -2506,6 +2557,36 @@ void App::drawOrchestratorSettings() {
                     o.changed = true;
                 }
             }
+            ImGui::SeparatorText("Produit propre");
+            changedIf(ImGui::Checkbox("Aucune trace du pilotage dans le produit", &o.settings.cleanProduct));
+            ImGui::SameLine();
+            ui::helpMarker("Les agents datent par date ou version (jamais par cycle) et écrivent des messages de commit\n"
+                           "neutres au format conventionnel ; les commits de l'intégration ne portent plus le nom de\n"
+                           "l'agent. ClaudeDesk relit ce que chaque tâche a ajouté : une mention d'agent numéroté, de\n"
+                           "cycle, de ClaudeDesk ou d'une branche orch/ est renvoyée une fois à l'agent, puis signalée\n"
+                           "à l'orchestrateur si elle reste.\n\n"
+                           "Audit d'AIDGE : 757 traces à effacer à la fin, en 7 tâches de nettoyage.");
+            if (o.settings.cleanProduct) {
+                ImGui::Indent();
+                std::string allowed;
+                for (auto& a : o.settings.steeringAllowed) allowed += (allowed.empty() ? "" : ", ") + a;
+                ImGui::SetNextItemWidth(-1);
+                if (ImGui::InputTextWithHint("##steeringAllowed", "Chemins où ces mentions sont permises", &allowed)) {
+                    o.settings.steeringAllowed.clear();
+                    for (const std::string& a : util::split(allowed, ','))
+                        if (!util::trim(a).empty()) o.settings.steeringAllowed.push_back(util::trim(a));
+                    o.changed = true;
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Chemins où nommer les agents est normal (fiches d'agents, plan de pilotage),\n"
+                                      "séparés par des virgules ; « ** » = tous les sous-dossiers.");
+                ImGui::Unindent();
+            }
+            changedIf(ImGui::Checkbox("Commits sans « Co-Authored-By »", &o.settings.noAttribution));
+            ImGui::SameLine();
+            ui::helpMarker("Réglage de Claude Code passé aux agents et à l'orchestrateur (includeCoAuthoredBy,\n"
+                           "attribution) : il ne leur demande plus d'ajouter une ligne Co-Authored-By ni « Generated\n"
+                           "with Claude Code ». Pris en compte au prochain démarrage de chaque conversation.");
             ImGui::SeparatorText("Isolation des agents");
             changedIf(ImGui::Checkbox("Un worktree git par agent", &o.settings.isolation.enabled));
             ImGui::SameLine();

@@ -89,6 +89,8 @@ OrchTask Orchestrator::taskFrom(const Delegation& del, int cycle) {
     t.branch = del.branch;
     t.lane = del.lane;
     t.reserve = del.reserve;
+    t.resources = del.resources;
+    t.after = del.after;
     return t;
 }
 
