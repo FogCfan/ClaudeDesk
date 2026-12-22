@@ -90,12 +90,16 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 ### 2026-12-22
 
 **État**
-- Base au commit 46ac272.
-- En cours : étape 1 (inventaire, `inventaire.md`) et plan du moteur à plusieurs orchestrations.
-- Versions A, B et C : aucune commencée.
-- Versions expérimentales D et E : cahiers des charges écrits, prototypes non commencés.
+- Étape 1 terminée : inventaire (`inventaire.md`) et plan du moteur (`02-multi-orchestrations.md`).
+- Base commune : palette lisible, cartes utilisables au clavier et mode « Excellence » intégrés ; multi-orchestrations, étape 1 du plan intégrée (conteneur, une seule orchestration).
+- En cours : demandes d'autorisation des agents (moins fréquentes, réponse sans ouvrir la conversation), lanceur avec mises à jour, conceptions A, B et C.
+- D et E : cahiers des charges écrits, prototypes non commencés.
 
-**Consignes de l'humain pendant son absence**
+**Décisions de l'humain**
+- Bascule de ClaudeDesk vers une version préparée par les agents : semi-automatique. L'application annonce « Nouvelle version prête » avec le résumé des changements ; un clic redémarre et reprend le travail. Jamais automatique pour l'instant. À faire après le lanceur, dont elle réutilisera les fonctions.
+- Lanceur pour les utilisateurs : macOS et Windows, mises à jour prises sur `main` à chaque push, recompilation sur place, retour à la version précédente en cas d'échec.
+
+**Consignes de l'humain pendant son absence (levées : il est de retour)**
 - Aucune question. Aux étapes ✋, décider seul et noter ici la décision et sa raison.
 - Poursuivre A, B et C sur leurs branches, avec captures et comparatif à chaque tour.
 - Ne choisir, fusionner ni abandonner aucune version.

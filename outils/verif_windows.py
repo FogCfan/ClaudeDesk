@@ -27,6 +27,14 @@ def git(*a):
     return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
 
 
+def sdk_roots():
+    """Dossiers de SDK macOS où chercher zlib.h (le SDK actif d'abord)."""
+    r = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True)
+    roots = [r.stdout.strip()] if r.returncode == 0 and r.stdout.strip() else []
+    roots.append("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")
+    return roots
+
+
 def main():
     if os.name == "nt":
         sys.exit("Sous Windows, compiler normalement : debug.bat build")
@@ -57,6 +65,12 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for lib in ("SDL3", "nlohmann"):  # seulement ces en-têtes : les autres du système ne valent pas pour Windows
             os.symlink(prefix / lib, Path(tmp) / lib)
+        # zlib : seuls zlib.h et zconf.h (l'API est la même sous Windows), jamais tout le dossier du SDK
+        zdir = next((d for d in (Path(sdk) / "usr/include" for sdk in sdk_roots()) if (d / "zlib.h").exists()), None)
+        if not zdir:
+            sys.exit("zlib.h introuvable dans le SDK macOS (installer les outils en ligne de commande).")
+        for h in ("zlib.h", "zconf.h"):
+            os.symlink(zdir / h, Path(tmp) / h)
         inc = [f"-I{p}" for p in (ROOT / "src", ROOT, tmp, imgui, imgui / "misc/cpp", imgui / "misc/freetype", imgui / "backends")]
 
         def one(f):
