@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "claude/OrchArbiter.h"
 #include "claude/Orchestrator.h"
 
 namespace claude {
@@ -41,6 +42,8 @@ public:
     // Retrait différé, appliqué par sweep() : jamais de destruction pendant un parcours.
     void requestRemove(const std::string& project);
     void sweep();
+    std::vector<OrchRun*> all() const;  // sans celles en cours de retrait
+    OrchArbiter arbiter;                // partage des places, des dossiers et des ressources uniques
     bool anyRunning() const;
     int size() const;  // orchestrations chargées
     // Conversation remplacée (« Repartir du récap ») : seule l'orchestration à qui elle appartient est prévenue.

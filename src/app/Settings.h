@@ -54,6 +54,7 @@ struct Settings {
     float uiScale = 1.0f;
     int theme = 0;                      // 0 sombre, 1 clair, 2 crépuscule
     bool compactUi = false;             // densité compacte (marges et espacements réduits)
+    int orchMaxAgents = 0;              // agents au travail, toutes orchestrations confondues (0 = automatique)
     bool enterSends = true;             // Entrée envoie, Maj+Entrée = nouvelle ligne
     bool showThinking = true;
     bool expandTools = false;

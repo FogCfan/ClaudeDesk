@@ -55,6 +55,13 @@ void OrchRuns::sweep() {
     runs_.erase(std::remove_if(runs_.begin(), runs_.end(), [](const auto& r) { return r->removing; }), runs_.end());
 }
 
+std::vector<OrchRun*> OrchRuns::all() const {
+    std::vector<OrchRun*> out;
+    for (auto& r : runs_)
+        if (!r->removing) out.push_back(r.get());
+    return out;
+}
+
 bool OrchRuns::anyRunning() const {
     return std::any_of(runs_.begin(), runs_.end(), [](const auto& r) { return !r->removing && r->engine.running(); });
 }

@@ -110,6 +110,24 @@ L'application n'en charge encore qu'une à la fois.
   retenus et bandeau de rotation dans `App::OrchUiState`, rangé par projet.
 - Restent globaux : `orchPausedForApi_` (`BillingPanel.cpp`) et `prevOrchState_` (`Attention.cpp`).
 
+### Arbitre entre orchestrations (`OrchArbiter`)
+
+`OrchArbiter` (`src/claude/OrchArbiter.{h,cpp}`, porté par `OrchRuns::arbiter`) répond « maintenant » ou « pas encore » à
+partir d'une photo des moteurs, refaite à chaque question : aucun compteur à tenir. Seules les demandes de places et l'ordre
+de service sont gardés (`beginFrame` au début de `tickOrchestrator` ; une demande non renouvelée est oubliée). Le moteur
+l'interroge par `OrchestratorHost` (`agentSlot`, `slotReason`, `verifySlot`, `verifyReason`, `launchRefusal`), neutres par
+défaut.
+
+- **Places** : tâches envoyées non finies hors missions. Plafond `Settings::orchMaxAgents` (`orchMaxAgents` de settings.json,
+  0 = automatique : rien avec une seule active, sinon le plus grand `maxParallel`, au moins une place par active). La place
+  libre va à qui en a le moins, puis au plus anciennement servi. ⚠ Dans `dispatch`, elle se demande en dernier (avant la
+  voie locale, ou avant rotation et envoi) ; `agentSlot(false)` évite de réveiller un cerveau qui ne pourrait rien lancer.
+- **Vérification** : une seule à la fois ; `Integrator::tick` reçoit la raison d'attente, l'étape reste `Verifying`.
+- **Dossiers** : lancement et reprise refusés si une autre active a un dossier identique, imbriqué ou dans le même dépôt
+  git (`workspacesConflict`, lu dans `.git` / `commondir` sans lancer git). Une pause sans travail en cours libère.
+- **Voie locale** : un seul projet à la fois en slow / ultra low.
+- L'arbitre ne change jamais un modèle, un effort ni un réglage.
+
 ### Qualité « Excellence »
 
 - `OrchestratorSettings::quality` vaut `"balanced"` ou `"excellence"` : tout modèle de l'orchestration passe par

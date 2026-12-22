@@ -135,7 +135,17 @@ std::string permissionSummary(const claude::PermissionRequest& p) {
 
 class AppOrchHost : public claude::OrchestratorHost {
 public:
-    AppOrchHost(App& a, claude::OrchRun& r) : app(a), run(r) {}
+    AppOrchHost(App& a, claude::OrchRun& r) : app(a), run(r) {
+        a.orchRuns_.arbiter.maxAgents = a.settings_.orchMaxAgents;
+        a.orchRuns_.arbiter.members = [&a] {
+            std::vector<claude::ArbiterMember> out;
+            for (claude::OrchRun* x : a.orchRuns_.all()) {
+                ws::Folder* f = a.orchFolder(*x);
+                out.push_back({x->project, f ? f->name : x->project, f ? f->effectiveCwd() : std::string(), &x->engine});
+            }
+            return out;
+        };
+    }
     App& app;
     claude::OrchRun& run;  // l'orchestration dont c'est l'hôte
 
@@ -393,6 +403,14 @@ public:
         return f ? f->effectiveCwd() : std::string();
     }
     claude::LocalLane* localLane() override { return app.localLane(run); }
+    bool agentSlot(bool wanted) override { return app.orchRuns_.arbiter.agentSlot(run.project, wanted); }
+    std::string slotReason() override { return app.orchRuns_.arbiter.slotReason(run.project); }
+    bool verifySlot() override { return app.orchRuns_.arbiter.verifySlot(run.project); }
+    std::string verifyReason() override {
+        std::string who = app.orchRuns_.arbiter.verifyHolder(run.project);
+        return who.empty() ? who : "attend la vérification de " + who;
+    }
+    std::string launchRefusal() override { return app.orchRuns_.arbiter.launchRefusal(run.project); }
     int64_t usageMeasuredAt() override { return app.usage_.lastUpdate; }
     void refreshUsage() override { app.refreshUsage(true); }
     claude::CommandRunner* gitRunner() override { return app.gitRunner(); }
@@ -818,6 +836,7 @@ claude::LocalLane* App::localLane(const claude::OrchRun& run) {
 
 void App::tickOrchestrator() {
     orchRuns_.sweep();
+    orchRuns_.arbiter.beginFrame();
     if (!orch_) return;
     if (!orchProjectFolder()) {
         if (orch_->running()) orch_->pause("le projet n'existe plus dans vos projets");

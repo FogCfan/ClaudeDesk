@@ -3029,6 +3029,10 @@ bool Orchestrator::start(OrchestratorHost& h) {
         addLog(&h, "Ce projet n'a aucun thème : créez un dossier par agent.", true);
         return false;
     }
+    if (std::string why = h.launchRefusal(); !why.empty()) {
+        addLog(&h, why, true);
+        return false;
+    }
     cycle = 0;
     runStartedAt = h.now();
     isolationPaused_ = false;
@@ -3448,6 +3452,14 @@ void Orchestrator::stop() {
 
 void Orchestrator::resume(OrchestratorHost& h) {
     if (state != OrchState::Paused && state != OrchState::UsagePause) return;
+    // Refaite à chaque reprise, automatique comprise : refusée, l'orchestration reste en pause avec la raison.
+    if (std::string why = h.launchRefusal(); !why.empty()) {
+        state = OrchState::Paused;
+        pauseReason = why;
+        changed = true;
+        addLog(&h, why, true);
+        return;
+    }
     OrchState to = resumeState_;
     draining_ = false;
     cyclePause_ = false;
@@ -4507,6 +4519,14 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                 continue;
             }
         }
+        // Place commune : demandée en dernier (rien ne la retient en attendant autre chose), et avant la voie
+        // locale, qui en occupe une aussi.
+        bool placed = t.mission;
+        auto takePlace = [&] {
+            if (!placed && !(placed = h.agentSlot(true))) t.waitReason = h.slotReason();
+            return placed;
+        };
+        if ((ultraVerifies(t) || (!t.localTried && !t.localSpec.is_null())) && !takePlace()) continue;
         if (ultraVerifies(t)) {
             if (routeUltra(h, t)) continue;
         } else if (!t.localTried && !t.localSpec.is_null() && routeLocal(h, t)) {
@@ -4600,6 +4620,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             if (t.waitingQuota) addLog(&h, "▶ " + t.agent + " : quota disponible, la tâche part (" + lastPacer.reason + ").");
             t.waitingQuota = false;
         }
+        if (!takePlace()) continue;
         // Conversation trop chargée, froide, ou qui changerait de modèle : on repart du récap.
         if (std::string why = rotationReasonFor(st, id, h.now(), model, effort); !why.empty()) {
             std::string nid = h.rotate(t.agent, id);
@@ -4745,7 +4766,11 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
     integ.settings = settings.isolation;
     integ.settings.neutralCommits = settings.cleanProduct;
     if (integ.repo == Integrator::Repo::Unknown) integ.begin(h.projectDir());
-    integ.tick(*runner, h.now());
+    integ.tick(*runner, h.now(), [&h] {
+        if (h.verifySlot()) return std::string();
+        std::string why = h.verifyReason();
+        return why.empty() ? std::string("attend la vérification d'un autre projet") : why;
+    });
     if (!integ.events.empty()) {
         for (auto& [text, important] : integ.events) addLog(&h, text, important);
         integ.events.clear();
@@ -5464,7 +5489,7 @@ bool Orchestrator::partialReportUseful(OrchestratorHost& h) const {
         }
     }
     if (!fresh || !working || running >= std::max(1, settings.maxParallel)) return false;
-    return busyAgents.size() < h.agents().size();
+    return busyAgents.size() < h.agents().size() && h.agentSlot(false);
 }
 
 bool Orchestrator::sendReport(OrchestratorHost& h, bool partial) {

@@ -384,7 +384,22 @@ void Integrator::startProc(Op& op, const std::string& exe, const std::vector<std
     op.cmd = runner_->start(exe, args, cwd, timeoutSeconds);
 }
 
-void Integrator::tick(CommandRunner& runner, int64_t now) {
+bool Integrator::verifying() const {
+    return std::any_of(ops_.begin(), ops_.end(), [](const std::unique_ptr<Op>& o) { return o->verifying && !o->done; });
+}
+
+bool Integrator::verifyMustWait(Op& op, std::string& why) {
+    why = verifyHeld_ ? verifyHeld_() : std::string();
+    op.waitingVerify = !why.empty();
+    return op.waitingVerify;
+}
+
+void Integrator::tick(CommandRunner& runner, int64_t now, std::function<std::string()> verifyHeld) {
+    verifyHeld_ = std::move(verifyHeld);
+    struct Forget {  // le rappel ne vaut que pendant ce tick
+        std::function<std::string()>& f;
+        ~Forget() { f = nullptr; }
+    } forget{verifyHeld_};
     runner_ = &runner;
     now_ = now;
     // Reprise après rechargement : les étapes interrompues repartent.
@@ -420,7 +435,7 @@ void Integrator::tick(CommandRunner& runner, int64_t now) {
             if (gitBusy_) continue;
             op.step = 0;
             run(op, nullptr);
-        } else if (op.verifying) {
+        } else if (op.verifying || op.waitingVerify) {
             run(op, nullptr);
         }
     }
@@ -928,6 +943,10 @@ void Integrator::runMerge(Op& op, const CommandResult* r) {
                 op.step = 5, r = nullptr;
                 continue;
             case 5:
+                if (std::string why; verifyMustWait(op, why)) {
+                    if (l.detail != why) setStage(l, AgentStage::Verifying, why);
+                    return;
+                }
                 setStage(l, AgentStage::Verifying);
                 // Fusion union : fichiers partagés touchés d'office → suite complète (banc du 07/12 : filtre « nombres »).
                 startVerify(op, op.unionTried ? std::string() : l.tests);
@@ -1110,6 +1129,7 @@ void Integrator::runTarget(Op& op, const CommandResult* r) {
                 op.done = true;
                 return;
             case 12:
+                if (std::string why; verifyMustWait(op, why)) return;
                 startVerify(op, {});
                 op.step = 13;
                 return;

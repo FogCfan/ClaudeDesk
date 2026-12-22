@@ -9,6 +9,7 @@
 // (tick) : rien ne bloque l'interface. Une seule commande git à la fois (verrous de refs partagés entre worktrees) ;
 // la vérification (build + tests), longue, ne bloque pas les autres commandes git.
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -138,8 +139,10 @@ public:
     // Demande une vérification de l'avance de la cible au prochain tick.
     void pokeTarget() { lastTargetCheck = 0; }
 
-    void tick(CommandRunner& runner, int64_t now);
+    // `verifyHeld` : "" si une vérification peut démarrer, sinon pourquoi elle attend (une à la fois entre projets).
+    void tick(CommandRunner& runner, int64_t now, std::function<std::string()> verifyHeld = {});
     bool idle() const { return ops_.empty(); }
+    bool verifying() const;  // une vérification (build, tests) est en cours
     // Événements à journaliser (relevés et vidés par l'orchestrateur) : {texte, important}.
     std::vector<std::pair<std::string, bool>> events;
 
@@ -156,6 +159,7 @@ private:
         int step = 0;
         int cmd = 0;                       // commande git en cours (0 = aucune)
         bool verifying = false;
+        bool waitingVerify = false;        // vérification retenue par celle d'un autre projet
         std::unique_ptr<Verifier> verifier;
         int verifyCmd = 0;                 // commande de vérification personnalisée
         std::string a, b;                  // valeurs intermédiaires
@@ -169,6 +173,9 @@ private:
     bool gitBusy_ = false;
     int64_t now_ = 0;
     CommandRunner* runner_ = nullptr;
+    std::function<std::string()> verifyHeld_;  // le temps d'un tick
+    // Retenue : l'opération sera relancée au prochain tick.
+    bool verifyMustWait(Op& op, std::string& why);
 
     bool hasOp(OpKind k, const std::string& agent = {}) const;
     void addOp(OpKind k, const std::string& agent);

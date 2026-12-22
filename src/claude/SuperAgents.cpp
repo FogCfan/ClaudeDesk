@@ -404,7 +404,7 @@ void Orchestrator::pumpMissions(OrchestratorHost& h) {
             if (def)
                 for (auto& n : def->team)
                     if (std::find(busy.begin(), busy.end(), n) == busy.end()) freeMember = true;
-            if (!freeMember || (int)busy.size() >= std::max(1, settings.maxParallel)) continue;
+            if (!freeMember || (int)busy.size() >= std::max(1, settings.maxParallel) || !h.agentSlot(false)) continue;
         }
         const bool wasClosing = m.closing;
         std::string report = superReport(h, m, inflight);

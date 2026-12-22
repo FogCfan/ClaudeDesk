@@ -353,6 +353,12 @@ public:
     // Comptes d'IA disponibles pour les agents (src/providers) : texte joint aux notes de budget du cerveau, pour qu'il
     // puisse choisir `voie=`. "" = seul Claude.
     virtual std::string lanesNote() { return {}; }
+    // Partage entre orchestrations (claude/OrchArbiter.h). Défauts neutres : un moteur seul n'attend personne.
+    virtual bool agentSlot(bool /*wanted*/) { return true; }  // une place est-elle libre ? wanted : tâche prête
+    virtual std::string slotReason() { return {}; }          // pourquoi non (carte de l'agent)
+    virtual bool verifySlot() { return true; }               // une vérification (build, tests) à la fois
+    virtual std::string verifyReason() { return {}; }
+    virtual std::string launchRefusal() { return {}; }       // lancement ou reprise refusés, "" = permis
 };
 
 // Nom d'agent proposé par le cerveau, nettoyé (décorations Markdown, caractères interdits dans un nom de dossier,
