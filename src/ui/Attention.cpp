@@ -64,6 +64,16 @@ void App::tickAttention() {
         if (OpenConversation* oc = active()) clearFlash("tab:" + oc->session->localId);
 
     // --- Orchestrateur ---
+    // Demandes des participants de l'orchestration : elles se règlent sur sa page (zone « À traiter »), c'est elle
+    // qui clignote, jamais l'onglet de l'agent.
+    std::set<std::string> orchIds;
+    size_t orchPending = 0;
+    for (auto& [oc, who] : orchestrationConversations()) {
+        orchIds.insert(oc->session->localId);
+        orchPending += oc->session->permissions.size();
+    }
+    if (orchPending > prevOrchPending_ && page_ != 2) flash("page2", pal.warn, true);
+    prevOrchPending_ = orchPending;
     int st = orch_ ? (int)orch_->state : -1;
     if (attnInit_ && st != prevOrchState_ && orch_ && page_ != 2) {
         using claude::OrchState;
@@ -75,7 +85,7 @@ void App::tickAttention() {
             default: break;
         }
     }
-    if (orch_ && orch_->state != claude::OrchState::WaitingHuman && !orch_->cyclesExhausted() && flashes_.count("page2") &&
+    if (orch_ && !orchPending && orch_->state != claude::OrchState::WaitingHuman && !orch_->cyclesExhausted() && flashes_.count("page2") &&
         flashes_["page2"].color.x == pal.warn.x && flashes_["page2"].sticky)
         clearFlash("page2");  // question répondue ailleurs (carte du tableau de bord…)
     prevOrchState_ = st;
@@ -107,14 +117,14 @@ void App::tickAttention() {
             continue;
         }
         AttnConv& prev = it->second;
-        if (!oc.hiddenTab && !viewed) {
+        if (!oc.hiddenTab && !viewed && !orchIds.count(id)) {
             if (s.permissions.size() > prev.perms) {  // attend une décision
                 flash(key, pal.warn, true);
                 if (page_ != 0 && page_ != 1 && !dash_) flash("page1", pal.warn, false);
             } else if (prev.busy && !busy && s.permissions.empty()) {
                 flash(key, pal.ok, false);  // réponse arrivée
             }
-        } else if (oc.hiddenTab && s.permissions.size() > prev.perms && page_ != 2) {
+        } else if (oc.hiddenTab && !orchIds.count(id) && s.permissions.size() > prev.perms && page_ != 2) {
             // Agent sans onglet (ouvert en arrière-plan par l'orchestrateur) qui attend une décision : sa carte
             // l'indique sur la page Orchestrateur.
             flash("page2", pal.warn, true);

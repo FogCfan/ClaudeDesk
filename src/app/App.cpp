@@ -159,7 +159,7 @@ int App::run(int argc, char** argv) {
     if (optPanel_.rfind("import:", 0) == 0) openProjectImport(optPanel_.substr(7));
     if (optPanel_.rfind("import!:", 0) == 0) openProjectImport(optPanel_.substr(8), true);
     if (optPanel_ == "light") settings_.theme = 1, applyTheme();
-    if (optPanel_ == "dashboard") page_ = 1;
+    if (optPanel_ == "dashboard" || optPanel_ == "dashboard:demandes") page_ = 1;
     if (optPanel_ == "detached") openDashboardWindow();
     if (optPanel_.rfind("guide", 0) == 0) {
         showGuide_ = true;
@@ -279,6 +279,11 @@ int App::run(int argc, char** argv) {
         designerRun(false);
     }
     if (optPanel_ == "usage:mesure") refreshUsage(false);  // capture : attend la mesure (voir la boucle)
+    if (optPanel_ == "dashboard:demandes") {  // demandes inventées dans les cartes du tableau de bord
+        for (auto& p : workspace_.projects())
+            if (!orch_ && p->name != "Divers" && !p->agents().empty()) loadOrchestrator(p.get());
+        demoRequests();
+    }
     if (optPanel_ == "apilimit") showApiLimit_ = true;  // fenêtre « Limite de dépenses API » (capture)
     if (optPanel_ == "orchestrator:discussion") orchShowDiscussion_ = true;
     // --panel orchestrator[:budget|:modeles|:execution|:discussion] : ouvre la page (et un onglet).
@@ -298,6 +303,7 @@ int App::run(int argc, char** argv) {
                     loadOrchestrator(p.get());
                     break;
                 }
+        if (optPanel_ == "orchestrator:demandes") demoRequests();
         // --panel orchestrator:arreter : une tâche en file pour le premier agent, et la fenêtre « Interrompre un agent ».
         if (orch_ && optPanel_ == "orchestrator:arreter")
             if (ws::Folder* pf = orchProjectFolder(); pf && !pf->agents().empty()) {
@@ -1266,6 +1272,8 @@ void App::processAsyncResults() {
         auto& s = *oc->session;
         size_t perms = s.permissions.size();
         s.update(now_);
+        // Demande réglée d'office : avant la notification et le journal, qui ne signalent que ce qui attend.
+        if (s.permissions.size() > perms) autoApproveAgents(oc.get());
         if (s.permissions.size() > perms && !windowFocused_ && settings_.notifyOnFinish)
             SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
         // Journal d'activité : nouvelles entrées et nouvelles demandes
@@ -1614,7 +1622,7 @@ void App::releaseHiddenTabs() {
     for (int i = (int)open_.size() - 1; i >= 0; --i) {
         auto& oc = *open_[i];
         if (!oc.hiddenTab || oc.session->state == claude::SessionState::Busy ||
-            oc.session->state == claude::SessionState::Starting || orchKeepsAlive(oc))
+            oc.session->state == claude::SessionState::Starting || !oc.session->permissions.empty() || orchKeepsAlive(oc))
             continue;
         if (oc.session->dirty) saveConversation(oc);
         oc.session->stop(false);

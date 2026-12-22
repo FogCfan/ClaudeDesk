@@ -559,30 +559,98 @@ void App::orchestratorResume() {
     saveOrchestrator();
 }
 
-void App::autoApproveAgents() {
+void App::autoApproveAgents(OpenConversation* only) {
     if (!orch_) return;
     const std::string policy = orch_->settings.agentApprovals;
     if (policy != "edits" && policy != "all") return;
     AppOrchHost h(*this);
-    for (auto& t : orch_->tasks) {
-        if (!t.sent || t.done || t.convId.empty()) continue;  // seulement les tâches en cours, pas vos discussions
-        OpenConversation* oc = nullptr;
-        for (auto& o : open_)
-            if (o->session->localId == t.convId) oc = o.get();
-        if (!oc || oc->session->permissions.empty()) continue;
+    for (auto& [oc, who] : orchestrationConversations()) {
         auto& s = *oc->session;
-        const auto reqs = s.permissions;  // respondPermission retire la demande de la liste
+        if ((only && oc != only) || s.permissions.empty()) continue;
+        // Cerveau : ses outils suivent « tout accepter » ; ses questions restent posées à l'utilisateur.
+        const bool brain = s.localId == orch_->brainConvId;
+        if (brain ? policy != "all" || !orch_->running() : !orch_->agentAtWork(s.localId)) continue;
+        const auto reqs = s.permissions;  // répondre retire la demande de la liste
         for (auto& p : reqs) {
             claude::AgentApproval a = claude::agentApprovalFor(policy, p.toolName);
             if (a == claude::AgentApproval::Allow) {
-                s.respondPermission(p.requestId, true);
-                orch_->logEvent(h, "✓ " + t.agent + " : autorisé d'office — " + permissionSummary(p));
-            } else if (a == claude::AgentApproval::AnswerAlone) {
+                answerRequest(*oc, p.requestId, true, p.toolName == "ExitPlanMode");
+                orch_->logEvent(h, "✓ " + who + " : autorisé d'office — " + permissionSummary(p));
+            } else if (a == claude::AgentApproval::AnswerAlone && !brain) {
                 s.respondPermission(p.requestId, false, claude::kAgentAloneAnswer);
-                orch_->logEvent(h, t.agent + " posait une question : renvoyée à l'agent pour qu'il décide seul.");
+                orch_->logEvent(h, who + " posait une question : renvoyée à l'agent pour qu'il décide seul.");
             }
         }
     }
+}
+
+std::vector<std::pair<OpenConversation*, std::string>> App::orchestrationConversations() {
+    std::vector<std::pair<OpenConversation*, std::string>> v;
+    if (!orch_) return v;
+    ws::Folder* project = orchProjectFolder();
+    for (auto& o : open_) {
+        const std::string& id = o->session->localId;
+        std::string who;
+        if (id == orch_->brainConvId) who = "Orchestrateur";
+        for (auto& t : orch_->tasks)
+            if (who.empty() && t.convId == id) who = t.agent;
+        for (auto& [agent, conv] : orch_->agentConv)
+            if (who.empty() && conv == id) who = agent;
+        // Conversation d'un thème du projet hors de toute tâche (discussion avec un agent).
+        if (who.empty() && project)
+            if (ws::Folder* f = folderOf(*o); f && f->project() == project) who = f->name;
+        if (!who.empty()) v.push_back({o.get(), who});
+    }
+    return v;
+}
+
+void App::drawOrchestratorRequests() {
+    const auto& pal = ui::palette();
+    int count = 0, approvals = 0;
+    const auto convs = orchestrationConversations();
+    for (auto& [oc, who] : convs)
+        for (auto& p : oc->session->permissions) {
+            ++count;
+            if (!p.isQuestion) ++approvals;
+        }
+    if (!count) return;
+
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.warn);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 10,
+                                                                              ImGui::GetContentRegionAvail().y * 0.7f)));
+    ImGui::BeginChild("##requests", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::PopStyleColor();
+    ImGui::PushFont(fontBold, 0.0f);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(pal.warn, "À traiter (%d)", count);
+    ImGui::PopFont();
+    bool acceptAll = false;
+    if (approvals) {
+        ui::sameLineIfFits(ui::buttonWidth("Tout accepter désormais"));
+        acceptAll = ui::smallButton("Tout accepter désormais");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Autorise les demandes en attente, et les suivantes des agents au travail sans vous les poser.\n"
+                              "Réglable dans Réglages › Exécution › Demandes des agents.");
+    }
+    if (acceptAll) {
+        orch_->settings.agentApprovals = "all";
+        orch_->changed = true;
+        for (auto& [oc, who] : convs) {
+            const auto reqs = oc->session->permissions;
+            for (auto& p : reqs)
+                if (!p.isQuestion) answerRequest(*oc, p.requestId, true, p.toolName == "ExitPlanMode");
+        }
+        saveOrchestrator();
+    } else {
+        for (auto& [oc, who] : convs) {
+            const auto reqs = oc->session->permissions;
+            for (auto& p : reqs) {
+                ImGui::Separator();
+                drawPendingRequest(*oc, p, who);
+            }
+        }
+    }
+    ImGui::EndChild();
 }
 
 void App::orchestratorInterruptAgent(const std::string& agent, const std::string& reason) {
@@ -2730,7 +2798,8 @@ void App::drawOrchestratorSettings() {
                 ImGui::SameLine();
                 ui::helpMarker("Quand un agent demande une autorisation (ce que son mode n'a pas décidé seul : un fichier\n"
                                "hors de son dossier, une commande jugée à confirmer…) :\n"
-                               "  • Me demander : l'agent attend votre décision (conversation, tableau de bord).\n"
+                               "  • Me demander : l'agent attend votre décision (zone « À traiter » de cette page,\n"
+                               "    tableau de bord, conversation).\n"
                                "  • Accepter les modifs : les modifications de fichiers sont accordées d'office ;\n"
                                "    les commandes attendent encore votre décision.\n"
                                "  • Tout accepter : toute demande est accordée d'office.\n"
@@ -3411,6 +3480,9 @@ void App::drawOrchestratorPage() {
     }
     if (proj->agents().empty())
         ImGui::TextColored(pal.warn, "Ce projet n'a aucun thème : créez un dossier par agent (avec son rôle dans les notes).");
+
+    // Demandes en attente : en tête de page, quel que soit l'onglet ouvert ; rien à traiter, rien d'affiché.
+    drawOrchestratorRequests();
 
     // --- En-tête (avancement, budget, question, note de pause) : hauteur réglable, défile s'il déborde ---
     // Il ne peut plus envahir la page : la discussion garde toujours au moins une dizaine de lignes.

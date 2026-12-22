@@ -2582,6 +2582,13 @@ void Orchestrator::interruptAll(OrchestratorHost& h) {
     changed = true;
 }
 
+bool Orchestrator::agentAtWork(const std::string& convId) const {
+    if (convId.empty()) return false;
+    for (auto& t : tasks)
+        if (!t.done && t.convId == convId && (t.sent || t.integrating || t.fixRounds > 0)) return true;
+    return false;
+}
+
 bool isFileEditTool(const std::string& t) {
     return t == "Edit" || t == "Write" || t == "MultiEdit" || t == "NotebookEdit";
 }
@@ -5673,7 +5680,7 @@ json Orchestrator::toJson() const {
     json jh = json::array();
     for (auto& q : qaHistory) jh.push_back({{"t", q.time}, {"q", q.question}, {"a", q.answer}});
     const auto& s = settings;
-    return {{"version", 4},
+    return {{"version", 5},
             {"settings",
              {{"objective", s.objective},
               {"maxCycles", s.maxCycles},
@@ -5838,6 +5845,9 @@ void Orchestrator::fromJson(const json& j) {
     st.remoteName = s.value("remoteName", st.remoteName);
     st.workerMode = s.value("workerMode", st.workerMode);
     st.agentApprovals = s.value("agentApprovals", st.agentApprovals);
+    // Version 5 : « tout accepter » par défaut. L'ancien défaut (« edits », ou rien) suit ; « ask », choix explicite,
+    // est gardé. L'état réenregistré porte la version 5 : un « edits » choisi ensuite est respecté.
+    if (j.value("version", 0) < 5 && s.value("agentApprovals", std::string("edits")) == "edits") st.agentApprovals = "all";
     st.brainMode = s.value("brainMode", st.brainMode);
     st.budgetMode = s.value("budgetMode", st.budgetMode);
     st.maxCostUsd = s.value("maxCostUsd", st.maxCostUsd);

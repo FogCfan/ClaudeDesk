@@ -3233,7 +3233,7 @@ TEST_CASE("orchestrateur : demandes d'autorisation des agents réglées d'office
     CHECK(agentApprovalFor("", "Edit") == AgentApproval::Ask);  // valeur inconnue : l'humain décide
 
     Orchestrator o;
-    CHECK(o.settings.agentApprovals == "edits");  // défaut : modifications acceptées
+    CHECK(o.settings.agentApprovals == "all");  // défaut : tout accepter
     o.settings.agentApprovals = "all";
     Orchestrator r;
     r.fromJson(o.toJson());
@@ -4190,4 +4190,78 @@ TEST_CASE("excellence : consignes du cerveau dans les deux modes, changement ann
     o.tick(h);
     CHECK(h.convs["brain"].received.back().find("« Équilibré » rétablie") != std::string::npos);
     CHECK(h.brainPrompt == balanced);  // revenir en équilibré rend les consignes à l'identique
+}
+
+TEST_CASE("demandes des agents : migration du réglage, une seule fois") {
+    auto load = [](const char* approvals, int version) {
+        nlohmann::json j = {{"version", version}, {"settings", nlohmann::json::object()}};
+        if (approvals) j["settings"]["agentApprovals"] = approvals;
+        Orchestrator o;
+        o.fromJson(j);
+        return o;
+    };
+    CHECK(load(nullptr, 4).settings.agentApprovals == "all");
+    CHECK(load("edits", 4).settings.agentApprovals == "all");
+    CHECK(load("ask", 4).settings.agentApprovals == "ask");  // choix explicite
+    CHECK(load("all", 4).settings.agentApprovals == "all");
+
+    // « edits » choisi après la migration : respecté aux relectures suivantes (et par les réglages préparés).
+    Orchestrator o = load("edits", 4);
+    o.settings.agentApprovals = "edits";
+    Orchestrator r;
+    r.fromJson(o.toJson());
+    CHECK(r.settings.agentApprovals == "edits");
+    r.applyPrepared({{"settings", {{"maxCycles", 7}}}});
+    CHECK(r.settings.agentApprovals == "edits");
+    for (const char* v : {"ask", "edits", "all"}) {
+        Orchestrator a, b;
+        a.settings.agentApprovals = v;
+        b.fromJson(a.toJson());
+        CHECK(b.settings.agentApprovals == v);
+    }
+}
+
+TEST_CASE("demandes des agents : réponse pour chaque politique et chaque type de demande") {
+    const char* tools[] = {"Bash", "PowerShell", "Read", "Edit", "Write", "MultiEdit", "NotebookEdit",
+                           "WebFetch", "mcp__serveur__outil", "ExitPlanMode", "AskUserQuestion"};
+    for (const std::string tool : tools) {
+        CAPTURE(tool);
+        const bool question = tool == "AskUserQuestion";
+        CHECK(agentApprovalFor("ask", tool) == AgentApproval::Ask);
+        CHECK(agentApprovalFor("all", tool) == (question ? AgentApproval::AnswerAlone : AgentApproval::Allow));
+        CHECK(agentApprovalFor("edits", tool) == (question               ? AgentApproval::AnswerAlone
+                                                  : isFileEditTool(tool) ? AgentApproval::Allow
+                                                                         : AgentApproval::Ask));
+    }
+}
+
+TEST_CASE("demandes des agents : agent au travail (envoyé, intégration, correction, sous-équipe)") {
+    Orchestrator o;
+    auto add = [&](const char* conv) -> OrchTask& {
+        OrchTask t;
+        t.agent = conv;
+        t.convId = conv;
+        o.tasks.push_back(t);
+        return o.tasks.back();
+    };
+    add("envoyee").sent = true;
+    add("integration").integrating = true;
+    add("correction").fixRounds = 1;
+    {
+        OrchTask& t = add("sous-tache");
+        t.sent = true;
+        t.parent = "envoyee";
+        t.forParent = true;
+    }
+    {
+        OrchTask& t = add("mission");
+        t.sent = t.mission = true;
+    }
+    add("en-file");
+    {
+        OrchTask& t = add("finie");
+        t.sent = t.done = true;
+    }
+    for (const char* id : {"envoyee", "integration", "correction", "sous-tache", "mission"}) CHECK(o.agentAtWork(id));
+    for (const char* id : {"en-file", "finie", "discussion", ""}) CHECK_FALSE(o.agentAtWork(id));
 }

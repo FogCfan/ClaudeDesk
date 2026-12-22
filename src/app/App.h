@@ -288,6 +288,15 @@ private:
     void drawUsagePanel();                    // UsagePanel.cpp
     void drawConfigWindow();                  // ConfigPanel.cpp
     void drawPermissionPanel(OpenConversation& oc);  // PermissionPanel.cpp
+    // Une demande en attente, réglable sur place (autorisation, question ou plan) : page Orchestrateur, tableau de
+    // bord. `req` est une copie : répondre retire la demande de la session.
+    void drawPendingRequest(OpenConversation& oc, const claude::PermissionRequest& req, const std::string& who);
+    void answerRequest(OpenConversation& oc, const std::string& requestId, bool allow, bool always = false,
+                       const std::string& reason = {});
+    void drawRequestDetail(const claude::PermissionRequest& req);
+    void drawQuestionFields(OpenConversation& oc, const claude::PermissionRequest& req);
+    void sendQuestionAnswers(OpenConversation& oc, const claude::PermissionRequest& req);
+    void demoRequests();  // --panel orchestrator:demandes / dashboard:demandes : demandes inventées (captures)
     void drawPageSwitch();                    // Dashboard.cpp
     void drawDashboard(bool detached);        // Dashboard.cpp
     void drawDashboardCard(OpenConversation& oc, int index, float width, float height);
@@ -444,6 +453,7 @@ private:
     std::map<std::string, Flash> flashes_;
     std::map<std::string, AttnConv> attnConvs_;
     bool attnInit_ = false;
+    size_t prevOrchPending_ = 0;
     int prevOrchState_ = -1;
     bool prevDesignerBusy_ = false;
     void flash(const std::string& key, const ImVec4& color, bool sticky);
@@ -564,7 +574,11 @@ private:
     void drawAgentStopDialog();
     void orchestratorInterruptAgent(const std::string& agent, const std::string& reason);
     // Demandes d'autorisation des agents au travail : réponse d'office selon OrchestratorSettings::agentApprovals.
-    void autoApproveAgents();
+    // `only` : la conversation qui vient de recevoir une demande (réglée avant tout signal d'attente).
+    void autoApproveAgents(OpenConversation* only = nullptr);
+    // Participants de l'orchestration affichée (cerveau, agents), avec le nom à montrer.
+    std::vector<std::pair<OpenConversation*, std::string>> orchestrationConversations();
+    void drawOrchestratorRequests();          // zone « À traiter »
     void enterBackground();
     void leaveBackground(const std::string& why);
     void tickBackground();

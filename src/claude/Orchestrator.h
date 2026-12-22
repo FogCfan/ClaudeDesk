@@ -420,7 +420,7 @@ struct OrchestratorSettings {
     // "edits" = modifications de fichiers acceptées d'office, "all" = tout accepté d'office. Hors "ask", une question
     // d'agent (AskUserQuestion) lui est renvoyée : décider seul, ou la mettre dans **Reste / bloquant**. Les hooks
     // (PreToolUse, ex. garde de la carte) et les refus du classifieur du mode auto s'appliquent toujours.
-    std::string agentApprovals = "edits";
+    std::string agentApprovals = "all";  // « ask » | « edits » | « all »
     std::string brainMode = "auto";    // mode de permission du cerveau
 
     // Budget
@@ -848,6 +848,9 @@ public:
     bool isBrowserAgent(const std::string& agent) const;
     // Super agents : définition (nullptr = agent ordinaire), super agent qui dirige `agent` ("" = aucun).
     const SuperAgentDef* superAgent(const std::string& name) const;
+    // La conversation porte une tâche engagée (envoyée, en intégration ou renvoyée en correction) : ses demandes
+    // d'autorisation suivent OrchestratorSettings::agentApprovals.
+    bool agentAtWork(const std::string& convId) const;
     bool isSuperAgent(const std::string& name) const { return superAgent(name) != nullptr; }
     std::string leaderOf(const std::string& agent) const;
     // Mission en cours (envoyée ou en file) de ce super agent, nullptr sinon.

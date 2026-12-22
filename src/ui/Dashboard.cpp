@@ -95,17 +95,6 @@ TodoProgress todoProgress(const claude::ClaudeSession& s) {
     return tp;
 }
 
-std::string permissionSummary(const claude::PermissionRequest& p) {
-    auto str = [&](const char* k) {
-        return p.input.is_object() && p.input.contains(k) && p.input[k].is_string() ? p.input[k].get<std::string>()
-                                                                                   : std::string();
-    };
-    if (p.toolName == "Bash" || p.toolName == "PowerShell") return str("command");
-    if (!str("file_path").empty()) return str("file_path");
-    if (!str("url").empty()) return str("url");
-    return p.description;
-}
-
 std::string clock(int64_t t) {
     std::string iso = util::isoFromUnix(t);
     return iso.size() >= 19 ? iso.substr(11, 8) : iso;
@@ -580,7 +569,7 @@ void App::drawDashboardCard(OpenConversation& oc, int index, float width, float 
 
     // --- Zone basse réservée : autorisation ou réponse rapide ---
     float lineH = ImGui::GetFrameHeightWithSpacing();
-    float bottomH = !s.permissions.empty() ? lineH * 3.2f : lineH * 2.3f;
+    float bottomH = !s.permissions.empty() ? std::max(lineH * 4.0f, height * (s.permissions.front().isQuestion ? 0.76f : 0.62f)) : lineH * 2.3f;
 
     // --- Corps défilant : progression, dernières actions, dernière réponse ---
     ImGui::BeginChild("##body", ImVec2(0, -bottomH), ImGuiChildFlags_None);
@@ -661,35 +650,12 @@ void App::drawDashboardCard(OpenConversation& oc, int index, float width, float 
     // --- Bas de carte ---
     ImGui::Separator();
     if (!s.permissions.empty()) {
-        claude::PermissionRequest& p = s.permissions.front();
-        if (p.isQuestion || p.toolName == "ExitPlanMode") {
-            ImGui::TextColored(pal.warn, "%s", p.isQuestion ? "Claude vous pose une question." : "Claude propose un plan à valider.");
-            if (ImGui::Button("Répondre dans le cockpit")) focusConversation(index);
-        } else {
-            ImGui::TextColored(pal.warn, "Autoriser %s ?", p.toolName.c_str());
-            ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Text, pal.codeText);
-            ImGui::PushFont(fontMono, ImGui::GetStyle().FontSizeBase * 0.84f);
-            std::string sum = util::firstLine(permissionSummary(p), 70);
-            ImGui::TextUnformatted(sum.c_str());
-            ImGui::PopFont();
-            ImGui::PopStyleColor();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", p.input.dump(2, ' ', false, json::error_handler_t::replace).c_str());
-            if (ImGui::Button("Autoriser")) s.respondPermission(p.requestId, true);
-            ImGui::SameLine();
-            if (p.suggestions.is_array() && !p.suggestions.empty()) {
-                if (ImGui::Button("Toujours")) {
-                    for (auto& sg : p.suggestions)
-                        if (sg.value("type", "") == "setMode") s.config.permissionMode = sg.value("mode", s.config.permissionMode);
-                    s.respondPermission(p.requestId, true, {}, nullptr, true);
-                }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Autoriser ce type d'action pour toute la session");
-                ImGui::SameLine();
-            }
-            if (ImGui::Button("Refuser")) s.respondPermission(p.requestId, false, oc.denyReason);
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Détails…")) focusConversation(index);
-        }
+        const claude::PermissionRequest p = s.permissions.front();  // copie : répondre la retire
+        ws::Folder* f = folderOf(oc);
+        ImGui::BeginChild("##request", ImVec2(0, 0));
+        drawPendingRequest(oc, p, f && !f->name.empty() ? f->name : std::string("Claude"));
+        if (ImGui::SmallButton("Ouvrir la conversation…")) focusConversation(index);
+        ImGui::EndChild();
     } else {
         float sendW = ImGui::CalcTextSize("Envoyer").x + ImGui::GetStyle().FramePadding.x * 2;
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - sendW - ImGui::GetStyle().ItemSpacing.x);

@@ -193,10 +193,22 @@ depuis sa conversation (Échap) est reconnue par `ClaudeSession::interruptCount`
 ### Demandes d'autorisation des agents
 
 Demandes d'autorisation des agents (ce que leur mode, même « auto », renvoie à `can_use_tool`) :
-`OrchestratorSettings::agentApprovals` "ask" | "edits" (défaut : Edit/Write/MultiEdit/NotebookEdit accordés) | "all",
-appliqué par `App::autoApproveAgents` (tâches en cours seulement, avant `orch_->tick`), chaque accord au journal ;
-hors "ask", une AskUserQuestion d'agent est refusée avec `kAgentAloneAnswer` (décider seul, le signaler au compte
-rendu). Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus. ⚠ « Auto mode is
+`OrchestratorSettings::agentApprovals` "ask" | "edits" (Edit/Write/MultiEdit/NotebookEdit accordés) | "all"
+(défaut : tout, sortie du mode plan et outils MCP compris). `_orchestrateur.json` version 5 : à la première lecture
+d'un état plus ancien, "edits" ou l'absence devient "all" ; "ask" est gardé, et un "edits" choisi ensuite aussi.
+Appliqué par `App::autoApproveAgents`, dès réception (avant notification et journal d'activité) puis avant
+`orch_->tick`, aux agents au travail (`Orchestrator::agentAtWork` : tâche envoyée, en intégration ou renvoyée en
+correction, sous-équipes et super agents compris) et, sous "all", aux outils du cerveau (pas à ses questions) ; chaque
+accord au journal. Hors "ask", une AskUserQuestion d'agent est refusée avec `kAgentAloneAnswer` (décider seul, le
+signaler au compte rendu).
+
+Ce qui reste en attente se règle sans ouvrir la conversation : zone « À traiter » en tête de la page Orchestrateur
+(`drawOrchestratorRequests`, sur `orchestrationConversations()`), et cartes du tableau de bord. Composant commun :
+`App::drawPendingRequest` (PermissionPanel.cpp : autorisation, question, plan), réponse par `App::answerRequest` —
+toute nouvelle présentation appelle ces deux fonctions. Le signal d'attente d'un participant fait clignoter la page
+Orchestrateur, pas son onglet. Captures : `--panel orchestrator:demandes|dashboard:demandes` (demandes inventées).
+
+Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus. ⚠ « Auto mode is
 unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage
 de ClaudeDesk n'y peut rien.
 

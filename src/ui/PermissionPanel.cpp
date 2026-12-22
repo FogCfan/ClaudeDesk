@@ -56,6 +56,226 @@ std::string describeSuggestion(const json& s) {
 
 }  // namespace
 
+void App::answerRequest(OpenConversation& oc, const std::string& requestId, bool allow, bool always,
+                        const std::string& reason) {
+    auto& s = *oc.session;
+    for (auto& p : s.permissions) {
+        if (p.requestId != requestId) continue;
+        const bool plan = p.toolName == "ExitPlanMode";
+        if (allow && (always || plan)) {
+            for (auto& sg : p.suggestions)
+                if (jstr(sg, "type") == "setMode") s.config.permissionMode = jstr(sg, "mode");
+            if (plan && s.config.permissionMode == "plan") s.config.permissionMode = "default";
+        }
+        s.respondPermission(requestId, allow,
+                            !allow && reason.empty() && plan ? std::string("Continue à affiner le plan.") : reason,
+                            nullptr, allow && always);
+        return;
+    }
+}
+
+void App::drawQuestionFields(OpenConversation& oc, const claude::PermissionRequest& p) {
+    int qi = 0;
+    for (auto& q : p.input.value("questions", json::array())) {
+        std::string question = jstr(q, "question");
+        bool multi = q.value("multiSelect", false);
+        ImGui::PushID(qi++);
+        ImGui::SeparatorText(jstr(q, "header").c_str());
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(question.c_str());
+        ImGui::PopTextWrapPos();
+        std::string& ans = oc.answers[question];
+        auto selected = util::split(ans, '\x1f');
+        auto isSel = [&](const std::string& l) { return std::find(selected.begin(), selected.end(), l) != selected.end(); };
+        int oi = 0;
+        for (auto& opt : q.value("options", json::array())) {
+            std::string label = jstr(opt, "label");
+            ImGui::PushID(oi++);
+            bool sel = isSel(label);
+            bool clicked = multi ? ImGui::Checkbox(label.c_str(), &sel) : ImGui::RadioButton(label.c_str(), sel);
+            if (clicked) {
+                if (multi) {
+                    std::vector<std::string> v;
+                    for (auto& x : selected)
+                        if (!x.empty() && x != label) v.push_back(x);
+                    if (sel) v.push_back(label);
+                    ans.clear();
+                    for (auto& x : v) ans += (ans.empty() ? "" : "\x1f") + x;
+                } else {
+                    ans = label;
+                    oc.otherAnswers[question].clear();
+                }
+            }
+            if (!jstr(opt, "description").empty()) {
+                ImGui::SameLine();
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextDisabled("— %s", jstr(opt, "description").c_str());
+                ImGui::PopTextWrapPos();
+            }
+            ImGui::PopID();
+        }
+        ImGui::SetNextItemWidth(-1);
+        if (ui::withMic("##other", ImGui::CalcItemWidth(), [&](float w) {
+                ImGui::SetNextItemWidth(w);
+                return ImGui::InputTextWithHint("##other", "Autre réponse (texte libre)…", &oc.otherAnswers[question]);
+            }) && !multi)
+            ans.clear();
+        ImGui::PopID();
+    }
+}
+
+void App::sendQuestionAnswers(OpenConversation& oc, const claude::PermissionRequest& p) {
+    json answers = json::object();
+    for (auto& q : p.input.value("questions", json::array())) {
+        std::string question = jstr(q, "question");
+        std::string a = oc.answers[question];
+        util::replaceAll(a, "\x1f", ", ");
+        std::string other = util::trim(oc.otherAnswers[question]);
+        if (!other.empty()) a = a.empty() ? other : a + ", " + other;
+        answers[question] = a;
+    }
+    json updated = p.input;
+    updated["answers"] = answers;
+    oc.answers.clear();
+    oc.otherAnswers.clear();
+    oc.session->respondPermission(p.requestId, true, {}, updated);
+}
+
+void App::drawRequestDetail(const claude::PermissionRequest& p) {
+    const auto& pal = ui::palette();
+    const json& in = p.input;
+    if (p.toolName == "Bash" || p.toolName == "PowerShell") {
+        if (!jstr(in, "description").empty()) ImGui::TextDisabled("%s", jstr(in, "description").c_str());
+        mono(fontMono, jstr(in, "command"), &pal.codeText);
+    } else if (p.toolName == "Edit" || p.toolName == "MultiEdit") {
+        ImGui::TextUnformatted(jstr(in, "file_path").c_str());
+        auto diff = [&](const json& e) {
+            mono(fontMono, jstr(e, "old_string"), &pal.diffDel, 15);
+            mono(fontMono, jstr(e, "new_string"), &pal.diffAdd, 15);
+        };
+        if (in.contains("edits")) for (auto& e : in["edits"]) diff(e);
+        else diff(in);
+    } else if (p.toolName == "Write") {
+        ImGui::TextUnformatted(jstr(in, "file_path").c_str());
+        mono(fontMono, jstr(in, "content"), &pal.diffAdd, 20);
+    } else if (p.toolName == "WebFetch") {
+        ImGui::TextUnformatted(jstr(in, "url").c_str());
+        ImGui::TextDisabled("%s", jstr(in, "prompt").c_str());
+    } else if (p.toolName == "ExitPlanMode") {
+        ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
+        ui::renderMarkdown(ui::parseMarkdown(jstr(in, "plan")), md, 99991);
+    } else {
+        mono(fontMono, in.dump(2, ' ', false, json::error_handler_t::replace), nullptr, 20);
+    }
+}
+
+void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionRequest& p, const std::string& who) {
+    const auto& pal = ui::palette();
+    ImGui::PushID(oc.session->localId.c_str());
+    ImGui::PushID(p.requestId.c_str());
+    const bool plan = p.toolName == "ExitPlanMode";
+
+    ImGui::PushFont(fontBold, 0.0f);
+    ImGui::PushTextWrapPos(0.0f);
+    std::string what = p.isQuestion ? "pose une question"
+                       : plan       ? "propose un plan à valider"
+                                    : "demande l'autorisation de " + claude::toolAction(p.toolName);
+    ImGui::TextColored(p.isQuestion ? pal.link : pal.warn, "%s %s", who.c_str(), what.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+
+    if (p.isQuestion) {
+        drawQuestionFields(oc, p);
+        ui::pushAccentButton();
+        const bool send = ImGui::Button("Répondre");
+        ui::popAccentButton();
+        ui::sameLineIfFits(ui::buttonWidth("Ignorer"));
+        const bool skip = ui::smallButton("Ignorer");
+        if (send) sendQuestionAnswers(oc, p);
+        else if (skip) answerRequest(oc, p.requestId, false, false, "L'utilisateur a préféré ne pas répondre.");
+    } else {
+        // Résumé d'une ligne : description de la commande, sinon commande, fichier ou adresse.
+        std::string sum;
+        for (const char* k : {"description", "command", "file_path", "notebook_path", "path", "url", "pattern"})
+            if (!(sum = jstr(p.input, k)).empty()) break;
+        if (sum.empty() && !plan) sum = p.description.empty() ? p.toolName : p.description;
+        if (!sum.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(util::firstLine(sum, 160).c_str());
+            ImGui::PopTextWrapPos();
+        }
+        if (ImGui::TreeNode(plan ? "Plan" : "Détails")) {
+            drawRequestDetail(p);
+            ImGui::TreePop();
+        }
+        const char* yes = plan ? "Approuver" : "Autoriser";
+        const char* no = plan ? "Continuer à planifier" : "Refuser";
+        ui::pushAccentButton();
+        const bool allow = ImGui::Button(yes);
+        ui::popAccentButton();
+        bool always = false;
+        if (!plan && p.suggestions.is_array() && !p.suggestions.empty()) {
+            ui::sameLineIfFits(ui::buttonWidth("Toujours autoriser"));
+            always = ui::smallButton("Toujours autoriser");
+            if (ImGui::IsItemHovered()) {
+                ImGui::BeginTooltip();
+                for (auto& sg : p.suggestions) ImGui::BulletText("%s", describeSuggestion(sg).c_str());
+                ImGui::EndTooltip();
+            }
+        }
+        ui::sameLineIfFits(ui::buttonWidth(no));
+        const bool deny = ui::smallButton(no);
+        ui::sameLineIfFits(ImGui::GetFontSize() * 14);
+        ImGui::SetNextItemWidth(-1);
+        ui::withMic("##why", ImGui::CalcItemWidth(), [&](float w) {
+            ImGui::SetNextItemWidth(w);
+            return ImGui::InputTextWithHint("##why", "Raison du refus (facultative)", &oc.denyReason);
+        });
+        if (allow || always) {
+            answerRequest(oc, p.requestId, true, always || plan);
+            oc.denyReason.clear();
+        } else if (deny) {
+            answerRequest(oc, p.requestId, false, false, oc.denyReason);
+            oc.denyReason.clear();
+        }
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+}
+
+void App::demoRequests() {
+    if (!orch_) return;
+    ws::Folder* project = orchProjectFolder();
+    if (!project || project->agents().empty()) return;
+    const auto agents = project->agents();
+    auto add = [&](ws::Folder* f, const char* tool, json input, json suggestions) {
+        OpenConversation* oc = newConversation(f, {}, false);
+        if (!oc) return;
+        oc->hiddenTab = page_ == 2;  // le tableau de bord ne montre que les onglets
+        oc->session->title = "Demande inventée";
+        claude::PermissionRequest p;
+        p.requestId = std::string("demo-") + tool;
+        p.toolName = tool;
+        p.input = std::move(input);
+        p.suggestions = std::move(suggestions);
+        p.isQuestion = p.toolName == "AskUserQuestion";
+        orch_->agentConv[f->name] = oc->session->localId;
+        oc->session->permissions.push_back(std::move(p));
+    };
+    add(agents.front(), "Bash",
+        {{"command", "cmake --build --preset debug 2>&1 | tail -n 30"}, {"description", "Compiler la version de test"}},
+        json::array({{{"type", "addRules"}, {"destination", "session"}, {"rules", json::array({{{"toolName", "Bash"}}})}}}));
+    add(agents.back(), "AskUserQuestion",
+        {{"questions",
+          json::array({{{"header", "Format"},
+                        {"question", "Sous quel format exporter les mesures ?"},
+                        {"options", json::array({{{"label", "CSV"}, {"description", "Lisible dans un tableur"}},
+                                                 {{"label", "JSON"}, {"description", "Reprise par les scripts"}}})}}})}},
+        json::array());
+    active_ = firstVisibleTab();
+    selectTab_ = -1;
+}
+
 void App::drawPermissionPanel(OpenConversation& oc) {
     auto& s = *oc.session;
     if (s.permissions.empty()) return;
@@ -77,84 +297,22 @@ void App::drawPermissionPanel(OpenConversation& oc) {
         ImGui::PushFont(fontBold, 0.0f);
         ImGui::TextColored(pal.link, "Claude vous pose %s", p.input.value("questions", json::array()).size() > 1 ? "des questions" : "une question");
         ImGui::PopFont();
-        auto questions = p.input.value("questions", json::array());
-        int qi = 0;
-        for (auto& q : questions) {
-            std::string question = jstr(q, "question");
-            bool multi = q.value("multiSelect", false);
-            ImGui::PushID(qi++);
-            ImGui::SeparatorText(jstr(q, "header").c_str());
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted(question.c_str());
-            ImGui::PopTextWrapPos();
-            std::string& ans = oc.answers[question];
-            auto selected = util::split(ans, '\x1f');
-            auto isSel = [&](const std::string& l) { return std::find(selected.begin(), selected.end(), l) != selected.end(); };
-            int oi = 0;
-            for (auto& opt : q.value("options", json::array())) {
-                std::string label = jstr(opt, "label");
-                ImGui::PushID(oi++);
-                bool sel = isSel(label);
-                bool clicked = multi ? ImGui::Checkbox(label.c_str(), &sel) : ImGui::RadioButton(label.c_str(), sel);
-                if (clicked) {
-                    if (multi) {
-                        std::vector<std::string> v;
-                        for (auto& x : selected)
-                            if (!x.empty() && x != label) v.push_back(x);
-                        if (sel) v.push_back(label);
-                        ans.clear();
-                        for (auto& x : v) ans += (ans.empty() ? "" : "\x1f") + x;
-                    } else {
-                        ans = label;
-                        oc.otherAnswers[question].clear();
-                    }
-                }
-                if (!jstr(opt, "description").empty()) {
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("— %s", jstr(opt, "description").c_str());
-                }
-                ImGui::PopID();
-            }
-            ImGui::SetNextItemWidth(-1);
-            if (ui::withMic("##other", ImGui::CalcItemWidth(), [&](float w) {
-                    ImGui::SetNextItemWidth(w);
-                    return ImGui::InputTextWithHint("##other", "Autre réponse (texte libre)…", &oc.otherAnswers[question]);
-                }) && !multi)
-                ans.clear();
-            ImGui::PopID();
-        }
+        drawQuestionFields(oc, p);
         ImGui::Dummy(ImVec2(0, 4));
-        if (ImGui::Button("Répondre")) {
-            json answers = json::object();
-            for (auto& q : questions) {
-                std::string question = jstr(q, "question");
-                std::string a = oc.answers[question];
-                util::replaceAll(a, "\x1f", ", ");
-                std::string other = util::trim(oc.otherAnswers[question]);
-                if (!other.empty()) a = a.empty() ? other : a + ", " + other;
-                answers[question] = a;
-            }
-            json updated = p.input;
-            updated["answers"] = answers;
-            oc.answers.clear();
-            oc.otherAnswers.clear();
-            s.respondPermission(p.requestId, true, {}, updated);
-        }
+        const bool send = ImGui::Button("Répondre");
         ImGui::SameLine();
-        if (ImGui::Button("Ignorer")) s.respondPermission(p.requestId, false, "L'utilisateur a préféré ne pas répondre.");
+        const bool skip = ImGui::Button("Ignorer");
+        if (send) sendQuestionAnswers(oc, p);
+        else if (skip) s.respondPermission(p.requestId, false, "L'utilisateur a préféré ne pas répondre.");
     } else if (p.toolName == "ExitPlanMode") {
         // --- Validation d'un plan ---
         ImGui::PushFont(fontBold, 0.0f);
         ImGui::TextColored(pal.accent, "Claude a terminé son plan");
         ImGui::PopFont();
-        ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
-        ui::renderMarkdown(ui::parseMarkdown(jstr(p.input, "plan")), md, 99991);
+        drawRequestDetail(p);
         ImGui::Separator();
         if (ImGui::Button("Approuver et passer à l'action")) {
-            for (auto& sg : p.suggestions)
-                if (jstr(sg, "type") == "setMode") s.config.permissionMode = jstr(sg, "mode");
-            if (s.config.permissionMode == "plan") s.config.permissionMode = "default";
-            s.respondPermission(p.requestId, true, {}, nullptr, true);
+            answerRequest(oc, p.requestId, true, true);
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Claude sort du mode plan et commence les modifications.");
         ImGui::SameLine();
@@ -174,27 +332,7 @@ void App::drawPermissionPanel(OpenConversation& oc) {
             ImGui::SameLine();
             ImGui::TextDisabled("— %s", p.description.c_str());
         }
-        const json& in = p.input;
-        if (p.toolName == "Bash" || p.toolName == "PowerShell") {
-            if (!jstr(in, "description").empty()) ImGui::TextDisabled("%s", jstr(in, "description").c_str());
-            mono(fontMono, jstr(in, "command"), &pal.codeText);
-        } else if (p.toolName == "Edit" || p.toolName == "MultiEdit") {
-            ImGui::TextUnformatted(jstr(in, "file_path").c_str());
-            auto diff = [&](const json& e) {
-                mono(fontMono, jstr(e, "old_string"), &pal.diffDel, 15);
-                mono(fontMono, jstr(e, "new_string"), &pal.diffAdd, 15);
-            };
-            if (in.contains("edits")) for (auto& e : in["edits"]) diff(e);
-            else diff(in);
-        } else if (p.toolName == "Write") {
-            ImGui::TextUnformatted(jstr(in, "file_path").c_str());
-            mono(fontMono, jstr(in, "content"), &pal.diffAdd, 20);
-        } else if (p.toolName == "WebFetch") {
-            ImGui::TextUnformatted(jstr(in, "url").c_str());
-            ImGui::TextDisabled("%s", jstr(in, "prompt").c_str());
-        } else {
-            mono(fontMono, in.dump(2, ' ', false, json::error_handler_t::replace), nullptr, 20);
-        }
+        drawRequestDetail(p);
         ImGui::Dummy(ImVec2(0, 4));
         bool allow = ImGui::Button("Autoriser  (Alt+A)") || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_A, ImGuiInputFlags_RouteGlobal);
         bool always = false;
@@ -216,10 +354,7 @@ void App::drawPermissionPanel(OpenConversation& oc) {
             return ImGui::InputTextWithHint("##why", "Raison du refus / consigne pour Claude (optionnel)", &oc.denyReason);
         });
         if (allow || always) {
-            if (always)
-                for (auto& sg : p.suggestions)
-                    if (jstr(sg, "type") == "setMode") s.config.permissionMode = jstr(sg, "mode");
-            s.respondPermission(p.requestId, true, {}, nullptr, always);
+            answerRequest(oc, p.requestId, true, always);
             oc.denyReason.clear();
         } else if (deny) {
             s.respondPermission(p.requestId, false, oc.denyReason);
