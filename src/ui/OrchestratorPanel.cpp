@@ -460,12 +460,22 @@ int App::indexOfConversation(const std::string& id) const {
     return -1;
 }
 
+void App::showOrchestrator(const std::string& project) {
+    claude::OrchRun* run = orchRuns_.find(project);
+    orch_ = run ? &run->engine : nullptr;
+    orchProject_ = run ? run->project : std::string();
+}
+
 bool App::loadOrchestrator(ws::Folder* project) {
     if (!project || !project->isProject) return false;
     if (orch_ && orch_->running()) return false;
-    if (orch_) saveOrchestrator();
-    orch_ = std::make_unique<claude::Orchestrator>();
-    orchProject_ = util::pathToUtf8(project->path);
+    if (orch_) {  // relue du disque, même pour le même projet
+        saveOrchestrator();
+        orchRuns_.requestRemove(orchProject_);
+    }
+    const std::string path = util::pathToUtf8(project->path);
+    claude::OrchRun& run = orchRuns_.add(path);
+    showOrchestrator(path);
     orchFormSeq_ = -1;
     std::string txt;
     if (util::readFile(project->path / kOrchFile, txt)) {
@@ -519,7 +529,7 @@ bool App::loadOrchestrator(ws::Folder* project) {
               true);
         saveOrchestrator();
     }
-    orchSeenQuestion_ = orch_->questionSeq;
+    run.seenQuestion = orch_->questionSeq;
     return true;
 }
 
@@ -531,7 +541,7 @@ void App::saveOrchestrator() {
         return;  // rien à garder
     util::writeFileAtomic(f->path / kOrchFile, orch_->toJson().dump(1));
     orch_->changed = false;
-    orchLastSave_ = now_;
+    if (claude::OrchRun* run = orchRuns_.find(orchProject_)) run->lastSave = now_;
 }
 
 bool App::orchestratorStart() {
@@ -707,6 +717,7 @@ claude::LocalLane* App::localLane() {
 }
 
 void App::tickOrchestrator() {
+    orchRuns_.sweep();
     if (!orch_) return;
     if (!orchProjectFolder()) {
         if (orch_->running()) orch_->pause("le projet n'existe plus dans vos projets");
@@ -739,11 +750,12 @@ void App::tickOrchestrator() {
     orch_->tick(h);
     flushHeldBrainChat();  // message direct retenu le temps du récap du cerveau
     // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
-    if (orch_->state == claude::OrchState::WaitingHuman && orch_->questionSeq != orchSeenQuestion_) {
-        orchSeenQuestion_ = orch_->questionSeq;
+    claude::OrchRun& run = *orchRuns_.find(orchProject_);
+    if (orch_->state == claude::OrchState::WaitingHuman && orch_->questionSeq != run.seenQuestion) {
+        run.seenQuestion = orch_->questionSeq;
         if (!windowFocused_) SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
     }
-    if (orch_->changed && (now_ - orchLastSave_ > 2.0 || !orch_->running())) saveOrchestrator();
+    if (orch_->changed && (now_ - run.lastSave > 2.0 || !orch_->running())) saveOrchestrator();
 }
 
 // ---------------------------------------------------------------------------

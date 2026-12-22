@@ -93,6 +93,24 @@ pas de commit) + `brainPush` (défaut oui) : le cerveau décide du push par `@@P
 `gh repo create <remoteRepoName> --private --source <dir> --remote origin` puis `push -u origin HEAD` (étapes
 `pushStep_`) ; jamais public.
 
+### Orchestrations chargées (`OrchRuns`)
+
+`OrchRuns` (`src/claude/OrchRuns.{h,cpp}`, dans `desk_core`) possède les orchestrations chargées, une par projet (identité :
+chemin UTF-8), à des adresses stables ; `ownerOf` retrouve celle d'une conversation (cerveau, agent ou tâche). Le retrait
+est différé (`requestRemove`, appliqué par `sweep()` au début de `tickOrchestrator`). `App::orch_` est un pointeur **non
+propriétaire** vers l'orchestration affichée et `orchProject_` son projet : seul `showOrchestrator(project)` les modifie.
+L'application n'en charge encore qu'une à la fois.
+
+### Qualité « Excellence »
+
+- `OrchestratorSettings::quality` vaut `"balanced"` ou `"excellence"` : tout modèle de l'orchestration passe par
+  `qualityModel` / `Orchestrator::effectiveModel`, tout envoi du moteur par `sendTo`.
+- En Excellence : Opus ou Fable, Claude seulement (`SendOptions::claudeOnly`), sous-agents forcés par
+  `CLAUDE_CODE_SUBAGENT_MODEL` et `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` ; incompatible avec les modes d'économie
+  (`setQuality` / `setEconomyMode`).
+- ⚠ Toute nouvelle consigne du cerveau citant haiku ou sonnet doit avoir son remplacement dans `excellencePrompt` (un test
+  le vérifie). Capture : `quality` dans `_orchestrateur.json`, puis `--panel orchestrator:modeles`.
+
 ### Consignes préparées (`_orchestrateur.suite.json`)
 
 Consignes préparées pour la session suivante : `<projet>/_orchestrateur.suite.json`

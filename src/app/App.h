@@ -24,6 +24,7 @@
 #include "claude/History.h"
 #include "claude/LocalRuntime.h"
 #include "claude/OneShot.h"
+#include "claude/OrchRuns.h"
 #include "claude/Orchestrator.h"
 #include "claude/ProjectKind.h"
 #include "claude/UsageTracker.h"
@@ -574,6 +575,7 @@ private:
     // Voie locale des modes d'économie (créée à la demande, pour le projet orchestré) ; nullptr en mode standard.
     claude::LocalLane* localLane();
     bool loadOrchestrator(ws::Folder* project);
+    void showOrchestrator(const std::string& project);  // "" ou projet non chargé : aucune affichée
     void saveOrchestrator();
     bool orchestratorStart();
     void orchestratorResume();
@@ -896,8 +898,10 @@ private:
     std::shared_ptr<ResumeUi> resume_;      // fenêtre « Reprendre un projet Claude » (ResumePanel.cpp), créée à la demande
     std::shared_ptr<TransferUi> transfer_;  // fenêtre de transfert de projet (TransferPanel.cpp), créée à la demande
 
-    // Orchestrateur : une seule orchestration à la fois
-    std::unique_ptr<claude::Orchestrator> orch_;
+    // Orchestrateur : une seule orchestration à la fois. orchRuns_ la possède ; orch_ (non propriétaire) et
+    // orchProject_ désignent celle qui est affichée et ne changent que par showOrchestrator.
+    claude::OrchRuns orchRuns_;
+    claude::Orchestrator* orch_ = nullptr;
     std::unique_ptr<claude::LocalRuntime> localRt_;
     // Isolation des agents (worktrees) : commandes git et de vérification, avec la chaîne de build dans le PATH.
     std::unique_ptr<claude::ProcessRunner> gitRunner_;
@@ -914,8 +918,6 @@ private:
     bool orchForcePreparing_ = false;       // capture --panel orchestrator:rotation (rien n'est envoyé)
     void drawBrainRotationBanner(OpenConversation& oc, bool preparing);
     bool orchShowBilan_ = false;             // page Orchestrateur : sélectionner l'onglet « Bilan »        // page Orchestrateur : afficher la discussion (onglet)
-    double orchLastSave_ = 0;
-    int orchSeenQuestion_ = -1;              // dernière question signalée (ouverture de la fenêtre)
     int orchFormSeq_ = -1;                   // question à laquelle correspond le formulaire de réponse
     std::vector<int> orchAnswerSel_;         // option choisie par question (-1 aucune, -2 « Autre »)
     std::vector<std::string> orchAnswerOther_;

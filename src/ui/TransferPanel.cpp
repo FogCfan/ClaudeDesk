@@ -345,7 +345,10 @@ void App::finishProjectImport() {
             const std::string oldPath = util::pathToUtf8(old->path);
             if (orch_ && orchProject_ == oldPath) {
                 if (orch_->running()) problem = "l'orchestration de l'ancien projet tourne";
-                else orch_.reset(), orchProject_.clear();
+                else {
+                    orchRuns_.requestRemove(oldPath);
+                    showOrchestrator({});
+                }
             }
             if (problem.empty()) {
                 for (int i = (int)open_.size() - 1; i >= 0; --i)
