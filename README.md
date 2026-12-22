@@ -62,6 +62,8 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
 - Plusieurs conversations en parallèle (onglets), rouvertes au redémarrage.
 - Repère discret « ── hh:mm ── » dans le fil à chaque changement de minute.
 - La barre des tâches clignote quand Claude a fini ou attend une décision.
+- **Modèles toujours à jour** : la liste suit la version de Claude Code installée, et ClaudeDesk met Claude Code à jour
+  quand rien ne travaille (Configuration › Général : Automatiques, Me prévenir ou Jamais).
 
 ### Cinq pages : Cockpit, Tableau de bord, Orchestrateur, Designer, Comptes
 - **Cockpit** (Ctrl+1) : la page principale décrite ci-dessus.

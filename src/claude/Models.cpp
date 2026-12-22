@@ -1,5 +1,9 @@
 #include "claude/Models.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <mutex>
+
 #include "util/Strings.h"
 
 namespace claude {
@@ -9,13 +13,13 @@ using json = nlohmann::json;
 const std::vector<ModelFamily>& modelFamilies() {
     static const std::vector<ModelFamily> v = {
         {"haiku", "Haiku", "5.5", "claude-haiku-5-5", "Rapide et économe",
-         "questions simples, résumés, tri, petites corrections", 1, 1},
-        {"sonnet", "Sonnet", "5.5", "claude-sonnet-5-5", "L'équilibre au quotidien",
-         "la plupart des tâches : rédaction, analyse, code courant", 2, 2},
-        {"opus", "Opus", "5.5", "claude-opus-5-5", "Le plus capable de l'abonnement",
-         "travail complexe : architecture, raisonnement long, gros documents", 3, 3},
+         "questions simples, résumés, tri, petites corrections", 1, 1, ""},
+        {"sonnet", "Sonnet", "5.6", "claude-sonnet-5-6", "L'équilibre au quotidien",
+         "la plupart des tâches : rédaction, analyse, code courant", 2, 2, "2.1.354"},
+        {"opus", "Opus", "5.6", "claude-opus-5-6", "Le plus capable de l'abonnement",
+         "travail complexe : architecture, raisonnement long, gros documents", 3, 3, "2.1.354"},
         {"fable", "Fable", "5.2", "claude-fable-5-2", "Pour les défis les plus durs",
-         "problèmes très difficiles et tâches très longues", 4, 4},
+         "problèmes très difficiles et tâches très longues", 4, 4, ""},
     };
     return v;
 }
@@ -26,6 +30,143 @@ const ModelFamily* findModelFamily(const std::string& model) {
     for (auto& f : modelFamilies())
         if (m.find(f.alias) != std::string::npos) return &f;
     return nullptr;
+}
+
+int compareVersions(const std::string& a, const std::string& b) {
+    auto pa = util::split(a, '.'), pb = util::split(b, '.');
+    for (size_t i = 0; i < std::max(pa.size(), pb.size()); ++i) {
+        long x = i < pa.size() ? std::strtol(pa[i].c_str(), nullptr, 10) : 0;
+        long y = i < pb.size() ? std::strtol(pb[i].c_str(), nullptr, 10) : 0;
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return 0;
+}
+
+std::string versionFromModelId(const std::string& id) {
+    const ModelFamily* f = findModelFamily(id);
+    if (!f) return {};
+    const std::string prefix = std::string("claude-") + f->alias + "-";
+    std::string m = util::toLower(id);
+    if (!util::startsWith(m, prefix)) return {};
+    std::string out;
+    bool dated = false;
+    for (auto& part : util::split(m.substr(prefix.size()), '-')) {
+        if (part.empty() || part.find_first_not_of("0123456789") != std::string::npos) return {};
+        if (dated) return {};  // rien n'est attendu après la date
+        if (part.size() == 8 && !out.empty()) dated = true;
+        else if (part.size() <= 2) out += (out.empty() ? "" : ".") + part;
+        else return {};
+    }
+    return out;
+}
+
+namespace {
+std::mutex gCatalogMutex;
+CliCatalog gCatalog;
+
+const CliModel* catalogEntry(const CliCatalog& c, const std::string& value) {
+    for (auto& m : c.models)
+        if (m.value == value) return &m;
+    return nullptr;
+}
+
+// La CLI connue est trop ancienne pour la dernière version de cette famille, et rien n'impose l'ancienne.
+bool newerThanCli(const ModelFamily& f, const CliCatalog& c) {
+    if (c.version.empty() || !*f.since || compareVersions(c.version, f.since) >= 0) return false;
+    if (std::find(c.pinned.begin(), c.pinned.end(), f.alias) != c.pinned.end()) return false;
+    const CliModel* m = catalogEntry(c, f.alias);
+    if (!m) return false;
+    std::string v = versionFromModelId(m->resolved);
+    return !v.empty() && compareVersions(v, f.version) < 0;
+}
+
+// Version donnée par l'alias dans la CLI installée ; "" si inconnue.
+std::string cliFamilyVersion(const ModelFamily& f, const CliCatalog& c) {
+    const CliModel* m = catalogEntry(c, f.alias);
+    return m ? versionFromModelId(m->resolved) : std::string();
+}
+}  // namespace
+
+std::vector<CliModel> parseCliModels(const json& resp) {
+    std::vector<CliModel> v;
+    if (!resp.is_object() || !resp.contains("models") || !resp["models"].is_array()) return v;
+    auto str = [](const json& m, const char* k) {
+        return m.contains(k) && m[k].is_string() ? m[k].get<std::string>() : std::string();
+    };
+    for (auto& m : resp["models"]) {
+        if (!m.is_object()) continue;
+        CliModel c{str(m, "value"), str(m, "resolvedModel"), str(m, "displayName")};
+        if (!c.value.empty()) v.push_back(std::move(c));
+    }
+    return v;
+}
+
+json CliCatalog::toJson() const {
+    json list = json::array();
+    for (auto& m : models) list.push_back({{"value", m.value}, {"resolved", m.resolved}, {"name", m.name}});
+    return {{"version", version}, {"models", list}, {"pinned", pinned}};
+}
+
+void CliCatalog::fromJson(const json& j) {
+    *this = {};
+    if (!j.is_object()) return;
+    version = j.value("version", "");
+    pinned = j.value("pinned", pinned);
+    for (auto& m : j.value("models", json::array()))
+        if (m.is_object()) models.push_back({m.value("value", ""), m.value("resolved", ""), m.value("name", "")});
+}
+
+void setCliCatalog(CliCatalog c) {
+    std::lock_guard lock(gCatalogMutex);
+    gCatalog = std::move(c);
+}
+
+CliCatalog cliCatalog() {
+    std::lock_guard lock(gCatalogMutex);
+    return gCatalog;
+}
+
+std::string familyVersion(const ModelFamily& f) {
+    std::lock_guard lock(gCatalogMutex);
+    if (newerThanCli(f, gCatalog)) return f.version;
+    std::string v = cliFamilyVersion(f, gCatalog);
+    return v.empty() ? std::string(f.version) : v;
+}
+
+std::string familyFullId(const ModelFamily& f) {
+    std::lock_guard lock(gCatalogMutex);
+    if (newerThanCli(f, gCatalog) || cliFamilyVersion(f, gCatalog).empty()) return f.fullId;
+    return catalogEntry(gCatalog, f.alias)->resolved;
+}
+
+std::string familyLabel(const ModelFamily& f) { return std::string(f.name) + " " + familyVersion(f); }
+
+std::string cliModelArg(const std::string& model) {
+    std::lock_guard lock(gCatalogMutex);
+    for (auto& f : modelFamilies())
+        if (model == f.alias) return newerThanCli(f, gCatalog) ? std::string(f.fullId) : model;
+    return model;
+}
+
+std::vector<std::pair<std::string, std::string>> pinnedModelChoices() {
+    std::vector<std::pair<std::string, std::string>> v;
+    auto add = [&](const std::string& id, const std::string& name) {
+        for (auto& e : v)
+            if (e.first == id) return;
+        v.push_back({id, name});
+    };
+    for (auto it = modelFamilies().rbegin(); it != modelFamilies().rend(); ++it)
+        add(it->fullId, std::string(it->name) + " " + it->version);
+    for (auto& m : cliCatalog().models) {
+        const std::string& id = m.resolved.empty() ? m.value : m.resolved;
+        // « default » et les alias : seul l'identifiant réel compte ici.
+        if (versionFromModelId(id).empty()) {
+            if (m.value != "default" && !m.resolved.empty() && m.value == m.resolved) add(id, m.name.empty() ? id : m.name);
+            continue;
+        }
+        add(id, modelDisplayName(id));
+    }
+    return v;
 }
 
 const char* modelAccessLabel(ModelAccess a) {
@@ -76,9 +217,9 @@ std::string modelDisplayName(const std::string& model) {
     if (model.empty() || model == "default") return "Par défaut";
     const ModelFamily* f = findModelFamily(model);
     if (!f) return model;
-    std::string m = util::toLower(model);
-    if (m == f->alias || m == f->fullId) return std::string(f->name) + " " + f->version;
-    return model;  // version figée plus ancienne : l'identifiant parle de lui-même
+    if (util::toLower(model) == f->alias) return familyLabel(*f);
+    std::string v = versionFromModelId(model);
+    return v.empty() ? model : std::string(f->name) + " " + v;  // forme inconnue : l'identifiant parle de lui-même
 }
 
 std::string modelRefusalText(const std::string& model, ModelAccess a) {

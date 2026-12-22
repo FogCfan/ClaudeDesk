@@ -44,6 +44,9 @@ void Settings::load(const std::string& path) {
     monoFont = j.value("monoFont", monoFont);
     fontWeight = j.value("fontWeight", fontWeight);
     if (j.contains("modelAccess")) modelAccess.fromJson(j["modelAccess"]);
+    cliUpdates = j.value("cliUpdates", cliUpdates);
+    cliUpdateFailed = j.value("cliUpdateFailed", cliUpdateFailed);
+    if (j.contains("cliCatalog")) cliCatalog.fromJson(j["cliCatalog"]);
     uiScale = j.value("uiScale", uiScale);
     theme = j.value("theme", theme);
     compactUi = j.value("compactUi", compactUi);
@@ -131,6 +134,7 @@ std::string Settings::dump() const {
               {"renderDriver", renderDriver}, {"backgroundFps", backgroundFps}, {"energyMode", energyMode},
               {"energyOnAc", energyOnAc}, {"energyOnBattery", energyOnBattery},
               {"uiFont", uiFont}, {"monoFont", monoFont}, {"fontWeight", fontWeight}, {"fontsVersion", fontsVersion}, {"modelAccess", modelAccess.toJson()},
+              {"cliUpdates", cliUpdates}, {"cliUpdateFailed", cliUpdateFailed}, {"cliCatalog", cliCatalog.toJson()},
               {"localLlm", localLlm.toJson()}};
     return j.dump(2, ' ', false, json::error_handler_t::replace);
 }

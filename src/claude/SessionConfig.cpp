@@ -1,5 +1,6 @@
 #include "claude/SessionConfig.h"
 
+#include "claude/Models.h"
 #include "util/Strings.h"
 
 namespace claude {
@@ -27,8 +28,8 @@ std::vector<std::string> SessionConfig::toArgs(const std::string& resumeId, cons
     std::vector<std::string> a = {"-p", "--input-format", "stream-json", "--output-format", "stream-json",
                                   "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"};
     if (!resumeId.empty()) a.insert(a.end(), {"--resume", resumeId});
-    if (!model.empty()) a.insert(a.end(), {"--model", model});
-    if (!fallbackModel.empty()) a.insert(a.end(), {"--fallback-model", fallbackModel});
+    if (!model.empty()) a.insert(a.end(), {"--model", cliModelArg(model)});
+    if (!fallbackModel.empty()) a.insert(a.end(), {"--fallback-model", cliModelArg(fallbackModel)});
     if (!effort.empty()) a.insert(a.end(), {"--effort", effort});
     if (!permissionMode.empty() && permissionMode != "default") a.insert(a.end(), {"--permission-mode", permissionMode});
     if (auto s = joinComma(allowedTools); !s.empty()) a.insert(a.end(), {"--allowedTools", s});
@@ -98,8 +99,8 @@ const std::vector<Choice>& modelChoices() {
         {"sonnet", "Sonnet (dernier)", "Alias : bon compromis vitesse / qualité."},
         {"haiku", "Haiku (dernier)", "Alias : rapide et économique, idéal pour les petites tâches."},
         {"fable", "Fable (dernier)", "Alias : le modèle Fable le plus récent."},
-        {"claude-opus-5-5", "Opus 5.5", "Identifiant complet, figé."},
-        {"claude-sonnet-5-5", "Sonnet 5.5", "Identifiant complet, figé."},
+        {"claude-opus-5-6", "Opus 5.6", "Identifiant complet, figé."},
+        {"claude-sonnet-5-6", "Sonnet 5.6", "Identifiant complet, figé."},
         {"claude-haiku-5-5", "Haiku 5.5", "Identifiant complet, figé."},
         {"claude-fable-5-2", "Fable 5.2", "Identifiant complet, figé."},
     };

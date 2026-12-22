@@ -137,6 +137,7 @@ int App::run(int argc, char** argv) {
         }
     }
     if (optPanel_ == "shortcuts") showShortcuts_ = true;
+    setupCliUpdateTest();
     if (optPanel_ == "newproject") openNewProject_ = true;
     // Transfert de projets : --panel export[:<archive.zip>] (premier projet ; avec un chemin, l'export part tout seul)
     // | import:<archive.zip> | import!:<archive.zip> (import lancé avec les choix proposés)
@@ -524,6 +525,7 @@ bool App::init() {
     useFonts(mainFonts_);
     applyTheme();
 
+    claude::setCliCatalog(settings_.cliCatalog);
     claudeExe_ = settings_.claudeExe.empty() ? claude::findClaudeExecutable() : settings_.claudeExe;
     fs::path root = !optWorkspace_.empty()             ? util::pathFromUtf8(optWorkspace_)
                     : settings_.workspaceRoot.empty() ? util::documentsDir() / "ClaudeDesk"
@@ -835,6 +837,7 @@ void App::shutdown() {
     open_.clear();
     claude::ClaudeSession::joinBackgroundStops();
     jobs_.clear();
+    cliUpdater_.detach();
     if (backgroundQuit_) {  // agents finis en arrière-plan : le verrou de présence disparaît
         std::error_code ec;
         fs::remove(util::pathFromUtf8(dataDir_) / "arriere-plan.lock", ec);
@@ -959,6 +962,7 @@ void App::frame() {
     drawQuitDialog();
     drawAgentStopDialog();
     drawDesignerExchange();
+    drawCliUpdateCard();
 
     // Notifications éphémères en bas à droite.
     while (!toasts_.empty() && toasts_.front().until < now_) toasts_.pop_front();
@@ -1225,6 +1229,7 @@ void App::setEnergyMode(int mode) {
 
 void App::processAsyncResults() {
     tickAuth();
+    tickCliUpdate();
     tickEnergy();
     {
         std::vector<std::function<void()>> pending;

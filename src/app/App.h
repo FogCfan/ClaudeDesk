@@ -17,6 +17,7 @@
 #include "claude/Auth.h"
 #include "claude/ChildEnv.h"
 #include "claude/ClaudeSession.h"
+#include "claude/CliUpdate.h"
 #include "claude/Designer.h"
 #include "claude/History.h"
 #include "claude/LocalRuntime.h"
@@ -133,6 +134,8 @@ struct OpenConversation {
     std::unordered_map<std::string, std::string> answers;        // question -> réponse
     std::unordered_map<std::string, std::string> otherAnswers;   // question -> texte « Autre »
 };
+// Arrête les sessions au repos (elles reprennent au prochain message) ; vrai s'il reste un tour en cours (LoginPanel.cpp).
+bool restartIdleSessions(std::vector<std::unique_ptr<OpenConversation>>& open);
 
 struct Toast {
     std::string text;
@@ -492,6 +495,21 @@ private:
     double energyChecked_ = -1e9;
     bool onBattery_ = false, hasBattery_ = false;
     int batteryPct_ = -1, batterySecs_ = -1;
+
+    // --- Mises à jour de Claude Code (CliUpdatePanel.cpp) ---
+    void tickCliUpdate();
+    void checkCliUpdate(bool manual);
+    void requestCliUpdate();                  // installe dès que rien ne travaille
+    std::string cliUpdatePolicy() const;
+    bool nothingRunning() const;
+    void drawCliUpdateCard();
+    void drawCliUpdateSettings();
+    void setupCliUpdateTest();
+    claude::CliUpdater cliUpdater_;
+    int64_t cliCheckedAt_ = 0;                // dernière vérification (secondes Unix ; 0 = pas encore)
+    double cliBusyAt_ = 0;                    // dernière image où quelque chose travaillait
+    bool cliCheckManual_ = false, cliUpdateWanted_ = false, cliUpdateFailed_ = false;
+    std::string cliUpdateDismissed_;          // version remise à plus tard (jusqu'au prochain lancement)
 
     // --- Connexion au compte Claude (LoginPanel.cpp) ---
     void checkAuth();                         // `claude auth status` en arrière-plan

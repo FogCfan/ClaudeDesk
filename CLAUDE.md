@@ -45,6 +45,14 @@ Code, commentaires et textes d'interface en **français**.
   `Models` (familles haiku/sonnet/opus/fable, accès selon l'abonnement : la CLI liste Fable pour tous, mais avec Pro
   il demande des crédits d'usage — refus « out of usage credits », vérifié ; refus et réponses retenus dans
   `Settings::modelAccess`, modèles bloqués jamais confiés par l'orchestrateur : `usableModels`, `blockedModels`).
+  L'affichage des versions suit la CLI installée (`CliCatalog`, réponse `initialize`, relue à chaque lancement et gardée
+  dans `Settings::cliCatalog`) : toujours `familyLabel` / `familyVersion`, jamais `ModelFamily::version`. Tout modèle
+  passé à la CLI passe par `cliModelArg` : une CLI trop ancienne pour la dernière version (`ModelFamily::since`) reçoit
+  l'identifiant complet au lieu de l'alias (vérifié : 2.1.351 accepte claude-opus-5-6, sorti avec la 2.1.354).
+  `CliUpdate` (mise à jour de Claude Code, spec `docs/etudes-features/mise-a-jour-claude-code.md`, UI
+  `src/ui/CliUpdatePanel.cpp`) : `Settings::cliUpdates` "auto" (défaut, après 60 s sans aucun travail) | "notify" | "off".
+  ⚠ Sous WinGet, `claude update` n'installe rien (vérifié) → `winget upgrade` ; WinGet a souvent quelques versions de
+  retard. Captures : `--panel maj|maj:echec|maj:attente|maj:reel` (`reel` = vraie vérification, sans installation).
   ⚠ La limite de 5 h dit AUSSI « out of usage credits » (« You've hit your 5-hour limit · resets … · out of usage
   credits ») : `isUsageLimitText` la distingue → `ClaudeSession::usageLimited` + `onUsageLimit` (tour non compté) →
   `Orchestrator::limitReached` (pause jusqu'à `resetsAt`, tâche renvoyée avec « Reprise après interruption »),

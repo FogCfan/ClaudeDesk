@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "claude/Models.h"
 #include "util/Strings.h"
 
 namespace claude {
@@ -20,7 +21,7 @@ bool OneShot::start(const std::string& exe, const std::string& model, const std:
     if (streamJson) args.push_back("--verbose");
     if (streamJson && partialMessages) args.push_back("--include-partial-messages");
     if (!thinkingDisplay.empty()) args.insert(args.end(), {"--thinking-display", thinkingDisplay});
-    if (!model.empty()) args.insert(args.end(), {"--model", model});
+    if (!model.empty()) args.insert(args.end(), {"--model", cliModelArg(model)});
     if (!process_->start(exe, args, cwd)) {
         finished_ = true;
         error_ = process_->error();

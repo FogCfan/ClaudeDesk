@@ -100,6 +100,10 @@ struct Settings {
     claude::LocalLlmSettings localLlm;
     // Accès aux modèles observé pour ce compte (Fable hors abonnement Pro…), cf. claude/Models.h
     claude::ModelAccessBook modelAccess;
+    // Mises à jour de Claude Code : "auto" (quand rien ne travaille), "notify" ou "off" (claude/CliUpdate.h).
+    std::string cliUpdates = "auto";
+    std::string cliUpdateFailed;        // version dont l'installation a échoué : plus d'essai automatique
+    claude::CliCatalog cliCatalog;      // modèles connus de la CLI installée, relus à chaque lancement
     int autosaveSeconds = 5;
 
     std::vector<std::string> recentCwds;
