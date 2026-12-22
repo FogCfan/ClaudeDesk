@@ -12,6 +12,7 @@
 
 #include "app/App.h"
 #include "claude/CommandLine.h"
+#include "ui/Dictation.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -811,9 +812,11 @@ void App::drawConfigInstructions(OpenConversation* oc) {
     ImGui::TextWrapped("%s", explain[std::clamp(mode, 0, 2)]);
     ImGui::PopStyleColor();
     if (mode != 0) {
-        ImGui::InputTextMultiline("##sysprompt", &editConfig_.systemPrompt,
-                                  ImVec2(-1, std::max(fs * 8, ImGui::GetContentRegionAvail().y * 0.5f)),
-                                  ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_AllowTabInput);
+        ui::withMic("##sysprompt", 0, [&](float w) {
+            return ImGui::InputTextMultiline("##sysprompt", &editConfig_.systemPrompt,
+                                             ImVec2(w, std::max(fs * 8, ImGui::GetContentRegionAvail().y * 0.5f)),
+                                             ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_AllowTabInput);
+        });
     }
     // Modèles de consignes : choisir, enregistrer, supprimer
     static int preset = -1;
@@ -1116,6 +1119,15 @@ void App::drawConfigAppearance() {
     ui::checkboxWrapped("Afficher la réflexion de Claude", &settings_.showThinking);
     ui::checkboxWrapped("Déplier les appels d'outils", &settings_.expandTools);
     ui::checkboxWrapped("Retour à la ligne dans les blocs de code", &settings_.wrapCode);
+    ui::checkboxWrapped("Aperçus des résultats dans les conversations", &settings_.artifactPreviews,
+                        "Images, animations, documents et pages produits par Claude et les agents, sous chaque réponse.");
+    if (settings_.artifactPreviews) {
+        ImGui::Indent();
+        ui::checkboxWrapped("Rendu des pages web", &settings_.webPreviews,
+                            "Les pages HTML sont rendues par Chrome ou Edge, sans fenêtre et sans accès au réseau.\n"
+                            "Une page qui charge ses éléments sur Internet y paraîtra incomplète : ouvrez-la dans le navigateur.");
+        ImGui::Unindent();
+    }
 }
 
 // --- Performances ------------------------------------------------------------------------------------------------------

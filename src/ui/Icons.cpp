@@ -1,5 +1,7 @@
 #include "ui/Icons.h"
 
+#include "claude/Artifacts.h"
+
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -45,9 +47,12 @@ ImVec4 iconColor(Icon icon) {
         case Icon::FileData: return pick(ImVec4(0.92f, 0.78f, 0.30f, 1), ImVec4(0.72f, 0.54f, 0.04f, 1));
         case Icon::FileImage: return pick(ImVec4(0.72f, 0.52f, 0.92f, 1), ImVec4(0.52f, 0.28f, 0.76f, 1));
         case Icon::FilePdf: return pick(ImVec4(0.92f, 0.42f, 0.40f, 1), ImVec4(0.78f, 0.20f, 0.18f, 1));
+        case Icon::FileAudio: return pick(ImVec4(0.38f, 0.80f, 0.72f, 1), ImVec4(0.08f, 0.55f, 0.50f, 1));
+        case Icon::FileVideo: return pick(ImVec4(0.72f, 0.52f, 0.92f, 1), ImVec4(0.52f, 0.28f, 0.76f, 1));
         case Icon::Trash: return palette().dim;
         case Icon::History: return palette().dim;
         case Icon::Send:
+        case Icon::Mic:
         case Icon::Stop: return ImGui::GetStyleColorVec4(ImGuiCol_Text);
         case Icon::KindAuto: return palette().accent;
         case Icon::KindSoftware: return pick(ImVec4(0.40f, 0.64f, 0.96f, 1), ImVec4(0.16f, 0.40f, 0.80f, 1));
@@ -97,6 +102,11 @@ Icon fileIcon(const std::string& fileName) {
         if (ext == e) return Icon::FileText;
     for (auto e : doc)
         if (ext == e) return Icon::FilePdf;
+    switch (claude::artifactKind(fileName)) {
+        case claude::ArtifactKind::Audio: return Icon::FileAudio;
+        case claude::ArtifactKind::Video: return Icon::FileVideo;
+        default: break;
+    }
     if (n == "readme" || n == "license" || n == ".gitignore") return Icon::FileText;
     return Icon::File;
 }
@@ -256,6 +266,14 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 p, float s, ImU32 col, float act
             dl->AddConcavePolyFilled(pts, 4, col);
             break;
         }
+        case Icon::Mic: {
+            dl->AddRectFilled(P(0.34f, 0.04f), P(0.66f, 0.58f), col, s * 0.16f);
+            dl->PathArcTo(P(0.50f, 0.42f), s * 0.32f, 0.0f, 3.1416f, 14);
+            dl->PathStroke(col, 0, lw);
+            dl->AddLine(P(0.50f, 0.74f), P(0.50f, 0.94f), col, lw);
+            dl->AddLine(P(0.30f, 0.94f), P(0.70f, 0.94f), col, lw);
+            break;
+        }
         case Icon::Stop: {
             dl->AddRectFilled(P(0.18f, 0.18f), P(0.82f, 0.82f), col, s * 0.12f);
             break;
@@ -280,6 +298,14 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 p, float s, ImU32 col, float act
                 dl->AddTriangleFilled(P(0.26f, 0.84f), P(0.46f, 0.52f), P(0.64f, 0.84f), cut);
                 dl->AddTriangleFilled(P(0.50f, 0.84f), P(0.64f, 0.64f), P(0.78f, 0.84f), cut);
                 dl->AddCircleFilled(P(0.66f, 0.46f), s * 0.07f, cut);
+            } else if (icon == Icon::FileAudio) {
+                dl->AddCircleFilled(P(0.40f, 0.76f), s * 0.085f, cut);
+                dl->AddCircleFilled(P(0.66f, 0.70f), s * 0.085f, cut);
+                dl->AddLine(P(0.46f, 0.76f), P(0.46f, 0.46f), cut, lw * 0.8f);
+                dl->AddLine(P(0.72f, 0.70f), P(0.72f, 0.40f), cut, lw * 0.8f);
+                dl->AddLine(P(0.44f, 0.47f), P(0.74f, 0.41f), cut, lw * 1.3f);
+            } else if (icon == Icon::FileVideo) {
+                dl->AddTriangleFilled(P(0.36f, 0.44f), P(0.36f, 0.82f), P(0.72f, 0.63f), cut);
             }
             break;
         }

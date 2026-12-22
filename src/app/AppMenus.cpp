@@ -37,10 +37,9 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Nouvelle conversation", "Ctrl+N")) newConversation(nullptr);
         if (ImGui::MenuItem("Nouveau projet…")) openNewProject_ = true;
         if (ImGui::MenuItem("Concevoir un projet avec le Designer…", "Ctrl+4")) page_ = 3;
-        if (ImGui::MenuItem("Importer depuis Claude Code…")) {
-            showHistory_ = true;
-            histProjects_ = claude::listHistoryProjects();
-        }
+        if (ImGui::MenuItem("Importer…")) openImport();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Discussions de Claude (application, terminal, claude.ai) ou projet d'un autre ordinateur");
         // Transfert entre machines : projet + fichiers modifiés par les agents + sessions Claude Code (TransferPanel.cpp)
         if (ImGui::BeginMenu("Exporter un projet", !workspace_.projects().empty())) {
             for (auto& p : workspace_.projects())
@@ -49,7 +48,6 @@ void App::drawMenuBar() {
         }
         if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("Exporter un projet", ImGuiPopupFlags_AnyPopupId))
             ImGui::SetTooltip("Archive .zip pour continuer le projet sur une autre machine");
-        if (ImGui::MenuItem("Importer un projet…")) openProjectImport();
         ImGui::Separator();
         if (ImGui::MenuItem("Tout enregistrer", "Ctrl+S")) {
             saveAll();
@@ -449,6 +447,7 @@ void App::drawShortcutTables() {
                               {"Échap", "Interrompre Claude"},
                               {"Ctrl+F", "Rechercher dans la conversation"},
                               {"Ctrl+L", "Aller à l'éditeur"},
+                              {"Ctrl+Maj+M", "Dicter dans le champ actif"},
                               {"Ctrl+Maj+C", "Copier la dernière réponse"},
                               {"Ctrl+Maj+R", "Générer le récap"},
                               {"Alt+A / Alt+T / Alt+R", "Autoriser / toujours / refuser"}});

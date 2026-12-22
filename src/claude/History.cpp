@@ -36,31 +36,73 @@ static int64_t fileTimeUnix(const fs::path& p) {
     return std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
 }
 
-static bool isRealPrompt(const json& msg) {
-    if (!msg.contains("content")) return false;
+// Contenu des éléments <message … from="human" …> d'un message d'un projet de l'application Claude (« wake »).
+static std::string wakeText(const std::string& x) {
+    std::string out;
+    for (size_t p = x.find("<message "); p != std::string::npos; p = x.find("<message ", p + 1)) {
+        size_t gt = x.find('>', p), end = x.find("</message>", p);
+        if (gt == std::string::npos || end == std::string::npos || gt > end) break;
+        const std::string head = x.substr(p, gt - p);
+        if (head.find("from=\"human\"") == std::string::npos || head.find("trigger=\"true\"") == std::string::npos) continue;
+        if (!out.empty()) out += "\n\n";
+        out += util::trim(x.substr(gt + 1, end - gt - 1));
+    }
+    util::replaceAll(out, "&lt;", "<");
+    util::replaceAll(out, "&gt;", ">");
+    util::replaceAll(out, "&quot;", "\"");
+    util::replaceAll(out, "&amp;", "&");
+    return out;
+}
+
+std::string humanPrompt(const json& line) {
+    if (!line.is_object() || line.value("isMeta", false) || line.value("isSidechain", false) ||
+        line.value("isCompactSummary", false) || !line.contains("message") || !line["message"].is_object())
+        return {};
+    // « origin » : posé par l'application Claude (human, task-notification, peer…) ; absent ailleurs.
+    if (line.contains("origin") && line["origin"].is_object() && line["origin"].value("kind", "human") != "human") return {};
+    const json& msg = line["message"];
+    if (!msg.contains("content")) return {};
     const json& c = msg["content"];
     std::string text;
     if (c.is_string()) text = c.get<std::string>();
-    else if (c.is_array()) {
+    else if (c.is_array())
         for (auto& b : c) {
+            if (!b.is_object()) continue;
+            if (b.value("type", "") == "tool_result") return {};
             if (b.value("type", "") == "text") text += b.value("text", "");
-            else if (b.value("type", "") == "tool_result") return false;
         }
-    }
     text = util::trim(text);
-    return !text.empty() && text[0] != '<';  // <command-name>, <local-command-stdout>, <system-reminder>…
-}
-
-static std::string promptText(const json& msg) {
-    const json& c = msg["content"];
-    if (c.is_string()) return c.get<std::string>();
-    std::string text;
-    for (auto& b : c)
-        if (b.value("type", "") == "text") text += b.value("text", "");
+    // Rappels ajoutés par l'application devant le message de l'utilisateur
+    while (util::startsWith(text, "<system-reminder")) {
+        size_t e = text.find("</system-reminder>");
+        if (e == std::string::npos) return {};
+        text = util::trim(text.substr(e + 18));
+    }
+    if (util::startsWith(text, "<wake")) return wakeText(text);
+    // Texte collé : on garde le contenu, sans les balises.
+    if (util::startsWith(text, "<pasted_content")) {
+        for (const char* tag : {"<pasted_content", "</pasted_content"})
+            for (size_t p; (p = text.find(tag)) != std::string::npos;) {
+                size_t gt = text.find('>', p);
+                if (gt == std::string::npos) break;
+                text.erase(p, gt - p + 1);
+            }
+        return util::trim(text);
+    }
+    if (!text.empty() && text[0] == '<') return {};  // <command-name>, <local-command-stdout>, <relay>…
     return text;
 }
 
-static HistorySession scanSession(const fs::path& file) {
+// Note d'un message « <relay> » (session coordinatrice d'un projet de l'application Claude) ; vide sinon.
+static std::string relayNote(const json& line) {
+    if (line.value("isMeta", false) || !line["message"].contains("content") || !line["message"]["content"].is_string()) return {};
+    const std::string x = line["message"]["content"].get<std::string>();
+    if (!util::startsWith(x, "<relay") && !util::startsWith(x, "<project_claude_message")) return {};
+    size_t a = x.find("<note>"), b = x.find("</note>");
+    return a == std::string::npos || b == std::string::npos || b < a ? std::string() : util::trim(x.substr(a + 6, b - a - 6));
+}
+
+HistorySession scanHistorySession(const fs::path& file) {
     HistorySession s;
     s.file = util::pathToUtf8(file);
     s.sessionId = util::pathToUtf8(file.stem());
@@ -71,6 +113,8 @@ static HistorySession scanSession(const fs::path& file) {
     while (std::getline(in, line)) {
         // Filtre rapide avant de parser : les lignes « blob » font parfois des centaines de Ko.
         bool isUser = line.find("\"type\":\"user\"") != std::string::npos;
+        // Résultat d'outil : jamais un message de l'utilisateur, et souvent énorme (seul son horodatage sert ici).
+        if (isUser && std::string_view(line).substr(0, 4000).find("\"type\":\"tool_result\"") != std::string_view::npos) isUser = false;
         bool isTitle = line.find("\"type\":\"ai-title\"") != std::string::npos;
         bool isAssistant = !isUser && line.find("\"type\":\"assistant\"") != std::string::npos;
         if (!isUser && !isTitle && !(isAssistant && s.start == 0)) {
@@ -95,10 +139,10 @@ static HistorySession scanSession(const fs::path& file) {
             s.end = std::max(s.end, t);
         }
         if (s.cwd.empty()) s.cwd = j.value("cwd", "");
-        if (isUser && !j.value("isSidechain", false) && !j.value("isMeta", false) && j.contains("message") &&
-            isRealPrompt(j["message"])) {
+        if (!isUser) continue;
+        if (std::string text = humanPrompt(j); !text.empty()) {
             s.userMessages++;
-            if (s.firstPrompt.empty()) s.firstPrompt = util::firstLine(promptText(j["message"]), 100);
+            if (s.firstPrompt.empty()) s.firstPrompt = util::firstLine(text, 100);
         }
     }
     if (s.title.empty()) s.title = s.firstPrompt.empty() ? s.sessionId.substr(0, 8) : s.firstPrompt;
@@ -140,7 +184,7 @@ std::vector<HistorySession> listHistorySessions(const std::string& projectDirNam
     std::error_code ec;
     for (auto& f : fs::directory_iterator(projectsRoot() / util::pathFromUtf8(projectDirName), ec)) {
         if (f.path().extension() != ".jsonl") continue;
-        auto s = scanSession(f.path());
+        auto s = scanHistorySession(f.path());
         if (s.userMessages > 0) out.push_back(std::move(s));
     }
     std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.end > b.end; });
@@ -192,10 +236,16 @@ std::vector<Entry> loadHistoryTranscript(const std::string& file) {
                         }
                 }
             }
-            if (isRealPrompt(msg)) {
+            if (std::string text = humanPrompt(j); !text.empty()) {
                 Entry e;
                 e.kind = EntryKind::User;
-                e.text = promptText(msg);
+                e.text = std::move(text);
+                e.time = t;
+                out.push_back(e);
+            } else if (std::string note = relayNote(j); !note.empty()) {
+                Entry e;  // consigne venue d'une autre session de Claude : gardée, sans la faire passer pour l'utilisateur
+                e.kind = EntryKind::System;
+                e.text = "Consigne d'une autre session Claude : " + note;
                 e.time = t;
                 out.push_back(e);
             }

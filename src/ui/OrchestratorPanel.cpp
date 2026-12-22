@@ -10,6 +10,7 @@
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
@@ -156,7 +157,7 @@ public:
     std::vector<claude::AgentInfo> agents() override {
         std::vector<claude::AgentInfo> v;
         if (ws::Folder* p = app.orchProjectFolder())
-            for (auto& ch : p->children) v.push_back({ch->name, agentBrief(ch->notes)});
+            for (ws::Folder* ch : p->agents()) v.push_back({ch->name, agentBrief(ch->notes)});
         return v;
     }
 
@@ -214,8 +215,8 @@ public:
         ws::Folder* p = app.orchProjectFolder();
         if (!p) return {};
         ws::Folder* f = nullptr;
-        for (auto& ch : p->children)
-            if (ch->name == agent) f = ch.get();
+        for (ws::Folder* ch : p->agents())
+            if (ch->name == agent) f = ch;
         if (!f) return {};
         // Conversation existante du thème : épinglée d'abord, puis la plus récente.
         const ws::ConversationMeta* best = nullptr;
@@ -413,8 +414,8 @@ public:
         if (!p) return {};
         ws::Folder* folder = p;
         if (!agent.empty())
-            for (auto& ch : p->children)
-                if (ch->name == agent) folder = ch.get();
+            for (ws::Folder* ch : p->agents())
+                if (ch->name == agent) folder = ch;
         OpenConversation* prev = find(convId);
         bool shown = prev && !prev->hiddenTab;  // la nouvelle session garde l'onglet de l'ancienne, s'il était affiché
         OpenConversation* oc =
@@ -1388,7 +1389,7 @@ void App::drawOrchestratorControls() {
     ws::Folder* proj = orchProjectFolder();
     bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
     if (!o.running() && !paused) {
-        ImGui::BeginDisabled(util::trim(o.settings.objective).empty() || !proj || proj->children.empty() || claudeExe_.empty());
+        ImGui::BeginDisabled(util::trim(o.settings.objective).empty() || !proj || proj->agents().empty() || claudeExe_.empty());
         if (ImGui::Button(o.state == claude::OrchState::Idle && o.cycle == 0 ? "▶ Démarrer" : "▶ Relancer")) orchestratorStart();
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -1531,14 +1532,14 @@ void App::drawOrchestratorStatus() {
         // Résumé de l'équipe
         int working = 0, waiting = 0, done = 0, failed = 0, queued = 0;
         if (proj)
-            for (auto& ch : proj->children) {
+            for (ws::Folder* ch : proj->agents()) {
                 AgentView v = agentView(ch->name);
                 working += v.working;
                 waiting += v.attention;
                 if (v.task && v.task->done) (v.task->failed ? failed : done)++;
                 if (v.task && !v.task->sent && !v.task->done) ++queued;
             }
-        std::string team = std::to_string(proj ? proj->children.size() : 0) + " agents";
+        std::string team = std::to_string(proj ? proj->agents().size() : 0) + " agents";
         if (working) team += " · " + std::to_string(working) + " au travail";
         if (waiting) team += " · " + std::to_string(waiting) + " vous attendent";
         if (queued) team += " · " + std::to_string(queued) + " en file";
@@ -1794,7 +1795,11 @@ void App::drawOrchestratorQuestion() {
                     sel = -2;
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(-1);
-                if (ImGui::InputTextWithHint("##other", "votre propre réponse", &orchAnswerOther_[i])) sel = -2;
+                if (ui::withMic("##other", ImGui::CalcItemWidth(), [&](float w) {
+                        ImGui::SetNextItemWidth(w);
+                        return ImGui::InputTextWithHint("##other", "votre propre réponse", &orchAnswerOther_[i]);
+                    }))
+                    sel = -2;
             } else {
                 // Réponses suggérées dans la question (« réponds « … » ») : un clic remplit la réponse.
                 for (size_t k = 0; k < qs[i].suggestions.size(); ++k) {
@@ -1805,9 +1810,10 @@ void App::drawOrchestratorQuestion() {
                     ImGui::SameLine();
                 }
                 if (!qs[i].suggestions.empty()) ImGui::NewLine();
-                ImGui::SetNextItemWidth(-1);
-                ImGui::InputTextMultiline("##free", &orchAnswerOther_[i], ImVec2(-1, ImGui::GetTextLineHeight() * 2.5f),
-                                          ImGuiInputTextFlags_WordWrap);
+                ui::withMic("##free", 0, [&](float w) {
+                    return ImGui::InputTextMultiline("##free", &orchAnswerOther_[i], ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
+                                                     ImGuiInputTextFlags_WordWrap);
+                });
                 placeholder(orchAnswerOther_[i], "Votre réponse…");
                 if (!util::trim(orchAnswerOther_[i]).empty()) sel = -2;
             }
@@ -1816,8 +1822,10 @@ void App::drawOrchestratorQuestion() {
         }
         ImGui::Spacing();
         ImGui::TextDisabled("Précisions pour l'orchestrateur (facultatif)");
-        ImGui::InputTextMultiline("##extra", &orchAnswerExtra_, ImVec2(-1, ImGui::GetTextLineHeight() * 2.5f),
-                                  ImGuiInputTextFlags_WordWrap);
+        ui::withMic("##extra", 0, [&](float w) {
+            return ImGui::InputTextMultiline("##extra", &orchAnswerExtra_, ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
+                                             ImGuiInputTextFlags_WordWrap);
+        });
         placeholder(orchAnswerExtra_, "Une consigne pour la suite, une contrainte, un contexte…");
         bool submit = false;
         ImGui::BeginDisabled(!anyAnswer);
@@ -1887,8 +1895,10 @@ void App::drawOrchestratorSettings() {
             ImGui::TextUnformatted("Objectif");
             ImGui::PopFont();
             ImGui::BeginDisabled(o.running());
-            changedIf(ImGui::InputTextMultiline("##objective", &o.settings.objective, ImVec2(-1, ImGui::GetTextLineHeight() * 4),
-                                                ImGuiInputTextFlags_WordWrap));
+            changedIf(ui::withMic("##objective", 0, [&](float w) {
+                return ImGui::InputTextMultiline("##objective", &o.settings.objective, ImVec2(w, ImGui::GetTextLineHeight() * 4),
+                                                 ImGuiInputTextFlags_WordWrap);
+            }));
             ImGui::EndDisabled();
             ImGui::TextDisabled("Un objectif vérifiable donne de meilleurs résultats : « … avec les tests qui passent ».");
 
@@ -2297,7 +2307,7 @@ void App::drawOrchestratorSettings() {
                            "_captures/ à la racine du dépôt (ignoré par git). L'agent l'examine lui-même, et l'orchestrateur\n"
                            "peut l'ouvrir pour juger — même en lecture seule : Claude lit les images avec Read.\n"
                            "Coût : environ 1,5 k jetons par image regardée.");
-            if (ws::Folder* proj = orchProjectFolder(); proj && !proj->children.empty()) {
+            if (ws::Folder* proj = orchProjectFolder(); proj && !proj->agents().empty()) {
                 std::string head = "Agents équipés du navigateur (" + std::to_string(o.settings.browserAgents.size()) + ")###browserAgents";
                 if (ImGui::TreeNode(head.c_str())) {
                     ImGui::PushTextWrapPos(0);
@@ -2305,7 +2315,7 @@ void App::drawOrchestratorSettings() {
                                         "console, capturer. Il faut Chrome ouvert avec l'extension Claude. Cocher ou décocher "
                                         "relance la conversation de l'agent à sa prochaine tâche (cache relu une fois).");
                     ImGui::PopTextWrapPos();
-                    for (auto& ch : proj->children) {
+                    for (ws::Folder* ch : proj->agents()) {
                         bool on = o.isBrowserAgent(ch->name);
                         if (ImGui::Checkbox((ch->name + "##br").c_str(), &on)) {
                             auto& v = o.settings.browserAgents;
@@ -2317,7 +2327,7 @@ void App::drawOrchestratorSettings() {
                     ImGui::TreePop();
                 }
             }
-            if (ws::Folder* proj = orchProjectFolder(); proj && proj->children.size() >= 3) {
+            if (ws::Folder* proj = orchProjectFolder(); proj && proj->agents().size() >= 3) {
                 std::string head = "Super agents (" + std::to_string(o.settings.superAgents.size()) + ")###superAgents";
                 if (ImGui::TreeNode(head.c_str())) {
                     ImGui::PushTextWrapPos(0);
@@ -2363,7 +2373,7 @@ void App::drawOrchestratorSettings() {
                         ImGui::SameLine();
                         if (o.activeMission(sa.name)) ImGui::TextDisabled("en mission");
                         else if (ui::chip("Retirer")) removeAt = (int)si;
-                        for (auto& ch : proj->children) {
+                        for (ws::Folder* ch : proj->agents()) {
                             if (ch->name == sa.name || hasDef(ch->name)) continue;
                             std::string leader = o.leaderOf(ch->name);
                             bool on = leader == sa.name;
@@ -2387,7 +2397,7 @@ void App::drawOrchestratorSettings() {
                     ImGui::Separator();
                     ImGui::SetNextItemWidth(w);
                     if (ImGui::BeginCombo("##newsuper", "Faire d'un agent un super agent…")) {
-                        for (auto& ch : proj->children) {
+                        for (ws::Folder* ch : proj->agents()) {
                             if (hasDef(ch->name) || !o.leaderOf(ch->name).empty()) continue;
                             if (ImGui::Selectable(ch->name.c_str())) {
                                 o.settings.superAgents.push_back({ch->name, {}});
@@ -2976,10 +2986,10 @@ void App::drawOrchestratorTeam(bool compact) {
     // Les agents sans tâche ce cycle (au repos) ne prennent pas une carte chacun : une ligne de puces suffit.
     std::vector<ws::Folder*> idle;
     int k = 0;
-    for (auto& chf : proj->children) {
+    for (ws::Folder* chf : proj->agents()) {
         AgentView v = agentView(chf->name);
         if (!v.task && !v.working && !v.attention) {
-            idle.push_back(chf.get());
+            idle.push_back(chf);
             continue;
         }
         if (k % cols) ImGui::SameLine(0, gap);
@@ -3319,7 +3329,7 @@ void App::drawOrchestratorPage() {
     if (ImGui::BeginCombo("##orchproj", proj ? proj->name.c_str() : "Choisir un projet…")) {
         for (auto& p : workspace_.projects()) {
             if (p->name == "Divers") continue;
-            std::string label = p->name + "  (" + std::to_string(p->children.size()) + " agents)";
+            std::string label = p->name + "  (" + std::to_string(p->agents().size()) + " agents)";
             if (ImGui::Selectable(label.c_str(), p.get() == proj)) loadOrchestrator(p.get());
         }
         ImGui::EndCombo();
@@ -3348,7 +3358,7 @@ void App::drawOrchestratorPage() {
                            "L'orchestrateur les fera travailler ensemble jusqu'à l'objectif.");
         return;
     }
-    if (proj->children.empty())
+    if (proj->agents().empty())
         ImGui::TextColored(pal.warn, "Ce projet n'a aucun thème : créez un dossier par agent (avec son rôle dans les notes).");
 
     // --- En-tête (avancement, budget, question, note de pause) : hauteur réglable, défile s'il déborde ---
@@ -3400,12 +3410,23 @@ void App::drawOrchestratorPage() {
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
-        std::string team = "Équipe (" + std::to_string(proj->children.size()) + ")";
+        std::string team = "Équipe (" + std::to_string(proj->agents().size()) + ")";
         if (ImGui::BeginTabItem(team.c_str(), nullptr, tabFlags(false))) {
             ImGui::BeginChild("##teamscroll");
             drawOrchestratorTeam(false);
             ImGui::EndChild();
             ImGui::EndTabItem();
+        }
+        if (settings_.artifactPreviews) {
+            orchestratorArtifacts();
+            const int n = orchArtifactCount();
+            std::string results = (n ? "Résultats (" + std::to_string(n) + ")" : std::string("Résultats")) + "###results";
+            if (ImGui::BeginTabItem(results.c_str(), nullptr, tabFlags(optPanel_ == "orchestrator:resultats" && now_ < optAfter_ - 1))) {
+                ImGui::BeginChild("##resultsscroll");
+                drawOrchestratorArtifacts();
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
         }
         if (withDiscussion && ImGui::BeginTabItem("Discussion", nullptr, tabFlags(showDisc))) {
             drawOrchestratorDiscussion();

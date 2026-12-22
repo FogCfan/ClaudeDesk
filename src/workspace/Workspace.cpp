@@ -36,6 +36,13 @@ std::string Folder::displayPath() const {
     return s;
 }
 
+std::vector<Folder*> Folder::agents() const {
+    std::vector<Folder*> v;
+    for (auto& c : children)
+        if (!c->archive) v.push_back(c.get());
+    return v;
+}
+
 const Folder* Folder::project() const {
     const Folder* f = this;
     while (f->parent) f = f->parent;
@@ -101,6 +108,7 @@ void Workspace::loadFolderMeta(Folder& f) {
     f.icon = j.value("icon", "");
     f.projectKind = j.value("projectKind", "");
     f.confidential = j.value("confidential", false);
+    f.archive = j.value("archive", false);
 }
 
 bool Workspace::saveFolderMeta(Folder* f) {
@@ -112,6 +120,7 @@ bool Workspace::saveFolderMeta(Folder* f) {
               {"icon", f->icon}};
     if (f->isProject && !f->projectKind.empty()) j["projectKind"] = f->projectKind;
     if (f->isProject && f->confidential) j["confidential"] = true;
+    if (f->archive) j["archive"] = true;
     return util::writeFileAtomic(f->path / kMetaFile, j.dump(2));
 }
 

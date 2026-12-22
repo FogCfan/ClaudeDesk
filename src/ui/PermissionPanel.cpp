@@ -7,6 +7,7 @@
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "ui/Dictation.h"
 #include "ui/Theme.h"
 #include "util/Strings.h"
 
@@ -115,7 +116,10 @@ void App::drawPermissionPanel(OpenConversation& oc) {
                 ImGui::PopID();
             }
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputTextWithHint("##other", "Autre réponse (texte libre)…", &oc.otherAnswers[question]) && !multi)
+            if (ui::withMic("##other", ImGui::CalcItemWidth(), [&](float w) {
+                    ImGui::SetNextItemWidth(w);
+                    return ImGui::InputTextWithHint("##other", "Autre réponse (texte libre)…", &oc.otherAnswers[question]);
+                }) && !multi)
                 ans.clear();
             ImGui::PopID();
         }
@@ -156,7 +160,10 @@ void App::drawPermissionPanel(OpenConversation& oc) {
         ImGui::SameLine();
         if (ImGui::Button("Continuer à planifier")) s.respondPermission(p.requestId, false, oc.denyReason.empty() ? "Continue à affiner le plan." : oc.denyReason);
         ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##why", "Remarques sur le plan (envoyées si vous continuez à planifier)…", &oc.denyReason);
+        ui::withMic("##why", ImGui::CalcItemWidth(), [&](float w) {
+            ImGui::SetNextItemWidth(w);
+            return ImGui::InputTextWithHint("##why", "Remarques sur le plan (envoyées si vous continuez à planifier)…", &oc.denyReason);
+        });
     } else {
         // --- Autorisation d'un outil ---
         ImGui::PushFont(fontBold, 0.0f);
@@ -204,7 +211,10 @@ void App::drawPermissionPanel(OpenConversation& oc) {
         bool deny = ImGui::Button("Refuser  (Alt+R)") || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_R, ImGuiInputFlags_RouteGlobal);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##why", "Raison du refus / consigne pour Claude (optionnel)", &oc.denyReason);
+        ui::withMic("##why", ImGui::CalcItemWidth(), [&](float w) {
+            ImGui::SetNextItemWidth(w);
+            return ImGui::InputTextWithHint("##why", "Raison du refus / consigne pour Claude (optionnel)", &oc.denyReason);
+        });
         if (allow || always) {
             if (always)
                 for (auto& sg : p.suggestions)

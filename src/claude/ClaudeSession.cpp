@@ -1,4 +1,5 @@
 #include "claude/ClaudeSession.h"
+#include "claude/Artifacts.h"
 
 #include <algorithm>
 #include <mutex>
@@ -142,6 +143,9 @@ void ClaudeSession::send(const std::string& text, const std::vector<ImageAttachm
     e.text = text;
     e.time = util::nowUnix();
     e.attachments = (int)images.size();
+    if (!mediaDir.empty())
+        for (auto& im : images)
+            if (std::string p = saveMediaImage(mediaDir, im.mediaType, im.base64); !p.empty()) e.media.push_back(p);
     entries.push_back(e);
     if (title == "Nouvelle conversation" || title.empty()) title = util::firstLine(text, 60);
     dirty = true;
@@ -561,6 +565,15 @@ void ClaudeSession::handleUser(const json& msg, const std::string& parent) {
                 tool->toolResult = flattenContent(b.contains("content") ? b["content"] : json());
                 tool->toolError = b.value("is_error", false);
                 tool->toolDone = true;
+                // Images rendues par l'outil (capture d'écran, graphique MCP…) : gardées pour l'aperçu. Pas celles de Read :
+                // le fichier existe déjà.
+                if (!mediaDir.empty() && tool->toolName != "Read" && b.contains("content") && b["content"].is_array())
+                    for (auto& im : b["content"]) {
+                        if (jstr(im, "type") != "image" || !im.contains("source") || tool->media.size() >= 12) continue;
+                        const json& src = im["source"];
+                        std::string p = saveMediaImage(mediaDir, jstr(src, "media_type"), jstr(src, "data"));
+                        if (!p.empty()) tool->media.push_back(p);
+                    }
                 dirty = true;
             }
         }

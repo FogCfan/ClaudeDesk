@@ -38,6 +38,21 @@ Code, commentaires et textes d'interface en **français**.
   de 0. `AppOrchHost::utilization` prenait la valeur brute — l'orchestrateur se croyait à 90 % d'une fenêtre expirée depuis
   la veille et n'allouait plus aucun budget, pendant que le panneau affichait 0 %), `OneShot` (récaps),
   `Designer` (conception projet + équipe d'agents à partir d'une description : prompts, JSON, validation, fichiers de départ),
+  Fenêtre « Importer » (`src/ui/ResumePanel.cpp`) : la SEULE entrée d'import, toujours par `App::openImport(ImportView, intoFolder)` ;
+  écran de choix `drawImportHome` → discussions du poste, export claude.ai, ou projet ClaudeDesk (`drawProjectImportForm`,
+  TransferPanel.cpp). `importArchive` reconnaît un .zip (glissé ou choisi au mauvais endroit). Destination « Un dossier
+  existant » : `importAll` avec `fullOutputs`, jamais de doublon (`knownConversations`). Ne pas recréer de fenêtre d'import
+  à part. Captures : `--panel importer[:claude|:dossier|:chat[:<export>]]`, `importer!:dossier` (importe la plus récente),
+  avec un faux HOME (USERPROFILE/APPDATA sous Windows).
+  `workspace/ProjectResume` (reprise d'un projet Claude, même fenêtre, spec
+  `docs/etudes-features/reprise-projet-claude.md`) : discussions de `~/.claude/projects` avec les titres de l'application
+  (`%APPDATA%/Claude/claude-code-sessions/**/local_*.json`, `cliSessionId`) et export claude.ai (format non documenté : lecture
+  tolérante, jamais essayée sur un vrai export) → thème « Historique » (`Folder::archive`), résumés puis HISTORIQUE.md, puis
+  Designer avec `DesignerDraft::targetProject` (l'équipe s'ajoute au projet existant). ⚠ Tout sous-dossier d'un projet est un
+  agent SAUF les archives : pour l'équipe, toujours `Folder::agents()`, jamais `children`. Vrais messages de l'utilisateur :
+  toujours `claude::humanPrompt` (messages `<wake>` des projets, rappels, `origin.kind`). Appels toujours sur le compte Claude
+  par défaut, texte passé par `redactSecrets`. Captures : `--panel reprise`, `reprise!1`…`reprise!5` (enchaîne import, historique,
+  équipe : seulement avec un faux USERPROFILE/APPDATA et un faux claude.exe),
   `ProjectKind` (types de projets — logiciel, idées et concept, analyse de données, rapport/audit, hybride, auto, question :
   ClaudeDesk n'est PAS réservé aux développeurs. Le type règle le Designer, le prompt de l'orchestrateur (« Nature du
   projet »), les consignes et le « Vérifié » des tâches d'agents, la mémoire injectée et les libellés. Enregistré dans
@@ -165,6 +180,22 @@ Code, commentaires et textes d'interface en **français**.
   unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage
   de ClaudeDesk n'y peut rien.
   `DesignerPanel` (page 3 « Designer », Ctrl+4 : Décrire → Clarifier → Ajuster → Créer ; brouillon `designer.json`).
+- **Résultats (aperçus)** : `src/claude/Artifacts` (détection : outils d'écriture, chemins cités et vérifiés sur le disque,
+  images rendues par les outils ; `freezeTurnArtifacts` fige la liste dans `Entry::artifacts` en fin de tour ;
+  `Entry::media` = images jointes ou rendues, dans `<data>/images/<conversation>`), `src/util/DocText` (Word, Excel,
+  PowerPoint, notebook, CSV, SVG), `src/ui/Preview` (`PreviewStore` : deux fils, textures bornées, conversions gardées 14 j
+  dans `<data>/apercus`), `src/ui/ShellThumb.cpp` (vignettes de l'Explorateur, navigateur sans fenêtre et SANS réseau : ne
+  pas lever ce blocage, la page exécute du code produit par un modèle), `src/ui/ArtifactsView.cpp` (bande sous chaque tour,
+  visionneuse, galerie, onglet « Résultats » de l'orchestrateur, `drawInlineImage` pour `![…](fichier)`). `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
+  (`App::drawPlayer`) par le décodeur du système — AVFoundation (`VideoPlayer_mac.mm`), Media Foundation (mfplat.dll chargée à la
+  demande : ne pas l'ajouter aux bibliothèques liées, elle manque aux Windows « N ») ; format refusé → « Lecteur du système ». Réglages
+  `artifactPreviews`, `webPreviews`. `third_party/stb/stb_image.h` : domaine public. Captures (fichiers d'exemple attendus
+  dans `--cwd` : courbe.svg, anim.gif, page.html, ventes.csv, rapport.md, doc.pdf, note.docx, film.mp4, photo.jpg) :
+  `--panel artefacts[:lire:<fichier de --cwd, son coupé>|:piloter:<fichier> (clic à 75 % puis pause)|:visionneuse|:doc|:tableau|:page|:galerie|:plusieurs|:un|:inspecteur]`, `orchestrator:resultats`.
+- **Dictée** (`src/ui/Dictation`) : celle du système, jamais d'accès au micro par ClaudeDesk. macOS : `[NSApp startDictation:]` par
+  le runtime Objective-C ; Windows : Win+H par `SendInput` ; Linux : boutons masqués. Un nouveau champ de texte libre se dessine
+  dans `ui::withMic(id, largeur, …)` ; ⚠ l'élément ImGui suivant est alors le GROUPE (relever `IsItemFocused` dans la fonction).
+  Essai sans micro : `--panel dictee[:accueil|:designer]`.
 - **Modes d'économie slow / ultra low** (branche `feature/local-modes`, docs `docs/local-modes/` : 00 architecture,
   01 plan, 02 utilisation, 03 démo et banc) : modèle local Qwen via llama-server (`C:\llm`, 127.0.0.1 seulement).
   `LocalModes` (réglages), `LocalHttp`/`LocalScheduler` (client, serveur, file GPU), `Verifier` (chemins figés SHA-256,
@@ -200,7 +231,7 @@ Code, commentaires et textes d'interface en **français**.
   (fichier différent → `<Projets>/.corbeille/import …/`, session plus complète ici gardée), extraction dans
   `<Projets>/.import-xxxx` puis `App::finishProjectImport` (ancien projet à la corbeille si « Remplacer », copie =
   nouveaux identifiants). UI `src/ui/TransferPanel.cpp` (threads + `transfer::Progress`), Fichier › Exporter /
-  Importer un projet, menu du projet, archive glissée sur la fenêtre. Tests `tests/test_transfer.cpp` (dont un vrai
+  Importer…, menu du projet, archive glissée sur la fenêtre. Tests `tests/test_transfer.cpp` (dont un vrai
   dépôt git) ; captures `--panel export[:<zip>]` (avec chemin : export lancé seul), `import:<zip>`, `import!:<zip>`
   (import lancé avec les choix proposés) — sur un projet ARTIFICIEL seulement).
   Gros fichiers (au-delà de `largeThreshold`, 512 Mo par défaut, réglable dans la fenêtre ; ou les plus gros tant que
@@ -212,6 +243,12 @@ Code, commentaires et textes d'interface en **français**.
   après l'envoi. Manifeste `largeFiles` (distant, branche, commit, liste). Import : `fetchLargeFiles` clone la branche
   dans `<corbeille>/import …/_git-transfert` puis place les fichiers. `--panel export:<zip>` n'envoie JAMAIS par git
   (créerait un vrai dépôt GitHub).
+- **Refonte de l'interface** (docs `docs/refonte/` : 00 feuille de route, 01 amélioration continue) : versions en parallèle sur les
+  branches `exp/ui-a|b|c`. `outils/versions.py` (menu `versions.command` / `versions.bat`) compile chaque version en Debug dans
+  `<dépôt>.versions`, l'ouvre avec des données d'essai (`--titre` : nom affiché dans le titre) et fabrique la page de comparaison
+  `_captures/refonte/index.html` (pilote SDL `dummy` : aucune fenêtre ; les `--panel` de `SCREENS` sont un contrat).
+  `outils/audit_orchestrateur.py` : audit chiffré d'une orchestration, sans quota. `outils/verif_windows.py` : compile les
+  sources modifiées pour Windows depuis macOS (sans édition de liens).
 - `src/util` — chemins, chaînes, fichiers
 - `tests/` — doctest (`desk_tests`) : protocole, workspace, chaînes, modèles
 - `assets/fonts` — polices fournies (IBM Plex Sans, Noto Sans, Inter, JetBrains Mono ; licence SIL OFL), copiées
@@ -231,13 +268,14 @@ ctest --preset debug              # ou build/debug/desk_tests.exe
 ```
 `debug.bat build` fait les deux. Toujours compiler + tester après une modification.
 
-**macOS** : presets `mac-debug` / `mac-release`, script `./mac.sh [release] [build]` (Homebrew).
+**macOS** : presets `mac-debug` / `mac-release`, script `./mac.sh [release] [build]` (Homebrew) ;
+`release.command` = équivalent de `release.bat` (double-clic dans le Finder).
 Code spécifique isolé : `Process.cpp` (Win32) / `Process_posix.cpp`, `#ifdef _WIN32` dans
 `util/Paths.cpp`, `util/Strings.cpp`, `CommandLine.cpp`, `ChildEnv.cpp` (stockage de la clé) et les listes de polices de `App.cpp`.
 Le workflow `.github/workflows/macos.yml` compile et teste sur macOS à chaque push.
 
 ## ⚠ Auto-développement : ne pas casser l'outil en cours d'utilisation
-- **Ne jamais compiler la Release** (`release.bat`, `cmake --build --preset release`) pendant une
+- **Ne jamais compiler la Release** (`release.bat`, `release.command`, `cmake --build --preset release`) pendant une
   session : l'exécutable est verrouillé et c'est lui qui fait tourner la conversation.
   Travailler en preset `debug` ; l'utilisateur recompile la Release lui-même après avoir fermé l'appli.
 - Ne jamais tuer le processus `ClaudeDesk.exe` en cours.
@@ -252,7 +290,7 @@ build\debug\ClaudeDesk.exe --data-dir <tmp>\data --workspace <tmp>\ws ^
 ```
 `--size` réduit la fenêtre pour vérifier les panneaux étroits (helpers `ui::sameLineIfFits`, `ui::fitItemWidth`,
 `ui::sideNote` dans `Theme.h` : les boutons passent à la ligne au lieu de sortir du panneau).
-Projets : `--panel projets:legende|projets:fichiers|projets:sessions` (légende des icônes, explorateur du dossier de travail déplié, agents à plusieurs sessions dépliés).
+Projets : `--panel projets:legende|projets:fichiers|projets:sessions|projets:clic` (légende des icônes, explorateur du dossier de travail déplié, agents à plusieurs sessions dépliés, clics simulés sur une conversation avec badge d'état).
 Polices : `--panel police:systeme` (bascule à chaud vers les polices du système). Modèles : `--panel config:0`.
 Connexion : `--panel login|login:attente|login:ok|login:conv` (fenêtre ou carte de conversation, sans rien lancer).
 Designer : `--panel designer[:questions|:demo|:doc|:echange|:echange-cache|:echange-long|:type-<id>|:creer|:creer!]` (`echange` = fenêtre « Échange avec
@@ -298,6 +336,8 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
   par `App::titleHitTest` (SDL_SetWindowHitTest, bords de redimensionnement) ; boutons `drawWindowControls`. Un nouvel
   élément dans la barre de menus doit rester hors de ces zones, sinon il ne reçoit plus la souris (clic = déplacement).
   La fenêtre détachée du tableau de bord garde sa barre native.
+- ImGui : `BeginDragDropSource`, `BeginDragDropTarget`, `OpenPopupOnItemClick` portent sur le DERNIER élément dessiné : les
+  appeler juste après la ligne, avant tout badge ou texte. Un `Text` n'a pas d'ID → assert (arrêt en Debug, muet en Release).
 - ImGui : une fenêtre `NoBringToFrontOnFocus` passe derrière l'hôte du dockspace.
 - Pages 1 à 3 (fenêtres plein écran) : un clic dans la page ou son retour à l'écran la passait DEVANT les fenêtres
   flottantes (« Échange avec Claude », guide, notifications…), perdues derrière elle. `beginPage` (App.cpp) la renvoie

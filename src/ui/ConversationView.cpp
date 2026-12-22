@@ -7,6 +7,7 @@
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/Icons.h"
 #include "ui/Theme.h"
@@ -239,8 +240,11 @@ void App::drawWelcome() {
         static std::string quick;
         float bw = ui::buttonWidth("Demander") + ImGui::GetStyle().ItemSpacing.x;
         ImGui::SetNextItemWidth(colW - bw);
-        bool enter = ImGui::InputTextWithHint("##quickq", "Posez-la ici, Claude répond aussitôt…", &quick,
-                                              ImGuiInputTextFlags_EnterReturnsTrue);
+        bool enter = ui::withMic("##quickq", ImGui::CalcItemWidth(), [&](float w) {
+            ImGui::SetNextItemWidth(w);
+            return ImGui::InputTextWithHint("##quickq", "Posez-la ici, Claude répond aussitôt…", &quick,
+                                            ImGuiInputTextFlags_EnterReturnsTrue);
+        });
         ImGui::SameLine();
         ImGui::BeginDisabled(util::trim(quick).empty());
         if ((ImGui::Button("Demander") || enter) && !util::trim(quick).empty()) {
@@ -280,8 +284,10 @@ void App::drawWelcome() {
         if (ImGui::Button("Projet sans Designer…", ImVec2(third, 0))) openNewProject_ = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Créer vous-même le projet : son type, son dossier, ses thèmes");
         ImGui::SameLine();
-        if (ImGui::Button("Importer du terminal…", ImVec2(third, 0))) showHistory_ = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reprendre une session faite avec « claude » dans un terminal");
+        if (ImGui::Button("Importer…", ImVec2(third, 0))) openImport();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Reprendre vos discussions de Claude (application, terminal, claude.ai)\n"
+                              "ou un projet ClaudeDesk venu d'un autre ordinateur");
     }
     ImGui::Dummy(ImVec2(0, 6));
     ImGui::TextDisabled("Première fois ?");
@@ -361,9 +367,11 @@ void App::drawConversation(OpenConversation& oc) {
         const char* recapLabel = recapRunning ? "Récap…###recap" : "Récap###recap";
         const char* restartLabel = restarting ? "↻ Repart…###restart" : "↻ Repartir###restart";
         const char* exportLabel = "Exporter###export";
+        const int results = settings_.artifactPreviews ? (int)conversationArtifacts(oc).size() : 0;
+        const std::string resultsLabel = "Résultats (" + std::to_string(results) + ")###results";
         float sp = ImGui::GetStyle().ItemSpacing.x * 0.5f;
         float bw = ui::buttonWidth(searchLabel) + ui::buttonWidth(recapLabel) + ui::buttonWidth(restartLabel) +
-                   ui::buttonWidth(exportLabel) + sp * 3;
+                   ui::buttonWidth(exportLabel) + sp * 3 + (results ? ui::buttonWidth(resultsLabel.c_str()) + sp : 0.0f);
         // Le fil d'Ariane prend ce qui reste, raccourci par la gauche
         float room = avail - bw - ImGui::GetFontSize();
         std::string where = f ? f->displayPath() : "Non classée";
@@ -382,6 +390,11 @@ void App::drawConversation(OpenConversation& oc) {
             ImGui::SetCursorPosX(startX + std::max(0.0f, avail - bw));
         }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp, ImGui::GetStyle().ItemSpacing.y));
+        if (results) {
+            if (ui::chip(resultsLabel.c_str(), &pal2.link)) galleryConv_ = galleryConv_ == s.localId ? std::string() : s.localId;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Images, documents et pages produits dans cette conversation");
+            ImGui::SameLine();
+        }
         if (ui::chip(searchLabel, &pal2.dim)) oc.focusSearch = oc.showSearch = !oc.showSearch;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Filtrer les messages de la conversation");
         ImGui::SameLine();
@@ -478,8 +491,13 @@ void App::drawConversation(OpenConversation& oc) {
     int shown = 0;
     int hoveredNow = -1;
     int64_t lastMinute = -1;  // horodatage à la minute
+    int turnFirst = 0;        // première entrée du tour en cours de dessin
     for (int i = 0; i < (int)s.entries.size(); ++i) {
         const Entry& e = s.entries[i];
+        if (e.kind == EntryKind::User && e.parentToolUseId.empty() && i > turnFirst) {  // fin du tour précédent
+            drawTurnArtifacts(oc, turnFirst, i - 1, width);
+            turnFirst = i;
+        }
         if (!e.parentToolUseId.empty()) continue;  // affichées sous l'outil Task correspondant
         // Anciennes conversations : le CLI répétait l'erreur d'authentification comme une réponse de Claude, juste
         // avant l'erreur elle-même (affichée en carte) → on ne la montre pas deux fois.
@@ -631,6 +649,7 @@ void App::drawConversation(OpenConversation& oc) {
         }
         ImGui::PopID();
     }
+    if (!s.entries.empty()) drawTurnArtifacts(oc, turnFirst, (int)s.entries.size() - 1, width);
     oc.hoveredEntry = hoveredNow;
     if (!oc.search.empty() && shown == 0) ImGui::TextDisabled("Aucun message ne contient « %s ».", oc.search.c_str());
     if (s.entries.empty()) {
@@ -724,7 +743,8 @@ void App::drawEntry(OpenConversation& oc, int i, float width) {
     const Entry& e = s.entries[i];
     const auto& pal = ui::palette();
     EntryCache& cache = oc.cache[i];
-    ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
+    mdImage_ = [this, &s](const std::string& alt, const std::string& url) { return drawInlineImage(alt, url, s.cwd, s.localId); };
+    ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic, &mdImage_};
     if (!oc.selectable.count(i) && isOrchBrain(s.localId) && drawBrainEntry(oc, i, width)) return;
 
     switch (e.kind) {
@@ -753,6 +773,7 @@ void App::drawEntry(OpenConversation& oc, int i, float width) {
                     }
                     ui::renderMarkdown(cache.blocks, md, i);
                 }
+                drawMediaRow(e.media, s.localId);
             }
             card.end();
             ImGui::Dummy(ImVec2(0, 2));
@@ -958,7 +979,7 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
     const Entry& e = s.entries[i];
     const auto& pal = ui::palette();
     EntryCache& cache = oc.cache[i];
-    ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
+    ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic, &mdImage_};
     const int expandKey = 1000000 + i * 64;  // plage réservée dans oc.expanded
 
     if (e.kind == EntryKind::User) {
@@ -1255,7 +1276,9 @@ void App::drawToolEntry(OpenConversation& oc, int i, float width) {
     ImGui::TextUnformatted(e.toolName.c_str());
     ImGui::PopFont();
     ImGui::SameLine();
-    std::string detail = e.text.size() > e.toolName.size() + 3 ? e.text.substr(e.toolName.size() + 3) : "";
+    // Résumé « Création · …/fichier » : le libellé, déjà donné par le nom de l'outil, est retiré.
+    const size_t cut = e.text.find(" · ");
+    std::string detail = cut != std::string::npos ? e.text.substr(cut + std::string_view(" · ").size()) : "";
     ImGui::TextColored(pal.dim, "%s", detail.c_str());
     // Nombre d'actions d'un sous-agent
     if (e.toolName == "Task" || e.toolName == "Agent") {
@@ -1336,6 +1359,9 @@ void App::drawToolEntry(OpenConversation& oc, int i, float width) {
         } else if (running) {
             ImGui::TextColored(pal.warn, "En cours…");
         }
+        drawMediaRow(e.media, s.localId);
+        if (e.toolName == "Read" && !e.toolError && claude::artifactHasPicture(claude::artifactKind(str("file_path"))))
+            drawMediaRow({str("file_path")}, s.localId);
         if (showAll) oc.selectable.insert(-i - 1);
     }
     card.end();

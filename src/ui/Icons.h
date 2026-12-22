@@ -23,10 +23,13 @@ enum class Icon {
     FileData,      // JSON, YAML, TOML, CSV, config
     FileImage,     // image
     FilePdf,       // PDF / document
+    FileAudio,     // son (note de musique)
+    FileVideo,     // vidéo (triangle de lecture)
     Trash,
     History,       // sessions précédentes d'une discussion (horloge + flèche de retour)
     Send,          // envoyer (avion en papier)
     Stop,          // arrêter (carré)
+    Mic,           // dicter
     // Types de projets (Designer, accueil, création de projet)
     KindAuto,      // étincelle : Claude choisit
     KindSoftware,  // fenêtre de code

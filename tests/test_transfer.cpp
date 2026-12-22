@@ -118,7 +118,7 @@ TEST_CASE("transfert : réécriture des chemins") {
     json j = {{"cwd", "C:\\Dev\\Harvest"},
               {"id", "abc"},
               {"note", "Le dossier C:\\Dev\\Harvest contient…"},
-              {"entries", json::array({{{"text", "C:\\Dev\\Harvest\\a"}}})},
+              {"entries", json::array({{{"text", "C:\\Dev\\Harvest\\a"}, {"artifacts", {"C:\\Dev\\Harvest\\g.png", "D:\\x.png"}}}})},
               {"liste", json::array({"C:/Dev/Harvest/b", "abc"})}};
     std::vector<std::pair<std::string, std::string>> ids = {{"abc", "xyz"}};
     transfer::remapJson(j, m, &ids);
@@ -126,6 +126,7 @@ TEST_CASE("transfert : réécriture des chemins") {
     CHECK(j["id"] == "xyz");
     CHECK(j["note"] == "Le dossier C:\\Dev\\Harvest contient…");             // texte libre : intact
     CHECK(j["entries"][0]["text"] == "C:\\Dev\\Harvest\\a");                  // transcript : intact
+    CHECK(j["entries"][0]["artifacts"] == json::array({"/Users/m/Dev/Harvest/g.png", "D:\\x.png"}));  // sauf les aperçus
     CHECK(j["liste"][0] == "/Users/m/Dev/Harvest/b");
     CHECK(j["liste"][1] == "xyz");
 

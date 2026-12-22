@@ -15,6 +15,7 @@
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/Icons.h"
 #include "ui/Theme.h"
@@ -46,11 +47,13 @@ const Opt kBudgets[] = {{"low", "Bas"}, {"medium", "Moyen"}, {"high", "Élevé"}
 // Zone de texte multiligne avec retour à la ligne et texte indicatif quand elle est vide.
 bool multiline(const char* id, std::string& s, float lines, const char* hint) {
     float h = ImGui::GetTextLineHeight() * lines + ImGui::GetStyle().FramePadding.y * 2;
-    bool changed = ImGui::InputTextMultiline(id, &s, ImVec2(-1, h), ImGuiInputTextFlags_WordWrap);
+    bool changed = ui::withMic(id, 0, [&](float w) {
+        return ImGui::InputTextMultiline(id, &s, ImVec2(w, h), ImGuiInputTextFlags_WordWrap);
+    });
     if (s.empty() && hint && !ImGui::IsItemActive()) {
         ImVec2 p = ImGui::GetItemRectMin();
         const ImGuiStyle& st = ImGui::GetStyle();
-        float wrap = ImGui::GetItemRectSize().x - st.FramePadding.x * 2;
+        float wrap = ImGui::GetItemRectSize().x - st.FramePadding.x * 2 - (ui::dictationAvailable() ? ImGui::GetFrameHeight() : 0);
         ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                                             ImVec2(p.x + st.FramePadding.x, p.y + st.FramePadding.y),
                                             ui::col(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)), hint, nullptr, wrap);
@@ -285,11 +288,14 @@ void App::designerRun(bool refine) {
                 if (d.history.size() > 10) d.history.erase(d.history.begin());
             }
             d.design = r.design;
+            if (!d.targetProject.empty()) d.design.name = util::pathToUtf8(util::pathFromUtf8(d.targetProject).filename());
             d.questions.clear();
             d.step = 2;
             d.createdProject.clear();
             if (refine) d.feedback.clear();
-            toast(refine ? "Conception affinée." : "Conception prête : relisez-la et ajustez-la, puis créez le projet.");
+            toast(refine                      ? "Conception affinée."
+                  : d.targetProject.empty() ? "Conception prête : relisez-la et ajustez-la, puis créez le projet."
+                                            : "Équipe proposée : relisez-la et ajustez-la, puis ajoutez-la au projet.");
         } else {
             d.questions = r.questions;
             d.step = 1;
@@ -343,8 +349,18 @@ void App::designerCreate() {
         toast("Choisissez le dossier de travail du projet.", true);
         return;
     }
+    // Projet repris de l'application Claude : l'équipe s'ajoute à ce projet, rien d'existant n'y est remplacé.
+    ws::Folder* target = d.targetProject.empty() ? nullptr : workspace_.findFolderByPath(util::pathFromUtf8(d.targetProject));
+    if (!d.targetProject.empty() && !target) {
+        toast("Le projet à continuer n'existe plus : " + d.targetProject, true);
+        return;
+    }
+    if (target && orch_ && orch_->running() && orchProject_ == d.targetProject) {
+        toast("L'orchestrateur de ce projet travaille : arrêtez-le avant d'ajouter une équipe.", true);
+        return;
+    }
     for (auto& p : workspace_.projects())
-        if (lowerStr(p->name) == lowerStr(util::trim(d.design.name))) {
+        if (!target && lowerStr(p->name) == lowerStr(util::trim(d.design.name))) {
             toast("Un projet « " + p->name + " » existe déjà dans vos projets : renommez celui-ci.", true);
             return;
         }
@@ -356,13 +372,15 @@ void App::designerCreate() {
         return;
     }
     std::string err;
-    ws::Folder* proj = workspace_.createProject(util::trim(d.design.name), cwd, &err);
+    ws::Folder* proj = target ? target : workspace_.createProject(util::trim(d.design.name), cwd, &err);
     if (!proj) {
         toast("Création du projet impossible : " + err, true);
         return;
     }
-    proj->notes = claude::projectNotes(d.design);
-    proj->projectKind = d.design.kind;
+    if (util::trim(proj->notes).empty()) proj->notes = claude::projectNotes(d.design);
+    else proj->notes += "\n\n" + claude::projectNotes(d.design);
+    if (proj->projectKind.empty()) proj->projectKind = d.design.kind;
+    if (proj->cwd.empty()) proj->cwd = cwd;
     workspace_.saveFolderMeta(proj);
     int agents = 0;
     for (auto& a : d.design.agents) {
@@ -387,7 +405,9 @@ void App::designerCreate() {
         if (util::writeFileAtomic(fp, sf.content)) ++written;
     }
     // Orchestrateur réglé d'après la conception (niveau de budget, objectif et jalons, visuel, navigateur).
-    {
+    if (fs::exists(proj->path / "_orchestrateur.json", ec)) {
+        toast("L'orchestrateur de ce projet était déjà réglé : son objectif et ses réglages sont conservés.");
+    } else {
         claude::Orchestrator o;
         claude::applyDesign(d.design, o.settings);
         util::writeFileAtomic(proj->path / "_orchestrateur.json", o.toJson().dump(1));
@@ -397,7 +417,7 @@ void App::designerCreate() {
     designerDirty_ = true;
     saveDesigner();
 
-    std::string msg = "Projet « " + proj->name + " » créé : " + std::to_string(agents) + " agents";
+    std::string msg = "Projet « " + proj->name + (target ? " » complété : " : " » créé : ") + std::to_string(agents) + " agents";
     if (written || kept)
         msg += ", " + std::to_string(written) + " fichier(s) de départ" + (kept ? " (" + std::to_string(kept) + " déjà présents, conservés)" : "");
     toast(msg + ".");
@@ -939,7 +959,7 @@ void App::drawDesignerPage() {
             ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
             ImGui::BeginDisabled(!check.errors.empty());
-            if (ImGui::Button("Continuer : créer le projet ›")) {
+            if (ImGui::Button(d.targetProject.empty() ? "Continuer : créer le projet ›" : "Continuer : ajouter l'équipe ›")) {
                 if (util::trim(d.cwd).empty()) d.cwd = designerSuggestedCwd();
                 d.step = 3;
                 designerDirty_ = true;
@@ -1225,7 +1245,8 @@ void App::drawDesignerPage() {
             ImGui::BeginChild("##dsgdone", ImVec2(w, 0));
             beginCard("##done");
             ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.2f);
-            ImGui::TextColored(pal.ok, "✓ Projet « %s » créé", ds.name.c_str());
+            ImGui::TextColored(pal.ok, "✓ Projet « %s » %s", util::pathToUtf8(util::pathFromUtf8(d.createdProject).filename()).c_str(),
+                               d.targetProject.empty() ? "créé" : "prêt à continuer");
             ImGui::PopFont();
             dimWrapped("Ses agents sont les thèmes du projet (panneau Projets), et son orchestrateur est réglé. "
                        "Relisez l'objectif dans la page Orchestrateur, puis lancez l'orchestration.");
@@ -1277,8 +1298,12 @@ void App::drawDesignerPage() {
             beginCard("##what");
             cardTitle("Ce qui sera créé", fontBold);
             ImGui::Bullet();
-            ImGui::TextWrapped("Projet « %s » dans le panneau Projets, avec %d thèmes : un par agent, sa fiche en notes.",
-                               ds.name.c_str(), (int)ds.agents.size());
+            if (!d.targetProject.empty())
+                ImGui::TextWrapped("%d thèmes ajoutés à votre projet « %s » : un par agent, sa fiche en notes.", (int)ds.agents.size(),
+                                   util::pathToUtf8(util::pathFromUtf8(d.targetProject).filename()).c_str());
+            else
+                ImGui::TextWrapped("Projet « %s » dans le panneau Projets, avec %d thèmes : un par agent, sa fiche en notes.",
+                                   ds.name.c_str(), (int)ds.agents.size());
             ImGui::Bullet();
             std::string browsers;
             for (auto& a : ds.agents)
@@ -1324,14 +1349,14 @@ void App::drawDesignerPage() {
 
             for (auto& e : check.errors) ImGui::TextColored(pal.err, "✕ %s", e.c_str());
             for (auto& p : workspace_.projects())
-                if (lowerStr(p->name) == lowerStr(util::trim(ds.name)))
+                if (d.targetProject.empty() && lowerStr(p->name) == lowerStr(util::trim(ds.name)))
                     ImGui::TextColored(pal.err, "✕ Un projet « %s » existe déjà : renommez celui-ci à l'étape 3.", p->name.c_str());
             int st = folderState(d.cwd);
             bool canCreate = check.errors.empty() && st != 0 && st != 4 && !busy;
             ImGui::BeginDisabled(!canCreate);
             ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-            if (ImGui::Button("✓  Créer le projet", ImVec2(std::min(fs * 14, ImGui::GetContentRegionAvail().x), fs * 2.2f))) designerCreate();
+            if (ImGui::Button(d.targetProject.empty() ? "✓  Créer le projet" : "✓  Ajouter l'équipe", ImVec2(std::min(fs * 14, ImGui::GetContentRegionAvail().x), fs * 2.2f))) designerCreate();
             ImGui::PopStyleColor(2);
             ImGui::EndDisabled();
             ImGui::SameLine();

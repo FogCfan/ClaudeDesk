@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
 project(ClaudeDesk VERSION 0.1 LANGUAGES C CXX)
+if(APPLE)
+    enable_language(OBJCXX)  # lecteur vidéo (src/ui/VideoPlayer_mac.mm)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -67,6 +70,7 @@ add_library(desk_core STATIC
     src/claude/CommandLine.cpp
     src/claude/SessionConfig.cpp
     src/claude/Transcript.cpp
+    src/claude/Artifacts.cpp
     src/claude/ClaudeSession.cpp
     src/claude/Auth.cpp
     src/claude/ChildEnv.cpp
@@ -101,7 +105,9 @@ add_library(desk_core STATIC
     src/providers/Hub.cpp
     src/workspace/Workspace.cpp
     src/workspace/ProjectTransfer.cpp
+    src/workspace/ProjectResume.cpp
     src/util/Zip.cpp
+    src/util/DocText.cpp
     src/app/Settings.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
 if(WIN32)
@@ -132,8 +138,15 @@ add_executable(ClaudeDesk
     src/ui/ConversationView.cpp
     src/ui/PromptEditor.cpp
     src/ui/ClipboardImage.cpp
+    src/ui/ArtifactsView.cpp
+    src/ui/Dictation.cpp
+    src/ui/Preview.cpp
+    src/ui/ShellThumb.cpp
+    src/ui/VideoPlayer.cpp
+    src/ui/StbImage.cpp
     src/ui/UsagePanel.cpp
     src/ui/TransferPanel.cpp
+    src/ui/ResumePanel.cpp
     src/ui/ConfigPanel.cpp
     src/ui/CliUpdatePanel.cpp
     src/ui/WorkspacePanel.cpp
@@ -151,7 +164,16 @@ add_executable(ClaudeDesk
     src/ui/Icons.cpp
     src/ui/Anim.cpp)
 target_link_libraries(ClaudeDesk PRIVATE desk_core imgui_lib SDL3::SDL3)
+if(APPLE)
+    target_link_libraries(ClaudeDesk PRIVATE objc)  # dictée du système (Dictation.cpp)
+    target_sources(ClaudeDesk PRIVATE src/ui/VideoPlayer_mac.mm)
+    set_source_files_properties(src/ui/VideoPlayer_mac.mm PROPERTIES
+        COMPILE_OPTIONS "-std=c++20;-fobjc-arc;-Wno-deprecated-declarations")
+    target_link_libraries(ClaudeDesk PRIVATE "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
+        "-framework QuartzCore" "-framework Foundation" "-framework CoreGraphics")
+endif()
 if(WIN32)
+    target_link_libraries(ClaudeDesk PRIVATE ole32 oleaut32 uuid shell32 gdi32)  # vignettes (ShellThumb.cpp), vidéo (VideoPlayer.cpp)
     # Icône de l'application (exe, raccourcis, barre des tâches) : assets/icon/make_icon.py la régénère.
     target_sources(ClaudeDesk PRIVATE assets/icon/claudedesk.rc)
     # windres ne déclare pas l'.ico qu'il inclut : sans ceci, une icône régénérée n'est pas reprise.
@@ -192,6 +214,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_cli_update.cpp
         tests/test_workspace.cpp
         tests/test_transfer.cpp
+        tests/test_resume.cpp
         tests/test_orchestrator.cpp
         tests/test_designer.cpp
         tests/test_auth.cpp
@@ -211,6 +234,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_lane_bench.cpp
         tests/test_pacer.cpp
         tests/test_usage.cpp
+        tests/test_artifacts.cpp
         tests/test_providers.cpp
         tests/test_gateway_e2e.cpp
         tests/test_oneshot_fallback.cpp)

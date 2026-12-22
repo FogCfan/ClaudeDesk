@@ -58,6 +58,8 @@ struct Settings {
     bool showThinking = true;
     bool expandTools = false;
     bool wrapCode = false;
+    bool artifactPreviews = true;       // aperçus des résultats (images, documents…) dans le fil
+    bool webPreviews = true;            // pages HTML : rendues par un navigateur sans fenêtre, sans réseau
     bool notifyOnFinish = true;         // fait clignoter la barre des tâches
     bool autoRefreshUsage = true;       // mesure l'usage au lancement et quand la mesure est périmée
     bool confirmBypass = true;

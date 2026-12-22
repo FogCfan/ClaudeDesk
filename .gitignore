@@ -7,3 +7,7 @@ screenshots/
 
 docs/multi-fournisseurs/banc/faux_fournisseur.log
 __pycache__/
+_captures/
+_fond/
+.claudedesk/build/
+.claudedesk/comptes-rendus/
