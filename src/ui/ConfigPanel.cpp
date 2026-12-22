@@ -164,6 +164,7 @@ std::string planDisplay(const std::string& plan) {
 }  // namespace
 
 bool App::drawModelPickerItems(claude::ClaudeSession* s, const std::string& current, std::string& chosen) {
+    (void)s;
     const auto& pal = ui::palette();
     const std::string plan = accountPlan();
     bool picked = false;
@@ -173,9 +174,9 @@ bool App::drawModelPickerItems(claude::ClaudeSession* s, const std::string& curr
     for (auto& f : claude::modelFamilies()) {
         claude::ModelAccess a = settings_.modelAccess.access(f.alias, plan);
         bool ok = a == claude::ModelAccess::Included || a == claude::ModelAccess::Unknown;
-        std::string label = std::string(f.name) + " " + f.version;
+        std::string label = claude::familyLabel(f);
         const claude::ModelFamily* cur = claude::findModelFamily(current);
-        bool sel = cur == &f && (current == f.alias || current == f.fullId);
+        bool sel = cur == &f && (current == f.alias || current == claude::familyFullId(f));
         if (!ok) ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
         if (ImGui::Selectable((label + "##" + f.alias).c_str(), sel)) chosen = f.alias, picked = true;
         bool hov = ImGui::IsItemHovered();
@@ -188,17 +189,7 @@ bool App::drawModelPickerItems(claude::ClaudeSession* s, const std::string& curr
     // Versions figées (anciennes, ou épinglées) : repliées, pour les besoins précis.
     ImGui::Separator();
     if (ImGui::BeginMenu("Version précise…")) {
-        std::vector<std::pair<std::string, std::string>> fixed;  // identifiant, libellé
-        if (s && !s->models.empty()) {
-            for (auto& m : s->models) {
-                bool alias = m.value == "default";
-                for (auto& f : claude::modelFamilies()) alias = alias || m.value == f.alias;
-                if (!alias) fixed.push_back({m.value, m.displayName});
-            }
-        } else {
-            for (auto& f : claude::modelFamilies()) fixed.push_back({f.fullId, std::string(f.name) + " " + f.version});
-        }
-        for (auto& [id, name] : fixed) {
+        for (auto& [id, name] : claude::pinnedModelChoices()) {
             bool ok = modelUsable(id);
             if (!ok) ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
             if (ImGui::MenuItem(name.c_str(), id.c_str(), current == id)) chosen = id, picked = true;
@@ -261,8 +252,8 @@ void App::drawModelCards(std::string& model, claude::ClaudeSession* s) {
     for (auto& f : claude::modelFamilies()) {
         if (cols == 2 && i % 2 == 1) ImGui::SameLine(0, gap);
         claude::ModelAccess a = settings_.modelAccess.access(f.alias, plan);
-        bool sel = model == f.alias || model == f.fullId;
-        std::string title = std::string(f.name) + " " + f.version;
+        bool sel = model == f.alias || model == claude::familyFullId(f);
+        std::string title = claude::familyLabel(f);
         if (card(f.alias, title, f.tagline, f.power, f.cost, a, true, sel, cw)) model = f.alias;
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
             ImGui::BeginTooltip();
@@ -313,7 +304,7 @@ void App::drawModelCards(std::string& model, claude::ClaudeSession* s) {
             ImGui::EndCombo();
         }
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 14, "Identifiant"));
-        ImGui::InputTextWithHint("Identifiant", "ex. claude-opus-5-5", &model);
+        ImGui::InputTextWithHint("Identifiant", "ex. claude-opus-5-6", &model);
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 14, "Modèle de secours"));
         ImGui::InputTextWithHint("Modèle de secours", "si le principal est surchargé", &editConfig_.fallbackModel);
         ui::helpMarker("Utilisé par Claude Code quand le modèle principal est surchargé (--fallback-model).");
@@ -950,6 +941,7 @@ void App::drawConfigGeneral() {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", ui::shortPath(claudeExe_, 1).c_str());
     }
+    if (!claudeExe_.empty()) drawCliUpdateSettings();
     if (ImGui::TreeNodeEx("Choisir l'exécutable à la main", claudeExe_.empty() ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
         ImGui::SetNextItemWidth(-ui::buttonWidth("Détecter") - ImGui::GetStyle().ItemSpacing.x);
         if (ImGui::InputTextWithHint("##exe", "détection automatique", &settings_.claudeExe))

@@ -72,6 +72,7 @@ add_library(desk_core STATIC
     src/claude/ChildEnv.cpp
     src/claude/ApiBudget.cpp
     src/claude/Models.cpp
+    src/claude/CliUpdate.cpp
     src/claude/OneShot.cpp
     src/claude/UsageTracker.cpp
     src/claude/History.cpp
@@ -134,6 +135,7 @@ add_executable(ClaudeDesk
     src/ui/UsagePanel.cpp
     src/ui/TransferPanel.cpp
     src/ui/ConfigPanel.cpp
+    src/ui/CliUpdatePanel.cpp
     src/ui/WorkspacePanel.cpp
     src/ui/PermissionPanel.cpp
     src/ui/Dashboard.cpp
@@ -187,6 +189,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_strings.cpp
         tests/test_protocol.cpp
         tests/test_models.cpp
+        tests/test_cli_update.cpp
         tests/test_workspace.cpp
         tests/test_transfer.cpp
         tests/test_orchestrator.cpp

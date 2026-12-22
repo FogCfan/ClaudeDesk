@@ -174,7 +174,7 @@ void ClaudeSession::interrupt() {
 
 void ClaudeSession::setModel(const std::string& model) {
     config.model = model;
-    if (processRunning()) sendControl("set_model", {{"model", model.empty() ? "default" : model}});
+    if (processRunning()) sendControl("set_model", {{"model", model.empty() ? "default" : cliModelArg(model)}});
     addSystemNote("Modèle : " + (model.empty() ? std::string("par défaut") : model));
 }
 

@@ -72,7 +72,7 @@ void App::setStoredApiKey(const std::string& key) {
 }
 
 // Relance des sessions inactives après un changement de facturation (appelé par tickAuth).
-static bool restartIdleSessions(std::vector<std::unique_ptr<OpenConversation>>& open) {
+bool restartIdleSessions(std::vector<std::unique_ptr<OpenConversation>>& open) {
     bool busyLeft = false;
     for (auto& oc : open) {
         auto& s = *oc->session;

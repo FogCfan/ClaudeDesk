@@ -14,9 +14,15 @@ TEST_CASE("familles de modèles et noms lisibles") {
     CHECK(findModelFamily("") == nullptr);
     CHECK(findModelFamily("default") == nullptr);
     CHECK(modelDisplayName("") == "Par défaut");
-    CHECK(modelDisplayName("opus") == "Opus 5.5");
+    CHECK(modelDisplayName("opus") == "Opus 5.6");
+    CHECK(modelDisplayName("sonnet") == "Sonnet 5.6");
+    CHECK(modelDisplayName("claude-opus-5-6") == "Opus 5.6");
+    CHECK(modelDisplayName("claude-opus-5-5") == "Opus 5.5");
+    CHECK(modelDisplayName("claude-haiku-4-5-20251001") == "Haiku 4.5");
+    CHECK(modelDisplayName("claude-sonnet-5") == "Sonnet 5");
+    CHECK(modelDisplayName("claude-opus-5-6[1m]") == "claude-opus-5-6[1m]");  // forme inconnue : l'identifiant
     CHECK(modelDisplayName("claude-fable-5-2") == "Fable 5.2");
-    CHECK(modelDisplayName("claude-opus-4-8") == "claude-opus-4-8");  // version figée : l'identifiant
+    CHECK(modelDisplayName("claude-opus-4-8") == "Opus 4.8");
 }
 
 TEST_CASE("accès aux modèles selon l'abonnement") {

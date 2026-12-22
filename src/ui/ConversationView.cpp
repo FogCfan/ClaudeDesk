@@ -929,7 +929,7 @@ void App::drawModelRefusedCard(OpenConversation& oc, int i, float width) {
             for (auto it = claude::modelFamilies().rbegin(); it != claude::modelFamilies().rend(); ++it) {
                 const claude::ModelFamily& f = *it;
                 if (!modelUsable(f.alias) || claude::findModelFamily(s.modelRefusedName) == &f) continue;
-                std::string label = "↻ " + std::string(f.name) + " " + f.version + "##refused" + f.alias + std::to_string(i);
+                std::string label = "↻ " + claude::familyLabel(f) + "##refused" + f.alias + std::to_string(i);
                 if (!first) ui::sameLineIfFits(ui::buttonWidth(label.c_str()));
                 if (first) {
                     ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
@@ -937,7 +937,7 @@ void App::drawModelRefusedCard(OpenConversation& oc, int i, float width) {
                 }
                 bool go = ImGui::Button(label.c_str());
                 if (first) ImGui::PopStyleColor(2);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Passer à %s %s (%s) et renvoyer le message.", f.name, f.version, f.tagline);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Passer à %s (%s) et renvoyer le message.", claude::familyLabel(f).c_str(), f.tagline);
                 if (go) {
                     s.setModel(f.alias);
                     s.resendLast();
