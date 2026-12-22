@@ -38,9 +38,10 @@ bool sessionWorking(const claude::ClaudeSession& s) {
 }  // namespace
 
 bool App::isOrchConversation(const std::string& id) const {
-    if (!orch_ || id.empty()) return false;
-    if (orch_->brainConvId == id) return true;
-    for (auto& t : orch_->tasks)
+    const claude::OrchRun* run = orchRunOf(id);
+    if (!run) return false;
+    if (run->engine.brainConvId == id) return true;
+    for (auto& t : run->engine.tasks)
         if (t.convId == id) return true;
     return false;
 }
@@ -55,7 +56,7 @@ App::WorkSummary App::workSummary() const {
     for (auto& oc : open_) {
         const auto& s = *oc->session;
         if (!sessionWorking(s)) continue;
-        if (orch_ && orch_->brainConvId == s.localId) w.brainBusy = true;
+        if (isOrchBrain(s.localId)) w.brainBusy = true;
         else if (!isOrchConversation(s.localId)) ++w.convs;
     }
     return w;
@@ -227,8 +228,9 @@ void App::drawStopAgentsItems() {
                                               "reçoit son compte rendu, marqué interrompu, avec votre raison.");
 }
 
-void App::requestAgentStop(const std::string& agent) {
+void App::requestAgentStop(const std::string& agent, const std::string& project) {
     agentStopTarget_ = agent;
+    agentStopProject_ = project.empty() ? orchProject_ : project;
     agentStopReason_[0] = 0;
 }
 
@@ -236,7 +238,8 @@ void App::drawAgentStopDialog() {
     if (agentStopTarget_.empty()) return;
     const char* kTitle = "Interrompre un agent";
     // Tâche finie (ou orchestration fermée) pendant que la fenêtre était ouverte : plus rien à interrompre.
-    if (!orch_ || !orch_->canInterrupt(agentStopTarget_)) {
+    const claude::OrchRun* run = orchRuns_.find(agentStopProject_);
+    if (!run || !run->engine.canInterrupt(agentStopTarget_)) {
         if (ImGui::IsPopupOpen(kTitle)) toast(agentStopTarget_ + " n'a plus de tâche à interrompre.");
         agentStopTarget_.clear();
         return;
@@ -245,7 +248,7 @@ void App::drawAgentStopDialog() {
     const float em = ImGui::GetFontSize();
     const claude::OrchTask* task = nullptr;  // la tâche en cours prime sur celles en file
     int queued = 0;
-    for (auto& t : orch_->tasks) {
+    for (auto& t : run->engine.tasks) {
         if (t.agent != agentStopTarget_ || t.done) continue;
         if (!t.sent) ++queued;
         if (!task || (t.sent && !task->sent)) task = &t;
@@ -302,7 +305,7 @@ void App::drawAgentStopDialog() {
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
     bool confirm = ImGui::Button("Interrompre") || confirmKey;
     ImGui::PopStyleColor(3);
-    if (confirm) orchestratorInterruptAgent(agentStopTarget_, agentStopReason_);
+    if (confirm) orchestratorInterruptAgent(agentStopProject_, agentStopTarget_, agentStopReason_);
     if (confirm || cancel) {
         agentStopTarget_.clear();
         ImGui::CloseCurrentPopup();

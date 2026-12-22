@@ -192,9 +192,12 @@ void App::startLogin(bool console) {
 }
 
 bool App::orchManages(const std::string& convId) const {
-    if (!orch_ || !(orch_->running() || orch_->state == claude::OrchState::Paused)) return false;
-    if (orch_->brainConvId == convId) return true;
-    for (auto& t : orch_->tasks)
+    const claude::OrchRun* run = orchRunOf(convId);
+    if (!run) return false;
+    const claude::Orchestrator& o = run->engine;
+    if (!(o.running() || o.state == claude::OrchState::Paused)) return false;
+    if (o.brainConvId == convId) return true;
+    for (auto& t : o.tasks)
         if (t.convId == convId && !t.done) return true;
     return false;
 }
@@ -226,7 +229,7 @@ void App::onAuthError(claude::ClaudeSession& s) {
     // L'orchestrateur s'arrête net : sinon chaque agent échouerait à son tour. Il reprendra après la connexion.
     if (orch_ && orch_->running()) {
         orch_->pause("connexion à Claude expirée ou refusée : reconnectez-vous (fenêtre « Connexion à Claude »)");
-        orchPausedForAuth_ = true;
+        shownRun()->pausedForAuth = true;
         saveOrchestrator();
     }
     if (loginStartedAt_ < 0) openLogin(reason);
@@ -242,11 +245,12 @@ void App::onLoggedIn() {
     // au prochain message.
     for (auto& oc : open_)
         if (oc->session->state == claude::SessionState::Idle) oc->session->stop(false);
-    if (orchPausedForAuth_ && orch_ && orch_->state == claude::OrchState::Paused) {
+    claude::OrchRun* run = shownRun();
+    if (run && run->pausedForAuth && orch_->state == claude::OrchState::Paused) {
         orchestratorResume();
         toast("L'orchestrateur reprend son travail.");
     }
-    orchPausedForAuth_ = false;
+    if (run) run->pausedForAuth = false;
 }
 
 void App::tickAuth() {
@@ -473,7 +477,7 @@ void App::drawLoginWindow() {
         ImGui::Spacing();
         para("Rien n'est perdu : vos conversations sont intactes, et les messages refusés pourront être renvoyés en "
              "un clic une fois connecté.", true);
-        if (orchPausedForAuth_) para("L'orchestrateur est en pause ; il reprendra tout seul après la connexion.", true);
+        if (const claude::OrchRun* run = shownRun(); run && run->pausedForAuth) para("L'orchestrateur est en pause ; il reprendra tout seul après la connexion.", true);
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();

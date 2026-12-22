@@ -1413,12 +1413,13 @@ void App::onModelRefused(claude::ClaudeSession& s) {
     std::string name = claude::modelDisplayName(s.modelRefusedName);
     for (auto& oc : open_)
         if (oc->session.get() == &s) pushActivity(*oc, ActivityKind::Error, "modèle " + name + " refusé");
-    if (orch_ && orchManages(s.localId)) {
-        std::string next = orch_->effectiveModel(s.modelRefusedName);
-        if (orch_->settings.excellence() && next.empty()) {  // jamais de repli sur un modèle inférieur
-            orch_->pause("qualité Excellence : modèle " + name + " refusé et aucun modèle Opus ou Fable utilisable. Repassez "
+    if (claude::OrchRun* run = orchRunOf(s.localId); run && orchManages(s.localId)) {
+        claude::Orchestrator& o = run->engine;
+        std::string next = o.effectiveModel(s.modelRefusedName);
+        if (o.settings.excellence() && next.empty()) {  // jamais de repli sur un modèle inférieur
+            o.pause("qualité Excellence : modèle " + name + " refusé et aucun modèle Opus ou Fable utilisable. Repassez "
                          "en « Équilibré » ou changez d'abonnement, puis reprenez");
-            saveOrchestrator();
+            saveOrchestrator(*run);
             toast(name + " est refusé : l'orchestrateur est en pause.", true);
             return;
         }
@@ -1426,8 +1427,8 @@ void App::onModelRefused(claude::ClaudeSession& s) {
         // Jamais de renvoi avec le modèle qui vient d'être refusé (sinon boucle de refus à la chaîne) :
         // l'orchestrateur s'arrête et l'humain choisit.
         if (claude::findModelFamily(next) == claude::findModelFamily(s.modelRefusedName)) {
-            orch_->pause("modèle " + name + " refusé et aucun autre modèle autorisé : changez les modèles permis, puis reprenez");
-            saveOrchestrator();
+            o.pause("modèle " + name + " refusé et aucun autre modèle autorisé : changez les modèles permis, puis reprenez");
+            saveOrchestrator(*run);
             toast(name + " est refusé : l'orchestrateur est en pause.", true);
             return;
         }
@@ -1446,10 +1447,10 @@ void App::onUsageLimit(claude::ClaudeSession& s) {
     const bool week = s.usageLimited == "seven_day";
     for (auto& oc : open_)
         if (oc->session.get() == &s) pushActivity(*oc, ActivityKind::Error, week ? "limite hebdomadaire atteinte" : "limite de 5 h atteinte");
-    if (orch_ && orchManages(s.localId)) {
-        bool wasPaused = orch_->state == claude::OrchState::UsagePause;
-        orchestratorLimitReached(s.usageLimited);
-        if (!wasPaused && orch_->state == claude::OrchState::UsagePause)
+    if (claude::OrchRun* run = orchRunOf(s.localId); run && orchManages(s.localId)) {
+        bool wasPaused = run->engine.state == claude::OrchState::UsagePause;
+        orchestratorLimitReached(*run, s.usageLimited);
+        if (!wasPaused && run->engine.state == claude::OrchState::UsagePause)
             toast("Limite d'usage atteinte : l'orchestrateur reprendra seul à la réinitialisation.", true);
         return;
     }
@@ -1603,10 +1604,12 @@ void App::closeDeferredConversations() {
 }
 
 bool App::orchKeepsAlive(const OpenConversation& oc) const {
-    if (!orch_ || isOrchBrain(oc.session->localId)) return false;
-    if (!(orch_->running() || orch_->state == claude::OrchState::Paused)) return false;
     const std::string& id = oc.session->localId;
-    for (auto& t : orch_->tasks)
+    const claude::OrchRun* run = orchRunOf(id);
+    if (!run || isOrchBrain(id)) return false;
+    const claude::Orchestrator& o = run->engine;
+    if (!(o.running() || o.state == claude::OrchState::Paused)) return false;
+    for (auto& t : o.tasks)
         if (t.convId == id) return true;  // tâche en cours, ou agent qui recevra la suivante
     return false;
 }
@@ -1662,7 +1665,7 @@ bool App::sendText(OpenConversation& oc, const std::string& text, const std::vec
     }
     // Excellence : un message écrit à la main à l'équipe ne part pas non plus sur un modèle inférieur.
     if (claudeOnlySession(s.localId)) {
-        std::string model = orch_->effectiveModel(s.config.model);
+        std::string model = orchRunOf(s.localId)->engine.effectiveModel(s.config.model);  // claudeOnly : propriétaire connue
         if (model.empty()) {
             toast("Qualité Excellence : Opus n'est pas utilisable avec votre abonnement. Message non envoyé.", true);
             return false;
@@ -1675,12 +1678,12 @@ bool App::sendText(OpenConversation& oc, const std::string& text, const std::vec
     s.claudeExe = claudeExe_;
     // Vous écrivez à l'orchestrateur : son prompt doit être à jour (règles de la discussion directe).
     // S'il est froid (cache expiré) ou trop chargé, le message attend d'abord son récap (rotation de contexte).
-    if (remember && orch_ && s.localId == orch_->brainConvId) {
-        if (orchestratorHoldChat(oc, text, images)) {
+    if (claude::OrchRun* run = remember ? orchRunOf(s.localId) : nullptr; run && s.localId == run->engine.brainConvId) {
+        if (orchestratorHoldChat(*run, oc, text, images)) {
             settings_.pushPromptHistory(text);
             return true;
         }
-        if (s.state != claude::SessionState::Busy) orchestratorRefreshBrain();
+        if (s.state != claude::SessionState::Busy) orchestratorRefreshBrain(*run);
     }
     if (!s.processRunning()) s.extraContext = contextFor(oc);
     if (remember) settings_.pushPromptHistory(text);
@@ -1860,6 +1863,7 @@ OpenConversation* App::replaceConversation(const std::string& convId, ws::Folder
     for (auto& oc : open_)
         if (oc->session->localId == convId) old = oc.get();
     bool brain = isOrchBrain(convId);
+    const claude::OrchRun* owner = orchRunOf(convId);  // avant la bascule des identifiants
     std::string activeId = active_ >= 0 && active_ < (int)open_.size() ? open_[active_]->session->localId : std::string();
     OpenConversation* oc = newConversation(folder, old ? old->session->cwd : std::string(), false);
     if (!oc) return nullptr;
@@ -1873,8 +1877,8 @@ OpenConversation* App::replaceConversation(const std::string& convId, ws::Folder
     if (brain) {
         oc->meta.pinned = true;
         s.config.systemPromptMode = claude::SystemPromptMode::Append;
-        s.config.systemPrompt = orch_ ? orch_->brainPrompt() : claude::Orchestrator::systemPrompt(true);
-        s.config.enabledTools = orch_ ? orch_->brainTools() : std::vector<std::string>{"Read", "Glob", "Grep"};
+        s.config.systemPrompt = owner ? owner->engine.brainPrompt() : claude::Orchestrator::systemPrompt(true);
+        s.config.enabledTools = owner ? owner->engine.brainTools() : std::vector<std::string>{"Read", "Glob", "Grep"};
     }
     oc->meta.status = "active";
     oc->meta.continues = convId;  // panneau Projets : la nouvelle session est la suite de l'ancienne
@@ -1895,7 +1899,7 @@ OpenConversation* App::replaceConversation(const std::string& convId, ws::Folder
     // Les index ont bougé : la conversation affichée reste la même (ou devient la nouvelle si c'était l'ancienne).
     int keep = indexOfConversation(activeId == convId ? nid : activeId);
     if (keep >= 0) active_ = selectTab_ = keep;
-    if (orch_) orch_->conversationReplaced(convId, nid);
+    orchRuns_.conversationReplaced(convId, nid);
     return indexOfConversation(nid) >= 0 ? open_[indexOfConversation(nid)].get() : nullptr;
 }
 

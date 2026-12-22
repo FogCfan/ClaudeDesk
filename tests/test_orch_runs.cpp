@@ -98,3 +98,68 @@ TEST_CASE("orchestrations chargées : fichier d'état d'une version précédente
     b.engine.fromJson(out);
     CHECK(b.engine.toJson() == out);
 }
+
+TEST_CASE("orchestrations chargées : même nom d'agent dans deux projets") {
+    OrchRuns runs;
+    OrchRun& a = runs.add("/p/a");
+    OrchRun& b = runs.add("/p/b");
+    a.engine.agentConv["01 Code"] = "conv-a";
+    b.engine.agentConv["01 Code"] = "conv-b";
+    CHECK(runs.ownerOf("conv-a") == &a);
+    CHECK(runs.ownerOf("conv-b") == &b);
+    CHECK(runs.size() == 2);
+    runs.requestRemove("/p/a");
+    CHECK(runs.size() == 1);
+}
+
+TEST_CASE("orchestrations chargées : une conversation remplacée ne touche que sa propriétaire") {
+    OrchRuns runs;
+    OrchRun& a = runs.add("/p/a");
+    OrchRun& b = runs.add("/p/b");
+    a.engine.brainConvId = "cerveau-a";
+    b.engine.brainConvId = "cerveau-b";
+    a.engine.agentConv["01 Code"] = "agent-a";
+    b.engine.agentConv["01 Code"] = "agent-b";
+
+    runs.conversationReplaced("cerveau-b", "cerveau-b2");
+    CHECK(b.engine.brainConvId == "cerveau-b2");
+    CHECK(b.engine.changed);
+    CHECK(a.engine.brainConvId == "cerveau-a");
+    CHECK_FALSE(a.engine.changed);
+
+    runs.conversationReplaced("agent-a", "agent-a2");
+    CHECK(a.engine.agentConv["01 Code"] == "agent-a2");
+    CHECK(b.engine.agentConv["01 Code"] == "agent-b");
+
+    b.engine.changed = false;
+    runs.conversationReplaced("inconnue", "autre");
+    CHECK_FALSE(b.engine.changed);
+}
+
+TEST_CASE("orchestrations chargées : formulaires distincts à numéro de question égal") {
+    OrchRuns runs;
+    OrchRun& a = runs.add("/p/a");
+    OrchRun& b = runs.add("/p/b");
+    claude::HumanQuestion q;
+    q.options = {"Oui", "Non (recommandé)"};
+
+    a.form.sync(1, {q});
+    CHECK(a.form.sel == std::vector<int>{1});  // option recommandée présélectionnée
+    a.form.sel[0] = 0;
+    a.form.other[0] = "réponse pour A";
+    a.form.extra = "précision pour A";
+
+    b.form.sync(1, {q});
+    CHECK(b.form.sel == std::vector<int>{1});
+    CHECK(b.form.other[0].empty());
+    CHECK(b.form.extra.empty());
+
+    a.form.sync(1, {q});  // même question : la saisie reste
+    CHECK(a.form.sel == std::vector<int>{0});
+    CHECK(a.form.other[0] == "réponse pour A");
+    CHECK(a.form.extra == "précision pour A");
+
+    a.form.sync(2, {q, q});  // question suivante : saisie remise à zéro
+    CHECK(a.form.sel == std::vector<int>{1, 1});
+    CHECK(a.form.extra.empty());
+}

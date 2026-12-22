@@ -1040,7 +1040,8 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
         }
         cache.segLen = e.text.size();
     }
-    bool pending = orch_ && orch_->state == claude::OrchState::WaitingHuman;
+    const claude::OrchRun* run = orchRunOf(s.localId);  // la question en attente est celle de sa conversation
+    bool pending = run && run->engine.state == claude::OrchState::WaitingHuman;
     ImGui::Indent(4);
     for (size_t k = 0; k < cache.segs.size(); ++k) {
         const claude::TextSegment& sg = cache.segs[k];
@@ -1113,7 +1114,7 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
             claude::Directives qd;
             if (latest) qd = claude::parseDirectives("@@HUMAIN\n" + sg.body + "\n@@FIN");
             // Plusieurs questions : la carte en haut de la page permet de répondre à chacune.
-            bool waitingMany = pending && orch_->questions.size() > 1;
+            bool waitingMany = pending && run->engine.questions.size() > 1;
             if (latest && !waitingMany && qd.questions.size() == 1 && !qd.questions[0].options.empty()) {
                 const claude::HumanQuestion& q = qd.questions[0];
                 bool busy = s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
@@ -1154,7 +1155,7 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
             std::string name = nd.newAgents.empty() ? sg.header : nd.newAgents[0].name;
             bool waiting = false;
             if (pending)
-                for (auto& a : orch_->pendingAgents) waiting = waiting || a.name == name;
+                for (auto& a : run->engine.pendingAgents) waiting = waiting || a.name == name;
             ImGui::Dummy(ImVec2(0, 2));
             Card card(width - 8, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.07f), true, pal.accent);
             ImGui::PushFont(fontBold, 0.0f);
@@ -1171,9 +1172,9 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
                 ui::renderMarkdown(cache.segBlocks[k], md, expandKey + 64 + (int)k);
             }
             // Réponse rapide quand c'est la seule question en attente ; sinon, la carte du haut de la page.
-            if (waiting && orch_->questions.size() == 1) {
+            if (waiting && run->engine.questions.size() == 1) {
                 bool busy = s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
-                std::string title = orch_->questions[0].title;
+                std::string title = run->engine.questions[0].title;
                 ImGui::BeginDisabled(busy || !orchQuickAnswer_.empty());
                 for (const std::string& label :
                      {claude::Orchestrator::agentAcceptLabel(name), claude::Orchestrator::agentRefuseLabel(name)}) {

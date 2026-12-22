@@ -167,7 +167,8 @@ bool App::folderConfidential(const ws::Folder* f) const {
 }
 
 bool App::claudeOnlySession(const std::string& id) const {
-    return orch_ && orch_->settings.excellence() && isOrchConversation(id);
+    const claude::OrchRun* run = orchRunOf(id);
+    return run && run->engine.settings.excellence() && isOrchConversation(id);
 }
 
 prov::RouteRequest App::routeRequestFor(const OpenConversation& oc) const {
@@ -227,7 +228,8 @@ std::vector<claude::EnvOverride> App::sessionEnvironment(claude::ClaudeSession& 
     s.accountLabel = d.account == prov::kDefaultClaudeAccount ? std::string() : hub_.accountName(d.account);
     // Clé API : le cerveau de l'orchestrateur garde son cache 1 h (voir OrchestratorSettings::brainLongCache).
     // Variable vérifiée dans le CLI : « Unset = automatic: 1 hour on a Claude subscription […], 5 minutes on an API key ».
-    if (apiBilling() && d.account == prov::kDefaultClaudeAccount && orch_ && orch_->settings.brainLongCache &&
+    const claude::OrchRun* owner = orchRunOf(s.localId);
+    if (apiBilling() && d.account == prov::kDefaultClaudeAccount && owner && owner->engine.settings.brainLongCache &&
         isOrchBrain(s.localId))
         env.push_back({"CLAUDE_CODE_PROMPT_CACHE_TTL", std::string("1h")});
     // Excellence : les sous-agents lancés dans la session (Agent, équipes, workflows) suivent aussi. Variables
@@ -235,7 +237,7 @@ std::vector<claude::EnvOverride> App::sessionEnvironment(claude::ClaudeSession& 
     // l'appel et celui des définitions d'agents.
     excellenceSessions_.erase(s.localId);
     if (top) {
-        if (std::string m = orch_->effectiveModel("opus"); !m.empty()) {
+        if (std::string m = owner->engine.effectiveModel("opus"); !m.empty()) {  // claudeOnly : propriétaire connue
             env.push_back({"CLAUDE_CODE_SUBAGENT_MODEL", claude::cliModelArg(m)});
             env.push_back({"CLAUDE_CODE_SUBAGENT_MODEL_FORCE", std::string("1")});
             excellenceSessions_.insert(s.localId);

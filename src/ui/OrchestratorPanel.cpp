@@ -135,8 +135,9 @@ std::string permissionSummary(const claude::PermissionRequest& p) {
 
 class AppOrchHost : public claude::OrchestratorHost {
 public:
-    explicit AppOrchHost(App& a) : app(a) {}
+    AppOrchHost(App& a, claude::OrchRun& r) : app(a), run(r) {}
     App& app;
+    claude::OrchRun& run;  // l'orchestration dont c'est l'hôte
 
     OpenConversation* find(const std::string& id) {
         for (auto& oc : app.open_)
@@ -156,7 +157,7 @@ public:
 
     std::vector<claude::AgentInfo> agents() override {
         std::vector<claude::AgentInfo> v;
-        if (ws::Folder* p = app.orchProjectFolder())
+        if (ws::Folder* p = app.orchFolder(run))
             for (ws::Folder* ch : p->agents()) v.push_back({ch->name, agentBrief(ch->notes)});
         return v;
     }
@@ -167,7 +168,7 @@ public:
         OpenConversation* oc = nullptr;
         if (!hint.empty() && ensureOpen(hint)) oc = find(hint);
         if (!oc) {
-            ws::Folder* p = app.orchProjectFolder();
+            ws::Folder* p = app.orchFolder(run);
             if (!p) return {};
             oc = app.newConversation(p, {}, false);
             if (!oc) return {};
@@ -212,7 +213,7 @@ public:
         // ailleurs (avant l'isolation) est laissée telle quelle et une neuve est créée (mémoire du thème injectée).
         auto fits = [&](OpenConversation* oc) { return oc && (cwd.empty() || samePath(oc->session->cwd, cwd)); };
         if (!hint.empty() && ensureOpen(hint) && fits(find(hint))) return hint;
-        ws::Folder* p = app.orchProjectFolder();
+        ws::Folder* p = app.orchFolder(run);
         if (!p) return {};
         ws::Folder* f = nullptr;
         for (ws::Folder* ch : p->agents())
@@ -240,7 +241,7 @@ public:
 
     // Nouvel agent accepté par l'humain : un thème de plus dans le projet, la fiche de rôle en notes.
     std::string createAgent(const std::string& name, const std::string& notes, std::string& error) override {
-        ws::Folder* p = app.orchProjectFolder();
+        ws::Folder* p = app.orchFolder(run);
         if (!p) {
             error = "le projet n'existe plus dans vos projets";
             return {};
@@ -256,7 +257,7 @@ public:
         if (id.empty()) return false;
         if (find(id)) return true;
         OpenConversation* oc = app.openConversation(id, false);
-        if (oc && !app.isOrchBrain(id)) background(oc);  // rouverte par l'orchestrateur : sans onglet
+        if (oc && id != run.engine.brainConvId) background(oc);  // rouverte par l'orchestrateur : sans onglet
         return oc != nullptr;
     }
 
@@ -388,10 +389,10 @@ public:
     int64_t now() override { return util::nowUnix(); }
     // Modes d'économie : dossier de travail du projet, voie locale, mesure d'usage (UsageTracker, /usage).
     std::string projectDir() override {
-        ws::Folder* f = app.orchProjectFolder();
+        ws::Folder* f = app.orchFolder(run);
         return f ? f->effectiveCwd() : std::string();
     }
-    claude::LocalLane* localLane() override { return app.localLane(); }
+    claude::LocalLane* localLane() override { return app.localLane(run); }
     int64_t usageMeasuredAt() override { return app.usage_.lastUpdate; }
     void refreshUsage() override { app.refreshUsage(true); }
     claude::CommandRunner* gitRunner() override { return app.gitRunner(); }
@@ -415,7 +416,7 @@ public:
                 return {};
             }
         app.rotating_.erase(convId);
-        ws::Folder* p = app.orchProjectFolder();
+        ws::Folder* p = app.orchFolder(run);
         if (!p) return {};
         ws::Folder* folder = p;
         if (!agent.empty())
@@ -439,8 +440,10 @@ public:
     }
 
     void onEvent(const std::string& text, bool important) override {
-        if (important) app.toast("Orchestrateur : " + text);
-        if (OpenConversation* oc = find(app.orch_ ? app.orch_->brainConvId : std::string()))
+        // À plusieurs orchestrations chargées, la notification nomme le projet.
+        ws::Folder* p = app.orchRuns_.size() > 1 ? app.orchFolder(run) : nullptr;
+        if (important) app.toast((p ? p->name : std::string("Orchestrateur")) + " : " + text);
+        if (OpenConversation* oc = find(run.engine.brainConvId))
             app.pushActivity(*oc, important ? ActivityKind::Attention : ActivityKind::Info, text);
     }
 };
@@ -448,6 +451,10 @@ public:
 // ---------------------------------------------------------------------------
 // Cycle de vie
 // ---------------------------------------------------------------------------
+
+ws::Folder* App::orchFolder(const claude::OrchRun& run) {
+    return workspace_.findFolderByPath(util::pathFromUtf8(run.project));
+}
 
 ws::Folder* App::orchProjectFolder() {
     if (orchProject_.empty()) return nullptr;
@@ -469,14 +476,16 @@ void App::showOrchestrator(const std::string& project) {
 bool App::loadOrchestrator(ws::Folder* project) {
     if (!project || !project->isProject) return false;
     if (orch_ && orch_->running()) return false;
+    const std::string path = util::pathToUtf8(project->path);
+    bool pausedForAuth = false;  // gardé quand le même projet est relu : il reprendra après la reconnexion
     if (orch_) {  // relue du disque, même pour le même projet
         saveOrchestrator();
+        if (const claude::OrchRun* old = shownRun(); old && old->project == path) pausedForAuth = old->pausedForAuth;
         orchRuns_.requestRemove(orchProject_);
     }
-    const std::string path = util::pathToUtf8(project->path);
     claude::OrchRun& run = orchRuns_.add(path);
+    run.pausedForAuth = pausedForAuth;
     showOrchestrator(path);
-    orchFormSeq_ = -1;
     std::string txt;
     if (util::readFile(project->path / kOrchFile, txt)) {
         try {
@@ -534,19 +543,23 @@ bool App::loadOrchestrator(ws::Folder* project) {
 }
 
 void App::saveOrchestrator() {
-    if (!orch_) return;
-    ws::Folder* f = orchProjectFolder();
+    if (claude::OrchRun* run = shownRun()) saveOrchestrator(*run);
+}
+
+void App::saveOrchestrator(claude::OrchRun& run) {
+    claude::Orchestrator& o = run.engine;
+    ws::Folder* f = orchFolder(run);
     if (!f) return;
-    if (orch_->state == claude::OrchState::Idle && orch_->log.empty() && orch_->brainConvId.empty() && !orch_->changed)
+    if (o.state == claude::OrchState::Idle && o.log.empty() && o.brainConvId.empty() && !o.changed)
         return;  // rien à garder
-    util::writeFileAtomic(f->path / kOrchFile, orch_->toJson().dump(1));
-    orch_->changed = false;
-    if (claude::OrchRun* run = orchRuns_.find(orchProject_)) run->lastSave = now_;
+    util::writeFileAtomic(f->path / kOrchFile, o.toJson().dump(1));
+    o.changed = false;
+    run.lastSave = now_;
 }
 
 bool App::orchestratorStart() {
     if (!orch_) return false;
-    AppOrchHost h(*this);
+    AppOrchHost h(*this, *shownRun());
     bool ok = orch_->start(h);
     saveOrchestrator();
     return ok;
@@ -554,47 +567,56 @@ bool App::orchestratorStart() {
 
 void App::orchestratorResume() {
     if (!orch_) return;
-    AppOrchHost h(*this);
+    AppOrchHost h(*this, *shownRun());
     orch_->resume(h);
     saveOrchestrator();
 }
 
 void App::autoApproveAgents(OpenConversation* only) {
-    if (!orch_) return;
-    const std::string policy = orch_->settings.agentApprovals;
+    // Une demande reste rattachée à l'orchestration de l'agent qui la pose.
+    claude::OrchRun* run = only ? orchRunOf(only->session->localId) : nullptr;
+    if (!run) run = shownRun();  // discussion avec un agent, hors de toute tâche
+    if (!run) return;
+    claude::Orchestrator& o = run->engine;
+    const std::string policy = o.settings.agentApprovals;
     if (policy != "edits" && policy != "all") return;
-    AppOrchHost h(*this);
-    for (auto& [oc, who] : orchestrationConversations()) {
+    AppOrchHost h(*this, *run);
+    for (auto& [oc, who] : orchestrationConversations(*run)) {
         auto& s = *oc->session;
         if ((only && oc != only) || s.permissions.empty()) continue;
         // Cerveau : ses outils suivent « tout accepter » ; ses questions restent posées à l'utilisateur.
-        const bool brain = s.localId == orch_->brainConvId;
-        if (brain ? policy != "all" || !orch_->running() : !orch_->agentAtWork(s.localId)) continue;
+        const bool brain = s.localId == o.brainConvId;
+        if (brain ? policy != "all" || !o.running() : !o.agentAtWork(s.localId)) continue;
         const auto reqs = s.permissions;  // répondre retire la demande de la liste
         for (auto& p : reqs) {
             claude::AgentApproval a = claude::agentApprovalFor(policy, p.toolName);
             if (a == claude::AgentApproval::Allow) {
                 answerRequest(*oc, p.requestId, true, p.toolName == "ExitPlanMode");
-                orch_->logEvent(h, "✓ " + who + " : autorisé d'office — " + permissionSummary(p));
+                o.logEvent(h, "✓ " + who + " : autorisé d'office — " + permissionSummary(p));
             } else if (a == claude::AgentApproval::AnswerAlone && !brain) {
                 s.respondPermission(p.requestId, false, claude::kAgentAloneAnswer);
-                orch_->logEvent(h, who + " posait une question : renvoyée à l'agent pour qu'il décide seul.");
+                o.logEvent(h, who + " posait une question : renvoyée à l'agent pour qu'il décide seul.");
             }
         }
     }
 }
 
 std::vector<std::pair<OpenConversation*, std::string>> App::orchestrationConversations() {
+    if (const claude::OrchRun* run = shownRun()) return orchestrationConversations(*run);
+    return {};
+}
+
+std::vector<std::pair<OpenConversation*, std::string>> App::orchestrationConversations(const claude::OrchRun& run) {
     std::vector<std::pair<OpenConversation*, std::string>> v;
-    if (!orch_) return v;
-    ws::Folder* project = orchProjectFolder();
+    const claude::Orchestrator& orch = run.engine;
+    ws::Folder* project = orchFolder(run);
     for (auto& o : open_) {
         const std::string& id = o->session->localId;
         std::string who;
-        if (id == orch_->brainConvId) who = "Orchestrateur";
-        for (auto& t : orch_->tasks)
+        if (id == orch.brainConvId) who = "Orchestrateur";
+        for (auto& t : orch.tasks)
             if (who.empty() && t.convId == id) who = t.agent;
-        for (auto& [agent, conv] : orch_->agentConv)
+        for (auto& [agent, conv] : orch.agentConv)
             if (who.empty() && conv == id) who = agent;
         // Conversation d'un thème du projet hors de toute tâche (discussion avec un agent).
         if (who.empty() && project)
@@ -653,17 +675,18 @@ void App::drawOrchestratorRequests() {
     ImGui::EndChild();
 }
 
-void App::orchestratorInterruptAgent(const std::string& agent, const std::string& reason) {
-    if (!orch_) return;
-    AppOrchHost h(*this);
-    std::string err = orch_->interruptAgent(h, agent, reason, false);
+void App::orchestratorInterruptAgent(const std::string& project, const std::string& agent, const std::string& reason) {
+    claude::OrchRun* run = orchRuns_.find(project);
+    if (!run) return;
+    AppOrchHost h(*this, *run);
+    std::string err = run->engine.interruptAgent(h, agent, reason, false);
     if (!err.empty()) toast(agent + " : rien à interrompre — " + err + ".");
-    saveOrchestrator();
+    saveOrchestrator(*run);
 }
 
 void App::orchestratorStopAgents(AgentStop mode, bool closing) {
     if (!orch_) return;
-    AppOrchHost h(*this);
+    AppOrchHost h(*this, *shownRun());
     switch (mode) {
         case AgentStop::Interrupt: orch_->interruptAll(h); break;
         case AgentStop::Finish: orch_->finishThenPause(h); break;
@@ -672,11 +695,10 @@ void App::orchestratorStopAgents(AgentStop mode, bool closing) {
     saveOrchestrator();
 }
 
-void App::orchestratorLimitReached(const std::string& win) {
-    if (!orch_) return;
-    AppOrchHost h(*this);
-    orch_->limitReached(h, win);
-    saveOrchestrator();
+void App::orchestratorLimitReached(claude::OrchRun& run, const std::string& win) {
+    AppOrchHost h(*this, run);
+    run.engine.limitReached(h, win);
+    saveOrchestrator(run);
 }
 
 claude::CommandRunner* App::gitRunner() {
@@ -698,83 +720,93 @@ claude::CommandRunner* App::gitRunner() {
     return gitRunner_.get();
 }
 
-void App::orchestratorRefreshBrain() {
-    if (!orch_ || orch_->brainConvId.empty()) return;
-    AppOrchHost h(*this);
+void App::orchestratorRefreshBrain(claude::OrchRun& run) {
+    claude::Orchestrator& o = run.engine;
+    if (o.brainConvId.empty()) return;
+    AppOrchHost h(*this, run);
     // Sans effet si rien n'a changé ; sinon la session repart (--resume, historique gardé) au prochain message.
     h.openBrain(orch_->brainConvId, orch_->brainPrompt(), orch_->brainTools(), orch_->brainAllowRules(),
                 orch_->brainDirs());
 }
 
-bool App::orchestratorHoldChat(OpenConversation& oc, const std::string& text,
+bool App::orchestratorHoldChat(claude::OrchRun& run, OpenConversation& oc, const std::string& text,
                                const std::vector<claude::ImageAttachment>& images) {
-    if (!orch_) return false;
+    claude::Orchestrator& o = run.engine;
+    std::vector<HeldBrainChat>& queue = orchUi_[run.project].heldChat;
     const std::string id = oc.session->localId;
     // Un message déjà retenu : les suivants attendent derrière lui (ordre conservé).
-    if (orchHeldChat_.empty()) {
-        AppOrchHost h(*this);
-        if (orch_->holdChatForRotation(h).empty()) return false;
+    if (queue.empty()) {
+        AppOrchHost h(*this, run);
+        if (o.holdChatForRotation(h).empty()) return false;
         // Récap déjà à jour : la conversation neuve est créée sur-le-champ et reprend le brouillon de l'ancienne,
         // qui contient encore ce message (sendDraft ne le vide qu'après) — il ne doit pas y réapparaître.
-        if (orch_->brainConvId != id)
-            if (OpenConversation* n = h.find(orch_->brainConvId); n && n->draft == text) {
+        if (o.brainConvId != id)
+            if (OpenConversation* n = h.find(o.brainConvId); n && n->draft == text) {
                 n->draft.clear();
                 n->replaceDraft.clear();
                 n->hasReplace = true;
             }
     }
-    orchHeldChat_.push_back({id, text, images, now_});
+    queue.push_back({id, text, images, now_});
     pushActivity(oc, ActivityKind::Info, "Votre message partira après le récap de l'orchestrateur (cache expiré).");
-    saveOrchestrator();
+    saveOrchestrator(run);
     return true;
 }
 
-void App::flushHeldBrainChat() {
-    if (orchHeldChat_.empty() || orchForcePreparing_) return;
-    AppOrchHost h(*this);
+void App::flushHeldBrainChat(const std::string& project) {
+    std::vector<HeldBrainChat>& queue = orchUi_[project].heldChat;
+    if (queue.empty() || orchForcePreparing_) return;
+    claude::OrchRun* run = orchRuns_.find(project);  // nullptr : projet déchargé depuis
+    AppOrchHost h(*this, run ? *run : *shownRun());
     std::string target;
-    if (!orch_->chatRotationPending()) {
-        target = orchHeldChat_.front().convId;  // rotation abandonnée (orchestrateur rechargé) : envoi tel quel
-    } else if (orch_->chatRotationReady(h)) {
-        target = orch_->brainConvId;
-    } else if (now_ - orchHeldChat_.front().since > 300.0) {
+    if (!run || !run->engine.chatRotationPending()) {
+        target = queue.front().convId;  // rotation abandonnée (orchestrateur rechargé) : envoi tel quel
+    } else if (run->engine.chatRotationReady(h)) {
+        target = run->engine.brainConvId;
+    } else if (now_ - queue.front().since > 300.0) {
         // Récap bloqué : mieux vaut un message cher qu'un message perdu.
-        orch_->cancelChatRotation();
-        target = orch_->brainConvId;
-        if (!orch_->brainRotating()) rotating_.erase(target);  // la prochaine rotation relancera son récap
+        run->engine.cancelChatRotation();
+        target = run->engine.brainConvId;
+        if (!run->engine.brainRotating()) rotating_.erase(target);  // la prochaine rotation relancera son récap
         toast("Récap de l'orchestrateur trop long : votre message part dans la conversation actuelle.", true);
     } else {
         return;
     }
-    std::vector<HeldBrainChat> held = std::move(orchHeldChat_);
-    orchHeldChat_.clear();
+    std::vector<HeldBrainChat> held = std::move(queue);
+    queue.clear();
     if (!h.ensureOpen(target)) {
         toast("Message à l'orchestrateur non envoyé : sa conversation est introuvable.", true);
         return;
     }
     OpenConversation* oc = h.find(target);
     if (!oc) return;
-    if (target == orch_->brainConvId) orchestratorRefreshBrain();
+    if (run && target == run->engine.brainConvId) orchestratorRefreshBrain(*run);
     for (auto& m : held) sendText(*oc, m.text, m.images, false);  // la session met les suivants en file
 }
 
-bool App::orchestratorAnswer(const std::string& answer) {
-    if (!orch_) return false;
-    AppOrchHost h(*this);
-    if (!orch_->answerHuman(h, answer)) return false;
-    saveOrchestrator();
+bool App::orchestratorAnswer(const std::string& answer, claude::OrchRun* run) {
+    if (!run) run = shownRun();
+    if (!run) return false;
+    AppOrchHost h(*this, *run);
+    if (!run->engine.answerHuman(h, answer)) return false;
+    saveOrchestrator(*run);
     return true;
 }
 
 std::string App::economyReportText() {
     if (!orch_) return {};
-    AppOrchHost h(*this);
+    AppOrchHost h(*this, *shownRun());
     return orch_->economyReport(h);
 }
 
 claude::LocalLane* App::localLane() {
-    if (!orch_ || !orch_->settings.localModes.active()) return nullptr;
-    const claude::VerificationSettings& v = orch_->settings.localModes.verification;
+    const claude::OrchRun* run = shownRun();
+    return run ? localLane(*run) : nullptr;
+}
+
+claude::LocalLane* App::localLane(const claude::OrchRun& run) {
+    if (!run.engine.settings.localModes.active()) return nullptr;
+    const claude::VerificationSettings& v = run.engine.settings.localModes.verification;
     // Réglages changés (vérification du projet, serveur local) : nouvelle voie, seulement quand elle est vide.
     if (localRt_ && localRt_->idle() &&
         (localRt_->verification.frozenPaths != v.frozenPaths || localRt_->verification.hiddenTestsDir != v.hiddenTestsDir ||
@@ -791,15 +823,17 @@ void App::tickOrchestrator() {
         if (orch_->running()) orch_->pause("le projet n'existe plus dans vos projets");
         return;
     }
-    AppOrchHost h(*this);
+    claude::OrchRun& run = *shownRun();
+    AppOrchHost h(*this, run);
     orch_->blockedModels = settings_.modelAccess.blocked(accountPlan());  // ex. Fable hors abonnement Pro
     // Option cliquée dans le fil : réponse à la question en attente, sinon simple message au cerveau (orchestration
     // en pause ou arrêtée : ses directives seront appliquées à la reprise).
     if (!orchQuickAnswer_.empty()) {
         std::string a = std::move(orchQuickAnswer_), id = std::move(orchQuickAnswerConv_);
         orchQuickAnswer_.clear();
-        if (orch_->state == claude::OrchState::WaitingHuman && id == orch_->brainConvId) {
-            if (!orchestratorAnswer(a)) toast("Réponse impossible pour l'instant : l'orchestrateur est occupé.", true);
+        claude::OrchRun* owner = orchRunOf(id);  // le clic vise le cerveau de cette conversation
+        if (owner && owner->engine.state == claude::OrchState::WaitingHuman && id == owner->engine.brainConvId) {
+            if (!orchestratorAnswer(a, owner)) toast("Réponse impossible pour l'instant : l'orchestrateur est occupé.", true);
         } else if (int idx = indexOfConversation(id); idx >= 0) {
             sendText(*open_[idx], a);
         }
@@ -816,9 +850,10 @@ void App::tickOrchestrator() {
     if (localRt_) localRt_->tick(util::nowUnix());
     autoApproveAgents();  // avant le tick : une demande réglée d'office ne passe pas pour une attente de l'humain
     orch_->tick(h);
-    flushHeldBrainChat();  // message direct retenu le temps du récap du cerveau
+    // Messages directs retenus le temps du récap d'un cerveau (y compris d'un projet déchargé depuis).
+    for (auto& [project, ui] : orchUi_)
+        if (!ui.heldChat.empty()) flushHeldBrainChat(project);
     // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
-    claude::OrchRun& run = *orchRuns_.find(orchProject_);
     if (orch_->state == claude::OrchState::WaitingHuman && orch_->questionSeq != run.seenQuestion) {
         run.seenQuestion = orch_->questionSeq;
         if (!windowFocused_) SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
@@ -831,7 +866,8 @@ void App::tickOrchestrator() {
 // ---------------------------------------------------------------------------
 
 bool App::isOrchBrain(const std::string& convId) const {
-    return orch_ && !convId.empty() && orch_->brainConvId == convId;
+    const claude::OrchRun* run = orchRunOf(convId);
+    return run && run->engine.brainConvId == convId;
 }
 
 void App::openOrchestratorPage(bool discussion) {
@@ -840,7 +876,7 @@ void App::openOrchestratorPage(bool discussion) {
     if (discussion) {
         orchShowDiscussion_ = true;
         if (orch_ && !orch_->brainConvId.empty()) {
-            AppOrchHost host(*this);
+            AppOrchHost host(*this, *shownRun());
             host.ensureOpen(orch_->brainConvId);
         }
     }
@@ -895,7 +931,7 @@ void App::drawBudgetGauge(double f, double tol, float width, float height) {
 void App::drawOrchestratorBudgetCard(bool sub) {
     const auto& pal = ui::palette();
     auto& o = *orch_;
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     float fs = ImGui::GetFontSize();
     const claude::RateWindow* five = usage_.find("five_hour");
     const claude::RateWindow* week = usage_.find("seven_day");
@@ -1469,7 +1505,7 @@ void App::applySessionBarEdit(const SessionBarEdit& e, double roomBase, double a
 // Avancement + budget, côte à côte quand la place le permet.
 // Démarrer / Pause / Reprendre / Arrêter (carte « Avancement » et en-tête réduit).
 void App::drawOrchestratorControls() {
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
     ws::Folder* proj = orchProjectFolder();
     bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
@@ -1569,7 +1605,7 @@ void App::drawOrchestratorHeaderLine() {
 
 void App::drawOrchestratorStatus() {
     const auto& pal = ui::palette();
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
     ws::Folder* proj = orchProjectFolder();
     float fs = ImGui::GetFontSize();
@@ -1684,7 +1720,7 @@ void App::drawOrchestratorStatus() {
 // Pause décidée par l'orchestrateur lui-même (@@PAUSE) : une information, pas une question.
 void App::drawOrchestratorPauseNote() {
     const auto& pal = ui::palette();
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(pal.link.x, pal.link.y, pal.link.z, 0.8f));
@@ -1733,7 +1769,7 @@ void App::drawOrchestratorPauseNote() {
 // « Je fais ajouter ces principes », et aucun agent ne bougeait). Hors de l'en-tête : visible même en-tête réduit.
 void App::drawOrchestratorStalledNote() {
     const auto& pal = ui::palette();
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
     const bool cycles = o.cyclesExhausted();
     // Agents à qui du travail a été confié pendant la pause (analyse gardée tant que la réponse ne change pas)
@@ -1809,7 +1845,7 @@ void App::drawOrchestratorStalledNote() {
 // Carte de réponse aux questions @@HUMAIN.
 void App::drawOrchestratorQuestion() {
     const auto& pal = ui::palette();
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
     ws::Folder* proj = orchProjectFolder();
     (void)proj;
@@ -1822,19 +1858,8 @@ void App::drawOrchestratorQuestion() {
             q.title = q.text = o.humanQuestion;
             qs.push_back(q);
         }
-        if (orchFormSeq_ != o.questionSeq || orchAnswerSel_.size() != qs.size()) {
-            orchFormSeq_ = o.questionSeq;
-            orchAnswerSel_.assign(qs.size(), -1);
-            orchAnswerOther_.assign(qs.size(), std::string());
-            orchAnswerExtra_.clear();
-            // Option marquée « (recommandé) » présélectionnée
-            for (size_t i = 0; i < qs.size(); ++i)
-                for (size_t k = 0; k < qs[i].options.size(); ++k)
-                    if (util::containsInsensitive(qs[i].options[k], "recommand")) {
-                        orchAnswerSel_[i] = (int)k;
-                        break;
-                    }
-        }
+        claude::OrchForm& form = shownRun()->form;
+        form.sync(o.questionSeq, qs);
         float pulse = settings_.animations ? 0.6f + 0.4f * (float)std::sin(now_ * 3.0) : 1.0f;
         if (settings_.animations) ui::anim::markBusy();
         ImGui::Spacing();
@@ -1852,7 +1877,7 @@ void App::drawOrchestratorQuestion() {
         ImGui::PopFont();
         ImGui::TextDisabled("L'orchestration est en attente. Elle reprend dès votre réponse.");
         ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
-        bool anyAnswer = !util::trim(orchAnswerExtra_).empty();
+        bool anyAnswer = !util::trim(form.extra).empty();
         for (size_t i = 0; i < qs.size(); ++i) {
             ImGui::PushID((int)i);
             ImGui::Spacing();
@@ -1861,7 +1886,7 @@ void App::drawOrchestratorQuestion() {
                 ImGui::TextColored(pal.accent, "Question %d / %d", (int)i + 1, (int)qs.size());
             }
             ui::renderMarkdown(ui::parseMarkdown(qs[i].text), md, 880000 + (int)i);
-            int& sel = orchAnswerSel_[i];
+            int& sel = form.sel[i];
             for (size_t k = 0; k < qs[i].options.size(); ++k) {
                 bool on = sel == (int)k;
                 bool rec = util::containsInsensitive(qs[i].options[k], "recommand");
@@ -1882,7 +1907,7 @@ void App::drawOrchestratorQuestion() {
                 ImGui::SetNextItemWidth(-1);
                 if (ui::withMic("##other", ImGui::CalcItemWidth(), [&](float w) {
                         ImGui::SetNextItemWidth(w);
-                        return ImGui::InputTextWithHint("##other", "votre propre réponse", &orchAnswerOther_[i]);
+                        return ImGui::InputTextWithHint("##other", "votre propre réponse", &form.other[i]);
                     }))
                     sel = -2;
             } else {
@@ -1890,28 +1915,28 @@ void App::drawOrchestratorQuestion() {
                 for (size_t k = 0; k < qs[i].suggestions.size(); ++k) {
                     ImGui::PushID(500 + (int)k);
                     std::string b = "Répondre « " + qs[i].suggestions[k] + " »";
-                    if (ImGui::Button(b.c_str())) orchAnswerOther_[i] = qs[i].suggestions[k];
+                    if (ImGui::Button(b.c_str())) form.other[i] = qs[i].suggestions[k];
                     ImGui::PopID();
                     ImGui::SameLine();
                 }
                 if (!qs[i].suggestions.empty()) ImGui::NewLine();
                 ui::withMic("##free", 0, [&](float w) {
-                    return ImGui::InputTextMultiline("##free", &orchAnswerOther_[i], ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
+                    return ImGui::InputTextMultiline("##free", &form.other[i], ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
                                                      ImGuiInputTextFlags_WordWrap);
                 });
-                placeholder(orchAnswerOther_[i], "Votre réponse…");
-                if (!util::trim(orchAnswerOther_[i]).empty()) sel = -2;
+                placeholder(form.other[i], "Votre réponse…");
+                if (!util::trim(form.other[i]).empty()) sel = -2;
             }
-            if (sel >= 0 || (sel == -2 && !util::trim(orchAnswerOther_[i]).empty())) anyAnswer = true;
+            if (sel >= 0 || (sel == -2 && !util::trim(form.other[i]).empty())) anyAnswer = true;
             ImGui::PopID();
         }
         ImGui::Spacing();
         ImGui::TextDisabled("Précisions pour l'orchestrateur (facultatif)");
         ui::withMic("##extra", 0, [&](float w) {
-            return ImGui::InputTextMultiline("##extra", &orchAnswerExtra_, ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
+            return ImGui::InputTextMultiline("##extra", &form.extra, ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
                                              ImGuiInputTextFlags_WordWrap);
         });
-        placeholder(orchAnswerExtra_, "Une consigne pour la suite, une contrainte, un contexte…");
+        placeholder(form.extra, "Une consigne pour la suite, une contrainte, un contexte…");
         bool submit = false;
         ImGui::BeginDisabled(!anyAnswer);
         ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
@@ -1935,13 +1960,13 @@ void App::drawOrchestratorQuestion() {
         if (submit) {
             std::string answer;
             for (size_t i = 0; i < qs.size(); ++i) {
-                std::string a = orchAnswerSel_[i] >= 0 ? qs[i].options[orchAnswerSel_[i]] : util::trim(orchAnswerOther_[i]);
+                std::string a = form.sel[i] >= 0 ? qs[i].options[form.sel[i]] : util::trim(form.other[i]);
                 std::string title = qs[i].title.empty() ? util::firstLine(qs[i].text, 140) : qs[i].title;
                 if (qs.size() > 1) answer += "**" + std::to_string(i + 1) + ". " + title + "**\n";
                 else if (!qs[i].options.empty()) answer += "**" + title + "**\n";
                 answer += (a.empty() ? "(pas de réponse : décide)" : a) + "\n\n";
             }
-            if (!util::trim(orchAnswerExtra_).empty()) answer += "Précisions : " + util::trim(orchAnswerExtra_) + "\n";
+            if (!util::trim(form.extra).empty()) answer += "Précisions : " + util::trim(form.extra) + "\n";
             if (o.answerHuman(host, util::trim(answer))) saveOrchestrator();
             else toast("Réponse impossible pour l'instant : la conversation de l'orchestrateur est occupée.", true);
         }
@@ -1955,7 +1980,7 @@ void App::drawOrchestratorQuestion() {
 // Réglages : page simple (niveaux de budget) ou avancée (onglets).
 void App::drawOrchestratorSettings() {
     const auto& pal = ui::palette();
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
     ws::Folder* proj = orchProjectFolder();
     (void)proj;
@@ -2879,7 +2904,7 @@ void App::drawOrchestratorSettings() {
 // Journal des décisions + questions passées.
 void App::drawOrchestratorLog() {
     const auto& pal = ui::palette();
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
     ws::Folder* proj = orchProjectFolder();
     (void)proj;
@@ -2968,7 +2993,7 @@ App::AgentView App::agentView(const std::string& name) {
     v.name = name;
     if (!orch_) return v;
     auto& o = *orch_;
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     auto it = o.agentConv.find(name);
     v.convId = it != o.agentConv.end() ? it->second : std::string();
     // La tâche en cours prime ; sinon la plus récente (en file, ou terminée).
@@ -3094,7 +3119,7 @@ void App::drawOrchestratorTeam(bool compact) {
     if (!proj) return;
     const auto& pal = ui::palette();
     auto& o = *orch_;
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     float fs = ImGui::GetFontSize();
     float avail = ImGui::GetContentRegionAvail().x;
     float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -3283,6 +3308,7 @@ void App::drawOrchestratorTeam(bool compact) {
 
 // La discussion du cerveau, intégrée à la page (et nulle part ailleurs).
 void App::drawOrchestratorDiscussion() {
+    OrchUiState& ui = orchUi();
     const auto& pal = ui::palette();
     if (!orch_ || orch_->brainConvId.empty()) {
         ImGui::Dummy(ImVec2(0, ImGui::GetFontSize()));
@@ -3291,7 +3317,7 @@ void App::drawOrchestratorDiscussion() {
                            "Vous pourrez aussi lui écrire directement : précision, changement de cap, priorité…");
         return;
     }
-    AppOrchHost host(*this);
+    AppOrchHost host(*this, *shownRun());
     host.ensureOpen(orch_->brainConvId);
     OpenConversation* oc = host.find(orch_->brainConvId);
     if (!oc) {
@@ -3300,24 +3326,24 @@ void App::drawOrchestratorDiscussion() {
     }
     // Bascule vers une conversation neuve (rotation de contexte) : elle doit se voir, pas seulement se lire.
     const std::string& id = oc->session->localId;
-    if (!orchBrainShown_.empty() && orchBrainShown_ != id && oc->meta.continues == orchBrainShown_) {
-        orchBrainSwitchedAt_ = now_;
-        orchShowPrevRecap_ = false;
+    if (!ui.brainShown.empty() && ui.brainShown != id && oc->meta.continues == ui.brainShown) {
+        ui.brainSwitchedAt = now_;
+        ui.showPrevRecap = false;
         oc->scrollToBottom = true;
         oc->focusEditor = true;
         toast("Orchestrateur : la discussion continue dans une nouvelle conversation (suite résumée de la précédente).");
     }
-    orchBrainShown_ = id;
+    ui.brainShown = id;
     // Récap en cours avant de repartir à neuf (votre message retenu, ou compte rendu de l'équipe) : on est encore
     // sur l'ancienne conversation, qui va être remplacée.
     bool preparing = orch_->brainRotating() || (orch_->chatRotationPending() && rotating_.count(id) > 0);
     if (orchForcePreparing_) {
         preparing = true;
-        if (orchHeldChat_.empty())
-            orchHeldChat_.push_back({id, "Peux-tu ajouter au rapport une section sur la consommation ?", {}, now_ - 14});
+        if (ui.heldChat.empty())
+            ui.heldChat.push_back({id, "Peux-tu ajouter au rapport une section sur la consommation ?", {}, now_ - 14});
     }
-    if (preparing && orchRotateSince_ < 0) orchRotateSince_ = now_;
-    if (!preparing) orchRotateSince_ = -1;
+    if (preparing && ui.rotateSince < 0) ui.rotateSince = now_;
+    if (!preparing) ui.rotateSince = -1;
     drawBrainRotationBanner(*oc, preparing);
     // En pause, l'orchestrateur répond quand même et peut écrire « je confie ceci à 01 » : rappeler que rien ne part.
     if (orch_->state == claude::OrchState::Paused && !orch_->draining()) {
@@ -3337,24 +3363,25 @@ void App::drawOrchestratorDiscussion() {
 }
 
 void App::drawBrainRotationBanner(OpenConversation& oc, bool preparing) {
+    OrchUiState& ui = orchUi();
     const auto& pal = ui::palette();
     const float fs = ImGui::GetFontSize();
     const std::string& prevId = oc.meta.continues;
     if (!preparing && prevId.empty()) return;
 
     // Mise en évidence : pendant le récap, et ~20 s après la bascule (ou tant que la conversation neuve est vide).
-    double sinceSwitch = orchBrainSwitchedAt_ < 0 ? 1e9 : now_ - orchBrainSwitchedAt_;
-    bool fresh = !preparing && (sinceSwitch < 20.0 || oc.session->entries.empty() || !orchHeldChat_.empty());
+    double sinceSwitch = ui.brainSwitchedAt < 0 ? 1e9 : now_ - ui.brainSwitchedAt;
+    bool fresh = !preparing && (sinceSwitch < 20.0 || oc.session->entries.empty() || !ui.heldChat.empty());
 
     if (!preparing && !fresh) {
         // Rappel discret et permanent : cette conversation est la suite d'une autre.
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(pal.dim, "↻ Suite de la conversation %s (résumée dans son contexte)", prevId.substr(0, 8).c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton(orchShowPrevRecap_ ? "Masquer le récap" : "Récap")) orchShowPrevRecap_ = !orchShowPrevRecap_;
+        if (ImGui::SmallButton(ui.showPrevRecap ? "Masquer le récap" : "Récap")) ui.showPrevRecap = !ui.showPrevRecap;
         ImGui::SameLine();
         if (ImGui::SmallButton("Ouvrir la précédente")) {
-            AppOrchHost h(*this);
+            AppOrchHost h(*this, *shownRun());
             if (h.ensureOpen(prevId)) focusConversation(indexOfConversation(prevId));
         }
     } else {
@@ -3378,7 +3405,7 @@ void App::drawBrainRotationBanner(OpenConversation& oc, bool preparing) {
             ImGui::TextColored(c, "Nouvelle conversation en préparation");
             ImGui::PopFont();
             ImGui::SameLine();
-            double since = orchHeldChat_.empty() ? orchRotateSince_ : orchHeldChat_.front().since;
+            double since = ui.heldChat.empty() ? ui.rotateSince : ui.heldChat.front().since;
             ImGui::TextColored(pal.dim, "· récap en cours depuis %s",
                                util::humanDuration((int64_t)std::max(0.0, now_ - since)).c_str());
             ImGui::TextUnformatted("Le contexte de l'orchestrateur est froid (cache expiré) ou trop chargé : cette conversation "
@@ -3392,25 +3419,25 @@ void App::drawBrainRotationBanner(OpenConversation& oc, bool preparing) {
             ImGui::TextColored(pal.dim, "· suite de %s, résumée dans son contexte (notes du projet et objectif rappelés)",
                                prevId.substr(0, 8).c_str());
         }
-        if (!orchHeldChat_.empty()) {
+        if (!ui.heldChat.empty()) {
             ImGui::TextColored(pal.accent, preparing ? "Votre message partira dans la nouvelle conversation dès qu'elle sera prête :"
                                                      : "Votre message part dès que l'orchestrateur est disponible :");
-            for (auto& m : orchHeldChat_)
+            for (auto& m : ui.heldChat)
                 ImGui::TextColored(pal.dim, "   « %s »", util::firstLine(m.text, 160).c_str());
         }
         if (!preparing) {
-            if (ImGui::SmallButton(orchShowPrevRecap_ ? "Masquer le récap" : "Voir le récap de la précédente"))
-                orchShowPrevRecap_ = !orchShowPrevRecap_;
+            if (ImGui::SmallButton(ui.showPrevRecap ? "Masquer le récap" : "Voir le récap de la précédente"))
+                ui.showPrevRecap = !ui.showPrevRecap;
             ImGui::SameLine();
             if (ImGui::SmallButton("Ouvrir la précédente")) {
-                AppOrchHost h(*this);
+                AppOrchHost h(*this, *shownRun());
                 if (h.ensureOpen(prevId)) focusConversation(indexOfConversation(prevId));
             }
         }
         ImGui::PopTextWrapPos();
         ImGui::EndChild();
     }
-    if (orchShowPrevRecap_ && !preparing && !prevId.empty()) {
+    if (ui.showPrevRecap && !preparing && !prevId.empty()) {
         auto [folder, meta] = workspace_.findConversation(prevId);
         std::string recap = meta ? util::trim(meta->recap) : std::string();
         ImGui::BeginChild("##prevrecap", ImVec2(0, std::min(fs * 12, ImGui::GetContentRegionAvail().y * 0.4f)),
@@ -3427,7 +3454,6 @@ void App::drawBrainRotationBanner(OpenConversation& oc, bool preparing) {
 void App::drawOrchestratorPage() {
     const auto& pal = ui::palette();
     float fs = ImGui::GetFontSize();
-    AppOrchHost host(*this);
 
     // Projet par défaut : celui sélectionné dans l'arbre, sinon le dernier orchestré.
     if (!orch_) {

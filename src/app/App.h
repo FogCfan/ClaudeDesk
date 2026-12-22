@@ -570,14 +570,15 @@ private:
     void drawStopAgentsItems();
     // Interrompre UN agent (bouton « Arrêter » de sa carte, menu du panneau Projets, Fichier › Arrêter les agents) :
     // confirmation + raison facultative, transmise à l'orchestrateur avec le compte rendu (Orchestrator::interruptAgent).
-    void requestAgentStop(const std::string& agent);
+    void requestAgentStop(const std::string& agent, const std::string& project = {});  // "" : celle affichée
     void drawAgentStopDialog();
-    void orchestratorInterruptAgent(const std::string& agent, const std::string& reason);
+    void orchestratorInterruptAgent(const std::string& project, const std::string& agent, const std::string& reason);
     // Demandes d'autorisation des agents au travail : réponse d'office selon OrchestratorSettings::agentApprovals.
     // `only` : la conversation qui vient de recevoir une demande (réglée avant tout signal d'attente).
     void autoApproveAgents(OpenConversation* only = nullptr);
     // Participants de l'orchestration affichée (cerveau, agents), avec le nom à montrer.
-    std::vector<std::pair<OpenConversation*, std::string>> orchestrationConversations();
+    std::vector<std::pair<OpenConversation*, std::string>> orchestrationConversations();  // de celle affichée
+    std::vector<std::pair<OpenConversation*, std::string>> orchestrationConversations(const claude::OrchRun& run);
     void drawOrchestratorRequests();          // zone « À traiter »
     void enterBackground();
     void leaveBackground(const std::string& why);
@@ -587,19 +588,26 @@ private:
     // Une instance cachée (agents qui finissent) tourne sur ce dossier de données : elle est réveillée.
     static bool wakeBackgroundInstance(const std::string& dataDir);
     // Voie locale des modes d'économie (créée à la demande, pour le projet orchestré) ; nullptr en mode standard.
-    claude::LocalLane* localLane();
+    claude::LocalLane* localLane();  // pour l'orchestration affichée
+    claude::LocalLane* localLane(const claude::OrchRun& run);
     bool loadOrchestrator(ws::Folder* project);
     void showOrchestrator(const std::string& project);  // "" ou projet non chargé : aucune affichée
-    void saveOrchestrator();
+    void saveOrchestrator();  // celle affichée
+    void saveOrchestrator(claude::OrchRun& run);
+    claude::OrchRun* shownRun() const { return orchRuns_.find(orchProject_); }
+    // Orchestration à qui appartient une conversation (nullptr : aucune).
+    claude::OrchRun* orchRunOf(const std::string& convId) const { return orchRuns_.ownerOf(convId); }
+    ws::Folder* orchFolder(const claude::OrchRun& run);
     bool orchestratorStart();
     void orchestratorResume();
-    bool orchestratorAnswer(const std::string& answer);  // répond à la question en attente (WaitingHuman)
-    void orchestratorRefreshBrain();  // prompt et outils du cerveau à jour avant un message direct de l'humain
+    // Répond à la question en attente (WaitingHuman) ; run nul : celle affichée.
+    bool orchestratorAnswer(const std::string& answer, claude::OrchRun* run = nullptr);
+    void orchestratorRefreshBrain(claude::OrchRun& run);  // prompt et outils du cerveau à jour avant un message direct de l'humain
     // Message direct au cerveau froid (cache expiré) ou trop chargé : retenu le temps du récap, puis envoyé à la
     // conversation neuve (Orchestrator::holdChatForRotation). Vrai si le message est retenu.
-    bool orchestratorHoldChat(OpenConversation& oc, const std::string& text,
+    bool orchestratorHoldChat(claude::OrchRun& run, OpenConversation& oc, const std::string& text,
                               const std::vector<claude::ImageAttachment>& images);
-    void flushHeldBrainChat();  // appelé par tickOrchestrator
+    void flushHeldBrainChat(const std::string& project);  // appelé par tickOrchestrator
     ws::Folder* orchProjectFolder();
     int indexOfConversation(const std::string& id) const;
 
@@ -639,7 +647,7 @@ private:
     std::string accountPlan() const;
     void onModelRefused(claude::ClaudeSession& s);
     void onUsageLimit(claude::ClaudeSession& s);
-    void orchestratorLimitReached(const std::string& win);  // OrchestratorPanel.cpp
+    void orchestratorLimitReached(claude::OrchRun& run, const std::string& win);  // OrchestratorPanel.cpp
     bool modelUsable(const std::string& model) const { return settings_.modelAccess.usable(model, accountPlan()); }
     void drawModelRefusedCard(OpenConversation& oc, int index, float width);  // ConversationView.cpp
     void drawModelCards(std::string& model, claude::ClaudeSession* s);         // ConfigPanel.cpp
@@ -681,7 +689,6 @@ private:
     bool loginJustSucceeded_ = false;
     bool loginTermExited_ = false;            // la fenêtre de terminal s'est fermée (connexion finie ou abandonnée)
     std::string loginError_;
-    bool orchPausedForAuth_ = false;
     // Facturation : abonnement Claude ou clé API (claude/ChildEnv.h ; LoginPanel.cpp)
     claude::AuthMode authMode() const { return claude::authModeFromId(settings_.authMode); }
     void applyAuthMode();                     // environnement des processus claude d'après settings_.authMode
@@ -822,6 +829,7 @@ private:
     bool running_ = true;
     bool showQuitDialog_ = false;
     std::string agentStopTarget_;   // agent à interrompre : fenêtre de confirmation ouverte tant qu'il est non vide
+    std::string agentStopProject_;  // son projet : deux projets peuvent avoir un agent du même nom
     char agentStopReason_[400] = {};
     bool backgroundQuit_ = false;   // fenêtre cachée : fermeture quand les agents ont fini
     double lastBackgroundBeat_ = 0;
@@ -925,17 +933,9 @@ private:
     bool orchShowDiscussion_ = false;
     // Rotation du cerveau, rendue visible dans la discussion : bandeau « en préparation » pendant le récap, puis
     // bandeau « nouvelle conversation » (suite de la précédente) une fois la bascule faite.
-    std::string orchBrainShown_;            // conversation du cerveau affichée à la frame précédente
-    double orchRotateSince_ = -1;           // début du récap de rotation observé (-1 : aucun)
-    double orchBrainSwitchedAt_ = -1;       // moment de la dernière bascule vue (mise en évidence)
-    bool orchShowPrevRecap_ = false;        // récap de la conversation précédente déplié
     bool orchForcePreparing_ = false;       // capture --panel orchestrator:rotation (rien n'est envoyé)
     void drawBrainRotationBanner(OpenConversation& oc, bool preparing);
     bool orchShowBilan_ = false;             // page Orchestrateur : sélectionner l'onglet « Bilan »        // page Orchestrateur : afficher la discussion (onglet)
-    int orchFormSeq_ = -1;                   // question à laquelle correspond le formulaire de réponse
-    std::vector<int> orchAnswerSel_;         // option choisie par question (-1 aucune, -2 « Autre »)
-    std::vector<std::string> orchAnswerOther_;
-    std::string orchAnswerExtra_;
     // Option cliquée dans le fil de la discussion du cerveau (envoyée hors du rendu, voir tickOrchestrator).
     std::string orchQuickAnswer_, orchQuickAnswerConv_;
     struct HeldBrainChat {
@@ -944,7 +944,16 @@ private:
         std::vector<claude::ImageAttachment> images;
         double since = 0;
     };
-    std::vector<HeldBrainChat> orchHeldChat_;  // messages retenus pendant le récap du cerveau
+    // Saisie et affichage propres à une orchestration, rangés par projet (le formulaire de réponse est dans OrchRun).
+    struct OrchUiState {
+        std::vector<HeldBrainChat> heldChat;  // messages retenus pendant le récap du cerveau
+        std::string brainShown;               // conversation du cerveau affichée à la frame précédente
+        double rotateSince = -1;              // début du récap de rotation observé (-1 : aucun)
+        double brainSwitchedAt = -1;          // moment de la dernière bascule vue (mise en évidence)
+        bool showPrevRecap = false;           // récap de la conversation précédente déplié
+    };
+    std::map<std::string, OrchUiState> orchUi_;
+    OrchUiState& orchUi() { return orchUi_[orchProject_]; }  // de celle affichée
     int orchSettingsTab_ = -1;              // onglet des réglages à sélectionner (-1 : aucun)
     bool economyOff_ = false;  // Excellence vient de désactiver un mode d'économie
     bool orchAdvanced_ = false;              // réglages avancés affichés (sinon : niveaux de budget)

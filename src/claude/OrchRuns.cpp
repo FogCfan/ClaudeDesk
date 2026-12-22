@@ -2,15 +2,31 @@
 
 #include <algorithm>
 
+#include "util/Strings.h"
+
 namespace claude {
 
-OrchRun* OrchRuns::find(const std::string& project) {
+void OrchForm::sync(int questionSeq, const std::vector<HumanQuestion>& questions) {
+    if (seq == questionSeq && sel.size() == questions.size()) return;
+    seq = questionSeq;
+    sel.assign(questions.size(), -1);
+    other.assign(questions.size(), std::string());
+    extra.clear();
+    for (size_t i = 0; i < questions.size(); ++i)
+        for (size_t k = 0; k < questions[i].options.size(); ++k)
+            if (util::containsInsensitive(questions[i].options[k], "recommand")) {
+                sel[i] = (int)k;
+                break;
+            }
+}
+
+OrchRun* OrchRuns::find(const std::string& project) const {
     for (auto& r : runs_)
         if (!r->removing && r->project == project) return r.get();
     return nullptr;
 }
 
-OrchRun* OrchRuns::ownerOf(const std::string& convId) {
+OrchRun* OrchRuns::ownerOf(const std::string& convId) const {
     if (convId.empty()) return nullptr;
     for (auto& r : runs_) {
         if (r->removing) continue;
@@ -41,6 +57,14 @@ void OrchRuns::sweep() {
 
 bool OrchRuns::anyRunning() const {
     return std::any_of(runs_.begin(), runs_.end(), [](const auto& r) { return !r->removing && r->engine.running(); });
+}
+
+int OrchRuns::size() const {
+    return (int)std::count_if(runs_.begin(), runs_.end(), [](const auto& r) { return !r->removing; });
+}
+
+void OrchRuns::conversationReplaced(const std::string& oldId, const std::string& newId) {
+    if (OrchRun* r = ownerOf(oldId)) r->engine.conversationReplaced(oldId, newId);
 }
 
 }  // namespace claude

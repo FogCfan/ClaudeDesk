@@ -101,6 +101,15 @@ est différé (`requestRemove`, appliqué par `sweep()` au début de `tickOrches
 propriétaire** vers l'orchestration affichée et `orchProject_` son projet : seul `showOrchestrator(project)` les modifie.
 L'application n'en charge encore qu'une à la fois.
 
+- **Hôte** : `AppOrchHost(App&, OrchRun&)` — dossier, voie locale, journal et cerveau viennent de son orchestration, jamais de
+  celle affichée ; la notification nomme le projet dès que deux sont chargées.
+- **Conversation → orchestration** : tout ce qui part d'une conversation (modèle refusé, limite d'usage, envoi au cerveau,
+  remplacement, demandes d'autorisation, clic sur une option, Excellence) passe par `orchRunOf(convId)`. Un nom d'agent ne
+  suffit pas à désigner une tâche : toujours le couple (projet, agent).
+- **Saisie** : le formulaire de réponse est dans `OrchRun::form` (`questionSeq` repart de zéro dans chaque projet) ; messages
+  retenus et bandeau de rotation dans `App::OrchUiState`, rangé par projet.
+- Restent globaux : `orchPausedForApi_` (`BillingPanel.cpp`) et `prevOrchState_` (`Attention.cpp`).
+
 ### Qualité « Excellence »
 
 - `OrchestratorSettings::quality` vaut `"balanced"` ou `"excellence"` : tout modèle de l'orchestration passe par
