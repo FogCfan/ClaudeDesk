@@ -280,8 +280,10 @@ void App::drawWelcome() {
         if (ImGui::Button("Projet sans Designer…", ImVec2(third, 0))) openNewProject_ = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Créer vous-même le projet : son type, son dossier, ses thèmes");
         ImGui::SameLine();
-        if (ImGui::Button("Importer du terminal…", ImVec2(third, 0))) showHistory_ = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reprendre une session faite avec « claude » dans un terminal");
+        if (ImGui::Button("Reprendre un projet Claude…", ImVec2(third, 0))) openResume();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Importer toutes les discussions d'un projet fait dans l'application Claude ou le terminal.\n"
+                              "Pour une seule session : Fichier › Importer une seule session…");
     }
     ImGui::Dummy(ImVec2(0, 6));
     ImGui::TextDisabled("Première fois ?");

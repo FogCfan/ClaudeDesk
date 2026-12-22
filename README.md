@@ -207,7 +207,12 @@ image, document).
   Sur la discussion de l'orchestrateur, le cerveau suit la nouvelle conversation (rappel de l'objectif inclus).
 - Glisser-déposer pour ranger une conversation, statuts (Idée, En cours, Bloqué, Terminé),
   épingles, recherche dans les titres et récaps.
-- **Importer depuis Claude Code** : les sessions faites dans le terminal
+- **Reprendre un projet Claude** (Fichier › Reprendre un projet Claude…, ou l'accueil) : importe toutes les
+  discussions d'un projet mené dans l'application Claude (onglet Code, plus l'export officiel pour l'onglet Chat) et sa
+  mémoire, fait rédiger un `HISTORIQUE.md` (état actuel, reste à faire, décisions, chronologie, façon de travailler), puis
+  propose par le Designer l'équipe d'agents qui continue. Rien n'est créé sans votre accord. Export en fichiers
+  Markdown lisibles. Relancer l'import n'ajoute que le nouveau ; ensuite : clic droit sur le projet › Historique du projet….
+- **Importer une seule session** : les sessions faites dans le terminal
   (`~/.claude/projects`) s'importent dans un dossier et se reprennent telles quelles.
 - **Changer de machine** (Fichier › Exporter un projet, ou menu du projet › « Exporter le projet… ») :
   une archive `.zip` emporte le projet (thèmes, conversations, agents, état de l'orchestrateur), les

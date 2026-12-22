@@ -77,7 +77,7 @@ bool App::projectOrchestrated(const ws::Folder* project) {
 }
 
 bool App::isAgentFolder(const ws::Folder* f) {
-    return f && f->parent && f->parent->isProject && projectOrchestrated(f->parent);
+    return f && !f->archive && f->parent && f->parent->isProject && projectOrchestrated(f->parent);
 }
 
 bool App::isBrainConversation(const ws::Folder* f, const ws::ConversationMeta& m) {
@@ -452,7 +452,7 @@ void App::drawOrchestratorNode(ws::Folder* project) {
             case claude::OrchState::Finished: state = "terminé", stateCol = pal.ok; break;
         }
     }
-    const int agents = (int)project->children.size();
+    const int agents = (int)project->agents().size();
 
     ImGui::PushID("##orchnode");
     ImGuiTreeNodeFlags fl = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen;
@@ -508,9 +508,10 @@ void App::drawOrchestratorNode(ws::Folder* project) {
         ImGui::EndPopup();
     }
     if (open) {
-        if (project->children.empty())
+        if (project->agents().empty())
             ImGui::TextDisabled("Pas encore d'agent : l'orchestrateur en proposera au lancement.");
-        for (size_t i = 0; i < project->children.size(); ++i) drawFolderNode(project->children[i].get());
+        for (size_t i = 0; i < project->children.size(); ++i)
+            if (!project->children[i]->archive) drawFolderNode(project->children[i].get());
         // Sa propre discussion (sessions regroupées), après l'équipe
         for (const auto& c : ws::conversationChains(*project))
             if (isBrainConversation(project, *c.latest())) {
@@ -838,6 +839,9 @@ void App::drawFolderNode(ws::Folder* f) {
             };
             rec(f);
         }
+        if (f->isProject && std::any_of(f->children.begin(), f->children.end(), [](auto& c) { return c->archive; }) &&
+            ImGui::MenuItem("Historique du projet…"))
+            openResume(f);
         if (f->isProject && ImGui::MenuItem("Exporter le projet…")) openProjectExport(f);
         if (f->isProject && ImGui::IsItemHovered())
             ImGui::SetTooltip("Archive .zip pour continuer ce projet sur une autre machine : conversations, agents,\n"
@@ -886,7 +890,11 @@ void App::drawFolderNode(ws::Folder* f) {
             if (orchestrated && isBrainConversation(f, *c.latest())) continue;
             if (!drawChain(f, c)) break;
         }
-        if (orchestrated) drawWorkDirNode(f);
+        if (orchestrated) {
+            for (size_t i = 0; i < f->children.size(); ++i)
+                if (f->children[i]->archive) drawFolderNode(f->children[i].get());
+            drawWorkDirNode(f);
+        }
         for (size_t i = 0; i < f->files.size(); ++i) {
             size_t before = f->files.size();
             drawFileItem(util::pathToUtf8(f->files[i]), f);

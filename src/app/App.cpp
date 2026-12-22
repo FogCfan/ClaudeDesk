@@ -138,6 +138,7 @@ int App::run(int argc, char** argv) {
     }
     if (optPanel_ == "shortcuts") showShortcuts_ = true;
     setupCliUpdateTest();
+    setupResumeTest();
     if (optPanel_ == "newproject") openNewProject_ = true;
     // Transfert de projets : --panel export[:<archive.zip>] (premier projet ; avec un chemin, l'export part tout seul)
     // | import:<archive.zip> | import!:<archive.zip> (import lancé avec les choix proposés)
@@ -281,15 +282,15 @@ int App::run(int argc, char** argv) {
         page_ = 2;
         if (!orch_)
             for (auto& p : workspace_.projects())
-                if (p->name != "Divers" && !p->children.empty()) {
+                if (p->name != "Divers" && !p->agents().empty()) {
                     loadOrchestrator(p.get());
                     break;
                 }
         // --panel orchestrator:arreter : une tâche en file pour le premier agent, et la fenêtre « Interrompre un agent ».
         if (orch_ && optPanel_ == "orchestrator:arreter")
-            if (ws::Folder* pf = orchProjectFolder(); pf && !pf->children.empty()) {
+            if (ws::Folder* pf = orchProjectFolder(); pf && !pf->agents().empty()) {
                 claude::OrchTask t;
-                t.agent = pf->children.front()->name;
+                t.agent = pf->agents().front()->name;
                 t.task = "Mesurer la latence de bout en bout sur la carte et rendre le tableau des temps.";
                 orch_->tasks.push_back(t);
                 requestAgentStop(t.agent);
@@ -957,6 +958,7 @@ void App::frame() {
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     drawNewProjectPopup();
     drawTransferWindow();
+    drawResumeWindow();
     drawLoginWindow();
     drawApiLimitWindow();
     drawQuitDialog();
@@ -1019,7 +1021,7 @@ void App::frame() {
                 waiting = true;
         if (orch_ && orch_->running() && orch_->state != claude::OrchState::UsagePause) waiting = true;
         if (!syntheses_.empty() || ((optPanel_ == "synthesis" || optPanel_ == "usage:mesure") && !jobs_.empty())) waiting = true;
-        if (designerBusy()) waiting = true;
+        if (designerBusy() || resumeBusy()) waiting = true;
         // Une seconde après la fin du travail : les cartes à hauteur automatique ont pris leur taille.
         static double lastWaiting = 0;
         if (waiting) lastWaiting = now_;
@@ -1280,6 +1282,7 @@ void App::processAsyncResults() {
     for (auto& j : jobs_) j->update();
     tickAccounts();
     pumpFolderSyntheses();
+    tickResume();
     pumpRestarts();
     jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
                                [this](auto& j) {

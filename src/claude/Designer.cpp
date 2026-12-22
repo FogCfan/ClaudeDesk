@@ -654,6 +654,7 @@ json DesignerDraft::toJson() const {
             {"writeAgentDocs", writeAgentDocs},
             {"openOrchestrator", openOrchestrator},
             {"startNow", startNow},
+            {"targetProject", targetProject},
             {"createdProject", createdProject},
             {"lastCostUsd", lastCostUsd},
             {"totalCostUsd", totalCostUsd}};
@@ -693,6 +694,7 @@ void DesignerDraft::fromJson(const json& j) {
     writeAgentDocs = j.value("writeAgentDocs", true);
     openOrchestrator = j.value("openOrchestrator", true);
     startNow = j.value("startNow", false);
+    targetProject = j.value("targetProject", "");
     createdProject = j.value("createdProject", "");
     lastCostUsd = j.value("lastCostUsd", 0.0);
     totalCostUsd = j.value("totalCostUsd", lastCostUsd);

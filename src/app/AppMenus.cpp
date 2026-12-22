@@ -37,7 +37,10 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Nouvelle conversation", "Ctrl+N")) newConversation(nullptr);
         if (ImGui::MenuItem("Nouveau projet…")) openNewProject_ = true;
         if (ImGui::MenuItem("Concevoir un projet avec le Designer…", "Ctrl+4")) page_ = 3;
-        if (ImGui::MenuItem("Importer depuis Claude Code…")) {
+        if (ImGui::MenuItem("Reprendre un projet Claude…")) openResume();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Toutes les discussions d'un projet, leur historique, et une équipe d'agents pour continuer");
+        if (ImGui::MenuItem("Importer une seule session…")) {
             showHistory_ = true;
             histProjects_ = claude::listHistoryProjects();
         }

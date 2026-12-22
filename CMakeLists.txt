@@ -101,6 +101,7 @@ add_library(desk_core STATIC
     src/providers/Hub.cpp
     src/workspace/Workspace.cpp
     src/workspace/ProjectTransfer.cpp
+    src/workspace/ProjectResume.cpp
     src/util/Zip.cpp
     src/app/Settings.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
@@ -134,6 +135,7 @@ add_executable(ClaudeDesk
     src/ui/ClipboardImage.cpp
     src/ui/UsagePanel.cpp
     src/ui/TransferPanel.cpp
+    src/ui/ResumePanel.cpp
     src/ui/ConfigPanel.cpp
     src/ui/CliUpdatePanel.cpp
     src/ui/WorkspacePanel.cpp
@@ -192,6 +194,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_cli_update.cpp
         tests/test_workspace.cpp
         tests/test_transfer.cpp
+        tests/test_resume.cpp
         tests/test_orchestrator.cpp
         tests/test_designer.cpp
         tests/test_auth.cpp

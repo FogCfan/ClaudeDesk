@@ -485,13 +485,13 @@ void App::drawOrchestrationHero(bool detached) {
     ImGui::Spacing();
     int working = 0, waiting = 0, done = 0;
     if (proj)
-        for (auto& ch : proj->children) {
+        for (ws::Folder* ch : proj->agents()) {
             AgentView v = agentView(ch->name);
             working += v.working;
             waiting += v.attention;
             done += v.task && v.task->done && !v.task->failed;
         }
-    std::string team = "Équipe — " + std::to_string(proj ? proj->children.size() : 0) + " agents";
+    std::string team = "Équipe — " + std::to_string(proj ? proj->agents().size() : 0) + " agents";
     if (working) team += " · " + std::to_string(working) + " au travail";
     if (waiting) team += " · " + std::to_string(waiting) + " vous attendent";
     if (done) team += " · " + std::to_string(done) + " terminé(s) ce cycle";

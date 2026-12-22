@@ -38,6 +38,7 @@ struct ImGuiContext;
 namespace app {
 
 struct TransferUi;  // TransferPanel.cpp
+struct ResumeUi;    // ResumePanel.cpp
 
 // Cache de rendu d'une entrée (markdown analysé + hauteur mesurée).
 struct EntryCache {
@@ -186,6 +187,24 @@ private:
     void openProjectImport(const std::string& zip = {}, bool autoStart = false);
     void drawTransferWindow();
     void finishProjectImport();
+    // Reprendre un projet mené dans l'application Claude (ResumePanel.cpp, moteur workspace/ProjectResume) : discussions,
+    // historique rédigé par Claude, puis équipe proposée par le Designer. `project` : revenir sur un projet déjà importé.
+    void openResume(ws::Folder* project = nullptr);
+    bool resumeBusy() const;
+    void tickResume();
+    void resumeImport();
+    void resumePrepare();
+    void resumeUnderstand(bool skipFailed);
+    void resumeStop(const std::string& why);
+    bool resumeAsk(const std::string& label, const std::string& id, const std::string& model, const std::string& prompt,
+                   std::function<void(claude::OneShot&)> done);
+    void resumeExport(const std::string& dir);
+    void resumeTeam();
+    void drawResumeWindow();
+    void drawResumeSources();
+    void drawResumeHistory();
+    void drawResumeTeam();
+    void setupResumeTest();
     void drawWorkspacePanel();                // WorkspacePanel.cpp
     void drawFolderNode(ws::Folder* f);       // WorkspacePanel.cpp
     // Ligne d'une conversation. Session d'une suite : `session` = son rang (1 = la plus ancienne) sur `sessions` ;
@@ -789,6 +808,7 @@ private:
     int configTab_ = -1;           // onglet à sélectionner dans Configuration
     bool openNewProject_ = false;
     bool resetLayout_ = false;
+    std::shared_ptr<ResumeUi> resume_;      // fenêtre « Reprendre un projet Claude » (ResumePanel.cpp), créée à la demande
     std::shared_ptr<TransferUi> transfer_;  // fenêtre de transfert de projet (TransferPanel.cpp), créée à la demande
 
     // Orchestrateur : une seule orchestration à la fois

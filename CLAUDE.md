@@ -38,6 +38,15 @@ Code, commentaires et textes d'interface en **français**.
   de 0. `AppOrchHost::utilization` prenait la valeur brute — l'orchestrateur se croyait à 90 % d'une fenêtre expirée depuis
   la veille et n'allouait plus aucun budget, pendant que le panneau affichait 0 %), `OneShot` (récaps),
   `Designer` (conception projet + équipe d'agents à partir d'une description : prompts, JSON, validation, fichiers de départ),
+  `workspace/ProjectResume` (« Reprendre un projet Claude », UI `src/ui/ResumePanel.cpp`, spec
+  `docs/etudes-features/reprise-projet-claude.md`) : discussions de `~/.claude/projects` avec les titres de l'application
+  (`%APPDATA%/Claude/claude-code-sessions/**/local_*.json`, `cliSessionId`) et export claude.ai (format non documenté : lecture
+  tolérante, jamais essayée sur un vrai export) → thème « Historique » (`Folder::archive`), résumés puis HISTORIQUE.md, puis
+  Designer avec `DesignerDraft::targetProject` (l'équipe s'ajoute au projet existant). ⚠ Tout sous-dossier d'un projet est un
+  agent SAUF les archives : pour l'équipe, toujours `Folder::agents()`, jamais `children`. Vrais messages de l'utilisateur :
+  toujours `claude::humanPrompt` (messages `<wake>` des projets, rappels, `origin.kind`). Appels toujours sur le compte Claude
+  par défaut, texte passé par `redactSecrets`. Captures : `--panel reprise`, `reprise!1`…`reprise!5` (enchaîne import, historique,
+  équipe : seulement avec un faux USERPROFILE/APPDATA et un faux claude.exe),
   `ProjectKind` (types de projets — logiciel, idées et concept, analyse de données, rapport/audit, hybride, auto, question :
   ClaudeDesk n'est PAS réservé aux développeurs. Le type règle le Designer, le prompt de l'orchestrateur (« Nature du
   projet »), les consignes et le « Vérifié » des tâches d'agents, la mémoire injectée et les libellés. Enregistré dans
