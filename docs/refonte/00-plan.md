@@ -78,3 +78,27 @@ orchestration doit se comporter exactement comme avant. Moteur dans la base comm
 
 ## Avancement
 _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque version)_
+
+### 2026-12-22
+
+**État**
+- Base au commit 46ac272.
+- En cours : étape 1 (inventaire, `inventaire.md`) et plan du moteur à plusieurs orchestrations.
+- Versions A, B et C : aucune commencée.
+
+**Consignes de l'humain pendant son absence**
+- Aucune question. Aux étapes ✋, décider seul et noter ici la décision et sa raison.
+- Poursuivre A, B et C sur leurs branches, avec captures et comparatif à chaque tour.
+- Ne choisir, fusionner ni abandonner aucune version.
+- Budget, plafonds et autorisations inchangés. Aucun push.
+
+**Demande ajoutée : un mode de qualité**
+Chaque agent tourne en Opus au minimum, avec un effort ajustable.
+- Décision : il s'appelle « Excellence ». « Ultra » se confondrait avec le mode d'économie « ultra low » ; « Opus only » serait
+  inexact, puisque Fable reste permis.
+- Décision : réglage indépendant du niveau de budget, développé dans la base commune.
+
+#### Choix qui attendent l'humain
+- La version finale.
+- Les idées à garder, transférer ou abandonner.
+- Le nom « Excellence », à confirmer.
