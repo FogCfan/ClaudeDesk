@@ -33,6 +33,8 @@ struct Entry {
     int64_t time = 0;
     bool streaming = false;      // en cours de réception (non sauvegardé)
     int attachments = 0;         // images jointes (messages utilisateur)
+    std::vector<std::string> media;      // images enregistrées sur le disque : jointes au message, ou rendues par l'outil
+    std::vector<std::string> artifacts;  // résultats du tour, figés sur sa dernière entrée (claude/Artifacts.h)
 };
 
 // Résumé d'une ligne pour un appel d'outil (« Read src/main.cpp », « Bash: git status »…).

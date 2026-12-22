@@ -1,0 +1,80 @@
+# Refonte de l'interface : feuille de route
+
+ClaudeDesk est amélioré depuis ClaudeDesk : l'application **Release** pilote les agents, qui ne compilent et ne lancent que des
+versions **Debug** isolées. Document de coordination : l'orchestrateur le tient à jour, l'humain décide aux étapes marquées ✋.
+
+## But
+1. Une interface plus belle et cohérente, presque instinctive, accessible à quelqu'un qui n'a jamais ouvert l'application.
+2. Des options rangées sur chaque page (Cockpit, Tableau de bord, Orchestrateur, Designer, Comptes, Configuration) : aujourd'hui
+   beaucoup sont posées en vrac.
+3. Plusieurs orchestrations en même temps, lancées et suivies depuis le tableau de bord.
+4. Une amélioration continue de l'orchestrateur lui-même (`01-amelioration-continue.md`).
+
+À la fin : **une seule** interface, choisie par l'humain, nourrie des meilleures idées de toutes les versions.
+
+## Trois versions en parallèle
+
+| Version | Branche | Parti pris | Question à laquelle elle répond |
+|---|---|---|---|
+| A « Épurée » | `exp/ui-a` | Même organisation qu'aujourd'hui, débarrassée du superflu ; l'avancé se déplie sur demande | Jusqu'où simplifier sans dépayser ? |
+| B « Guidée » | `exp/ui-b` | Navigation et pages organisées par intention (discuter, déléguer, suivre, régler), une action principale par écran | Peut-on s'en servir sans rien apprendre ? |
+| C « Poste de pilotage » | `exp/ui-c` | Tableau de bord au centre, palette de commandes, clavier, plusieurs travaux suivis d'un coup d'œil | Quel est le plus efficace pour un habitué ? |
+
+Les versions doivent être franchement différentes : trois variantes de couleur n'apprennent rien.
+
+## Ce qui va où
+- **Base commune** (`orch/integration`, tâches sans `branche=`) : ce dont toutes les versions ont besoin. Composants, jetons de style,
+  moteur multi-orchestrations, corrections, outils. Aucun choix de goût.
+- **Versions** (`branche=exp/ui-a|b|c`) : disposition, navigation, apparence. Jamais fusionnées dans la base avant le choix final.
+- La base avance ? Chaque version la reprend au début de sa tâche suivante : `git merge orch/integration`.
+
+## Étapes
+1. **Inventaire** (Ergonomie). Chaque option de chaque page : à quoi elle sert, sa fréquence d'usage probable, sa place
+   souhaitable (visible, dépliée, Configuration, supprimée). Parcours clés chiffrés en clics. → `inventaire.md`
+2. **Base commune** (Socle), en même temps que les fondations du multi-orchestrations.
+3. **Tour 1** : les trois versions traitent les mêmes écrans, d'abord Cockpit, Tableau de bord et Orchestrateur.
+   Relecture par Ergonomie, puis captures.
+4. ✋ **Avis de l'humain** : il ouvre les versions et répond avec les codes des idées.
+5. **Tours suivants** : garder, transférer, abandonner selon ses réponses ; puis Designer, Comptes, Configuration. Une version peut
+   s'arrêter quand ses bonnes idées sont passées ailleurs. ✋ à la fin de chaque tour.
+6. ✋ **Choix final**, puis fusion de la version retenue dans la base, README, tutoriel et CLAUDE.md mis à jour.
+
+## Les idées, monnaie d'échange entre versions
+Chaque idée visible a une fiche `_captures/refonte/idees/<code>.json`, dans le dossier `_captures` partagé par tous :
+```json
+{"code": "A-03", "page": "Orchestrateur", "idee": "Budget réduit à une barre, détail au clic",
+ "pourquoi": "7 réglages visibles pour 1 utilisé", "etat": "proposée", "fichiers": ["src/ui/OrchestratorPanel.cpp"]}
+```
+`etat` : proposée, gardée, transférée vers X, abandonnée. Un code n'est jamais réutilisé. Pour transférer une idée, l'agent de la
+version d'arrivée lit `git diff orch/integration...exp/ui-<x> -- <fichiers>` et la **réécrit** dans son style ; il ne fusionne pas
+les deux branches entre elles.
+
+## Regarder et comparer
+- `versions.command` (Mac) ou `versions.bat` (Windows) : ouvrir une ou plusieurs versions, chacune dans sa fenêtre.
+- `python3 outils/versions.py captures` : mêmes écrans dans chaque version, page `_captures/refonte/index.html`.
+- Agents, avant le commit : `python3 outils/versions.py captures --ici a`, puis lire les images produites.
+- Les valeurs de `--panel` listées dans `SCREENS` (`outils/versions.py`) sont un contrat : si un écran change de place, son nom
+  doit continuer à l'ouvrir. Sinon la comparaison devient impossible.
+
+## Critères de jugement
+- Parcours : lancer une discussion, déléguer un objectif, répondre à une question d'agent, changer de modèle, retrouver un
+  résultat. Compter les clics et les options affichées, avant et après.
+- Chaque écran a une action principale évidente. Pas de réglage avancé visible par défaut. Rien de supprimé sans le dire.
+- Accessibilité : contraste du texte ≥ 4,5:1, zones cliquables ≥ 24 px, tout atteignable au clavier, jamais la couleur seule, thèmes
+  sombre et clair, fenêtre de 820 px sans rien de coupé.
+- Règles de style de CLAUDE.md. Une version peut en proposer d'autres : elle l'écrit dans une fiche d'idée.
+
+## Plusieurs orchestrations à la fois
+Aujourd'hui `App::orch_` et `orchProject_` n'en permettent qu'une. À obtenir : une par projet, indépendantes (pause, budget, questions,
+état dans leur propre `_orchestrateur.json`), un plafond commun d'agents simultanés et de quota, des questions dont on voit
+toujours le projet, deux projets sur le même dossier refusés ou isolés, une fermeture qui les traite toutes. Une seule
+orchestration doit se comporter exactement comme avant. Moteur dans la base commune ; présentation propre à chaque version.
+
+## Interdits
+- Compiler la Release, arrêter le ClaudeDesk en service, lancer une instance sur les vraies données.
+- `git push`, pull request, fusion dans `main`.
+- Casser Windows : tout code propre à un système est relu, puis `python3 outils/verif_windows.py`.
+- Mettre dans le dépôt des données personnelles : captures et essais utilisent seulement des données inventées.
+
+## Avancement
+_(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque version)_

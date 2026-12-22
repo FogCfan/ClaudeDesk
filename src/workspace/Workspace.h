@@ -66,6 +66,8 @@ struct Folder {
     // (offres gratuites qui entraînent leurs modèles) ni vers un compte non approuvé — seulement Claude, les comptes
     // locaux et ceux marqués « de confiance » (src/providers/Router).
     bool confidential = false;
+    // Archive (discussions reprises de l'application Claude) : jamais traitée comme un agent par l'orchestrateur.
+    bool archive = false;
     Folder* parent = nullptr;
     std::vector<std::unique_ptr<Folder>> children;
     std::vector<ConversationMeta> conversations;
@@ -75,6 +77,7 @@ struct Folder {
     std::vector<fs::path> files;
 
     std::string displayPath() const;  // « Projet › Code › Rendu »
+    std::vector<Folder*> agents() const;  // projet : ses thèmes confiés à des agents (sous-dossiers, sauf archives)
     const Folder* project() const;
     Folder* project();
     std::string effectiveCwd() const;

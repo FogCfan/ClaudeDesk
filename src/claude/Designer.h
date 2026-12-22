@@ -133,6 +133,8 @@ struct DesignerDraft {
     std::string cwd;                        // dossier de travail retenu à la création
     bool writeClaudeMd = true, writePlan = true, writeAgentDocs = true;
     bool openOrchestrator = true, startNow = false;
+    // Projet ClaudeDesk existant qui reçoit l'équipe (« Reprendre un projet Claude ») ; vide = nouveau projet.
+    std::string targetProject;
     std::string createdProject;             // chemin du projet créé (UTF-8) ; vide = pas encore
     double lastCostUsd = 0;
     double totalCostUsd = 0;                // toutes les générations de cette conception (questions, versions)

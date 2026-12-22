@@ -54,6 +54,8 @@ void Settings::load(const std::string& path) {
     showThinking = j.value("showThinking", showThinking);
     expandTools = j.value("expandTools", expandTools);
     wrapCode = j.value("wrapCode", wrapCode);
+    artifactPreviews = j.value("artifactPreviews", artifactPreviews);
+    webPreviews = j.value("webPreviews", webPreviews);
     notifyOnFinish = j.value("notifyOnFinish", notifyOnFinish);
     autoRefreshUsage = j.value("autoRefreshUsage", autoRefreshUsage);
     confirmBypass = j.value("confirmBypass", confirmBypass);
@@ -122,7 +124,7 @@ std::string Settings::dump() const {
     json j = {{"claudeExe", claudeExe},       {"authMode", authMode}, {"orchHeaderFrac", orchHeaderFrac}, {"orchLeftFrac", orchLeftFrac}, {"orchHeaderCollapsed", orchHeaderCollapsed}, {"apiLimits", apiLimits.toJson()}, {"workspaceRoot", workspaceRoot}, {"defaultCwd", defaultCwd},
               {"defaultConfig", defaultConfig}, {"promptPresets", presets},     {"fontSize", fontSize},
               {"uiScale", uiScale},           {"theme", theme}, {"compactUi", compactUi},                 {"enterSends", enterSends},
-              {"showThinking", showThinking}, {"expandTools", expandTools},     {"wrapCode", wrapCode},
+              {"showThinking", showThinking}, {"expandTools", expandTools},     {"wrapCode", wrapCode}, {"artifactPreviews", artifactPreviews}, {"webPreviews", webPreviews},
               {"notifyOnFinish", notifyOnFinish}, {"autoRefreshUsage", autoRefreshUsage}, {"confirmBypass", confirmBypass},
               {"injectContext", injectContext}, {"autoRecap", autoRecap},       {"recapModel", recapModel},
               {"autosaveSeconds", autosaveSeconds}, {"recentCwds", recentCwds}, {"promptHistory", promptHistory},

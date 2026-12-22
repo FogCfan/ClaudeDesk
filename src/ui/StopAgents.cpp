@@ -15,6 +15,7 @@
 #include <filesystem>
 
 #include "app/App.h"
+#include "ui/Dictation.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -213,7 +214,7 @@ void App::drawStopAgentsItems() {
     std::vector<std::string> stoppable;
     if (orch_)
         if (ws::Folder* pf = orchProjectFolder())
-            for (auto& ch : pf->children)
+            for (ws::Folder* ch : pf->agents())
                 if (orch_->canInterrupt(ch->name)) stoppable.push_back(ch->name);
     if (ImGui::BeginMenu("Interrompre un agent", !stoppable.empty())) {
         for (auto& a : stoppable)
@@ -282,8 +283,13 @@ void App::drawAgentStopDialog() {
     ImGui::Dummy(ImVec2(0, em * 0.2f));
     ImGui::TextUnformatted("Raison (facultative, transmise à l'orchestrateur)");
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::InputTextMultiline("##raison", agentStopReason_, sizeof(agentStopReason_), ImVec2(-1, em * 3.4f));
-    bool confirmKey = ImGui::IsItemFocused() && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter);
+    bool typing = false;  // relevé dans le champ : l'élément suivant est le groupe champ + micro
+    ui::withMic("##raison", 0, [&](float w) {
+        bool changed = ImGui::InputTextMultiline("##raison", agentStopReason_, sizeof(agentStopReason_), ImVec2(w, em * 3.4f));
+        typing = ImGui::IsItemFocused();
+        return changed;
+    });
+    bool confirmKey = typing && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter);
     ImGui::TextDisabled("ex. « fausse piste, on garde le 320 × 320 » · Ctrl+Entrée pour valider");
     ImGui::Dummy(ImVec2(0, em * 0.2f));
     const float pad = ImGui::GetStyle().FramePadding.x * 2, sp = ImGui::GetStyle().ItemSpacing.x;

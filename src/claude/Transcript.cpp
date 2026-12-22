@@ -114,6 +114,8 @@ nlohmann::json entryToJson(const Entry& e) {
     }
     if (!e.parentToolUseId.empty()) j["parent"] = e.parentToolUseId;
     if (e.attachments) j["attachments"] = e.attachments;
+    if (!e.media.empty()) j["media"] = e.media;
+    if (!e.artifacts.empty()) j["artifacts"] = e.artifacts;
     return j;
 }
 
@@ -131,6 +133,8 @@ Entry entryFromJson(const nlohmann::json& j) {
     e.toolDone = !e.toolResult.empty();  // sans résultat : outil interrompu
     e.parentToolUseId = j.value("parent", "");
     e.attachments = j.value("attachments", 0);
+    e.media = j.value("media", std::vector<std::string>());
+    e.artifacts = j.value("artifacts", std::vector<std::string>());
     return e;
 }
 

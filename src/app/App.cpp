@@ -13,6 +13,7 @@
 #include <imgui_freetype.h>
 
 #include "claude/CommandLine.h"
+#include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/AppIconData.h"
 #include "ui/Theme.h"
@@ -73,6 +74,7 @@ int App::run(int argc, char** argv) {
         else if (a == "--screenshot") optScreenshot_ = next();
         else if (a == "--after") optAfter_ = std::atof(next().c_str());
         else if (a == "--cwd") optCwd_ = next();
+        else if (a == "--titre") optTitle_ = next();
         else if (a == "--panel") optPanel_ = next();
         else if (a == "--nowait") optNoWait_ = true;
         else if (a == "--orchestrate") optOrchestrate_ = next();
@@ -89,7 +91,6 @@ int App::run(int argc, char** argv) {
     }
     if (!init()) return quietExit_ ? 0 : 1;
     if (optW > 0 && optH > 0) SDL_SetWindowSize(window_, optW, optH);
-    if (optPanel_ == "history") showHistory_ = true;
     // --panel coller : conversation neuve, image du presse-papiers jointe comme par Ctrl+V (vignette dans la capture).
     if (optPanel_ == "coller")
         if (OpenConversation* oc = newConversation(nullptr, optCwd_)) pasteClipboardImage(*oc);
@@ -107,6 +108,17 @@ int App::run(int argc, char** argv) {
                      "| Exigence | Cible | Valeur |\n|---|---|---|\n| REQ-003 | ≤ 1 000 ms | 320 ms |\n| REQ-006 | ≥ 1 img/s | 5,4 img/s |";
             s.entries.push_back(a);
         }
+    if (optPanel_.rfind("artefacts", 0) == 0) setupArtifactTest();
+    if (optPanel_.rfind("dictee", 0) == 0) {  // --panel dictee[:accueil|:designer] : dictée simulée, micro jamais ouvert
+        ui::simulateDictation("Ceci est un texte dicté, avec des accents : été, où, ça.", optPanel_ != "dictee");
+        if (optPanel_ == "dictee:designer") page_ = 3;
+        if (optPanel_ == "dictee")
+            if (OpenConversation* oc = newConversation(nullptr, optCwd_)) {
+                oc->draft = "Début du message. ";
+                oc->focusEditor = true;
+                ui::requestDictation();
+            }
+    }
     if (optPanel_ == "quitter") showQuitDialog_ = true;  // fenêtre de fermeture (capture)
     // Connexion : --panel login (connexion expirée) | login:attente (connexion en cours) | login:ok | login:conv (carte)
     if (optPanel_.rfind("login", 0) == 0) {
@@ -138,6 +150,7 @@ int App::run(int argc, char** argv) {
     }
     if (optPanel_ == "shortcuts") showShortcuts_ = true;
     setupCliUpdateTest();
+    setupResumeTest();
     if (optPanel_ == "newproject") openNewProject_ = true;
     // Transfert de projets : --panel export[:<archive.zip>] (premier projet ; avec un chemin, l'export part tout seul)
     // | import:<archive.zip> | import!:<archive.zip> (import lancé avec les choix proposés)
@@ -281,15 +294,15 @@ int App::run(int argc, char** argv) {
         page_ = 2;
         if (!orch_)
             for (auto& p : workspace_.projects())
-                if (p->name != "Divers" && !p->children.empty()) {
+                if (p->name != "Divers" && !p->agents().empty()) {
                     loadOrchestrator(p.get());
                     break;
                 }
         // --panel orchestrator:arreter : une tâche en file pour le premier agent, et la fenêtre « Interrompre un agent ».
         if (orch_ && optPanel_ == "orchestrator:arreter")
-            if (ws::Folder* pf = orchProjectFolder(); pf && !pf->children.empty()) {
+            if (ws::Folder* pf = orchProjectFolder(); pf && !pf->agents().empty()) {
                 claude::OrchTask t;
-                t.agent = pf->children.front()->name;
+                t.agent = pf->agents().front()->name;
                 t.task = "Mesurer la latence de bout en bout sur la carte et rendre le tableau des temps.";
                 orch_->tasks.push_back(t);
                 requestAgentStop(t.agent);
@@ -375,16 +388,16 @@ int App::run(int argc, char** argv) {
                     break;
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: windowFocused_ = true; break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: windowFocused_ = false; break;
+                case SDL_EVENT_TEXT_EDITING:
+                    ui::setComposition(ev.edit.text);
+                    break;
+                case SDL_EVENT_TEXT_INPUT:
+                    ui::setComposition("");
+                    break;
                 case SDL_EVENT_DROP_FILE:
                     if (ev.drop.windowID == SDL_GetWindowID(window_)) {
-                        // Archive d'un projet exporté (Fichier › Exporter un projet) : fenêtre d'import
-                        if (ev.drop.data && util::endsWith(util::toLower(ev.drop.data), ".zip")) {
-                            transfer::Manifest m;
-                            if (transfer::readManifest(util::pathFromUtf8(ev.drop.data), m, nullptr)) {
-                                openProjectImport(ev.drop.data);
-                                break;
-                            }
-                        }
+                        // Archive d'un projet ClaudeDesk ou export de claude.ai : fenêtre « Importer »
+                        if (ev.drop.data && importArchive(ev.drop.data)) break;
                         if (ev.drop.data && !dropOnProjects(ev.drop.x, ev.drop.y, ev.drop.data))
                             if (auto* oc = active()) attachFile(*oc, ev.drop.data);
                     }
@@ -507,6 +520,7 @@ bool App::init() {
     if (const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window_)); dm && dm->refresh_rate > 0)
         displayHz_ = dm->refresh_rate;
     applyVSync();
+    previews_.init(renderer_, util::pathToUtf8(dataDir / "apercus"));
     SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_ShowWindow(window_);
 
@@ -846,6 +860,8 @@ void App::shutdown() {
     usage_.save(usagePath_);
     hub_.shutdown();
     sweepThumbs(true);
+    player_.close();
+    previews_.shutdown();
     if (appIconTex_) SDL_DestroyTexture(appIconTex_);
     ImGui::SetCurrentContext(mainCtx_);
     ImGui_ImplSDLRenderer3_Shutdown();
@@ -869,6 +885,8 @@ void App::frame() {
     now_ = SDL_GetTicks() / 1000.0;
     closeDeferredConversations();
     sweepThumbs();
+    previews_.webPages = settings_.webPreviews;
+    previews_.pump(now_);
     processAsyncResults();
 
     ImGui_ImplSDLRenderer3_NewFrame();
@@ -876,6 +894,8 @@ void App::frame() {
     if (!optScreenshot_.empty()) scriptSessionBarDrag();
     if (!optScreenshot_.empty()) scriptTextSelection();
     if (!optScreenshot_.empty()) scriptDesignerExchangeTest();
+    if (!optScreenshot_.empty()) scriptProjectsClick();
+    if (!optScreenshot_.empty()) scriptPlayer();
     ImGui::NewFrame();
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
 
@@ -947,7 +967,6 @@ void App::frame() {
         if (showLog_) drawLogWindow();
     }
     ImGui::PopStyleVar();  // fondu de page
-    if (showHistory_) drawHistoryImport();
     if (showGuide_) drawGuideWindow();
     drawWelcomeModal();
     drawGuideReminder();
@@ -957,11 +976,15 @@ void App::frame() {
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     drawNewProjectPopup();
     drawTransferWindow();
+    drawResumeWindow();
     drawLoginWindow();
     drawApiLimitWindow();
     drawQuitDialog();
     drawAgentStopDialog();
     drawDesignerExchange();
+    drawArtifactGallery();
+    drawArtifactViewer();
+    if (!ui::tickDictation(now_)) toast("La dictée du système n'a pas pu s'ouvrir : cliquez d'abord dans un champ de saisie.", true);
     drawCliUpdateCard();
 
     // Notifications éphémères en bas à droite.
@@ -999,6 +1022,7 @@ void App::frame() {
     else if (page_ == 3) title = "Designer — ClaudeDesk";
     else if (page_ == 4) title = "Comptes d'IA — ClaudeDesk";
     else if (auto* oc = active()) title = oc->session->title + " — ClaudeDesk";
+    if (!optTitle_.empty()) title = "[" + optTitle_ + "] " + title;
     if (title != lastTitle) {
         SDL_SetWindowTitle(window_, title.c_str());
         lastTitle = title;
@@ -1019,7 +1043,7 @@ void App::frame() {
                 waiting = true;
         if (orch_ && orch_->running() && orch_->state != claude::OrchState::UsagePause) waiting = true;
         if (!syntheses_.empty() || ((optPanel_ == "synthesis" || optPanel_ == "usage:mesure") && !jobs_.empty())) waiting = true;
-        if (designerBusy()) waiting = true;
+        if (designerBusy() || resumeBusy()) waiting = true;
         // Une seconde après la fin du travail : les cartes à hauteur automatique ont pris leur taille.
         static double lastWaiting = 0;
         if (waiting) lastWaiting = now_;
@@ -1170,7 +1194,6 @@ void App::buildDefaultLayout(unsigned int dock) {
     ImGui::DockBuilderDockWindow("Usage", rightTop);
     ImGui::DockBuilderDockWindow("Configuration", rightBottom);
     ImGui::DockBuilderDockWindow("Journal", rightBottom);
-    ImGui::DockBuilderDockWindow("Importer depuis Claude Code", center);
     ImGui::DockBuilderFinish(dock);
 }
 
@@ -1280,6 +1303,7 @@ void App::processAsyncResults() {
     for (auto& j : jobs_) j->update();
     tickAccounts();
     pumpFolderSyntheses();
+    tickResume();
     pumpRestarts();
     jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
                                [this](auto& j) {
@@ -1320,6 +1344,7 @@ OpenConversation* App::active() {
 void App::wireSession(claude::ClaudeSession& s) {
     s.claudeExe = claudeExe_;
     s.promptDir = util::pathToUtf8(util::pathFromUtf8(settingsPath_).parent_path() / "prompts");
+    s.mediaDir = util::pathToUtf8(util::pathFromUtf8(settingsPath_).parent_path() / "images" / s.localId);
     // Usage du compte qui sert la conversation (compte Claude par défaut, ou autre abonnement Claude).
     s.onRateLimit = [this, sp = &s](const json& info) {
         auto it = sessionRoutes_.find(sp->localId);
@@ -1346,6 +1371,7 @@ void App::wireSession(claude::ClaudeSession& s) {
         sess.lastTurnCostUsd = 0;
         for (auto& oc : open_)
             if (oc->session.get() == &sess) {
+                claude::freezeTurnArtifacts(sess.entries, artifactContext(*oc));  // résultats du tour, avant d'enregistrer
                 saveConversation(*oc);
                 std::string txt = "a terminé";
                 if (!sess.stats.turnHistory.empty()) {
@@ -1524,33 +1550,6 @@ OpenConversation* App::openConversation(const std::string& id, bool focus) {
     open_.push_back(std::move(oc));
     if (focus || active_ < 0) selectTab_ = (int)open_.size() - 1;
     return open_.back().get();
-}
-
-OpenConversation* App::openImported(const claude::HistorySession& hs, ws::Folder* folder) {
-    // Déjà importée ?
-    std::function<std::string(ws::Folder*)> find = [&](ws::Folder* f) -> std::string {
-        for (auto& c : f->conversations)
-            if (c.claudeSessionId == hs.sessionId) return c.id;
-        for (auto& ch : f->children)
-            if (auto r = find(ch.get()); !r.empty()) return r;
-        return {};
-    };
-    for (auto& p : workspace_.projects())
-        if (auto id = find(p.get()); !id.empty()) {
-            toast("Cette session est déjà dans vos projets.");
-            return openConversation(id);
-        }
-    OpenConversation* oc = newConversation(folder, hs.cwd);
-    auto& s = *oc->session;
-    s.entries = claude::loadHistoryTranscript(hs.file);
-    s.claudeSessionId = hs.sessionId;
-    s.title = hs.title;
-    s.addSystemNote("Session importée depuis Claude Code (" + util::humanDate(hs.end) +
-                    "). Votre prochain message la reprendra avec tout son contexte.");
-    oc->meta.created = hs.start;
-    oc->injectContext = false;  // la session reprise a déjà son propre contexte
-    saveConversation(*oc);
-    return oc;
 }
 
 void App::closeConversation(int index) {
@@ -2162,6 +2161,11 @@ void App::handleGlobalShortcuts() {
         oc->session->interrupt();
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F, g) && oc) oc->focusSearch = oc->showSearch = !oc->showSearch;
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_L, g) && oc) oc->focusEditor = true;
+    // Dicter dans le champ actif, quel qu'il soit (fenêtres modales comprises) ; sinon dans l'éditeur de la conversation.
+    if (ui::dictationAvailable() && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_M)) {
+        if (!ImGui::GetIO().WantTextInput && oc) oc->focusEditor = true;
+        ui::requestDictation();
+    }
     if (ImGui::Shortcut(ImGuiKey_F1, g)) showShortcuts_ = !showShortcuts_;
     if (ImGui::Shortcut(ImGuiMod_Shift | ImGuiKey_F1, g)) showGuide_ = !showGuide_;
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_1, g)) page_ = 0;

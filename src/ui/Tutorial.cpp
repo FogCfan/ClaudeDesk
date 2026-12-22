@@ -469,9 +469,12 @@ const std::vector<GuideSection>& guideSections() {
          "## Reprendre et importer\n\n"
          "- Vos onglets sont **rouverts** au démarrage, et chaque conversation garde l'identifiant de sa session "
          "Claude Code : votre prochain message **reprend exactement** là où vous en étiez.\n"
-         "- **Importer depuis Claude Code** (bouton *Importer* du panneau Projets) liste les sessions faites "
-         "dans le **terminal** (`claude`), par dossier. *Importer* les range dans le dossier sélectionné : elles se "
-         "reprennent telles quelles.\n"
+         "- **Importer** (panneau Projets, accueil ou menu Fichier) demande d'abord d'où vient ce que vous reprenez :\n"
+         "  - **Discussions de Claude** : application Claude (onglet Code) et terminal, déjà sur cet ordinateur. Réunissez-les "
+         "dans un projet avec son historique, ou rangez-en quelques-unes dans un dossier : elles se reprennent telles quelles.\n"
+         "  - **Conversations de claude.ai** : l'archive que Claude envoie par e-mail (Réglages › Confidentialité).\n"
+         "  - **Projet ClaudeDesk** : l'archive faite par *Fichier › Exporter un projet* sur un autre ordinateur.\n"
+         "- Vous pouvez aussi **glisser l'archive** sur la fenêtre : ClaudeDesk la reconnaît.\n"
          "- À l'inverse, *Session › Reprendre dans le terminal* copie la commande `claude --resume …`.\n"
          "- *Exporter* produit un fichier Markdown de la conversation (avec son récap)."},
         {"Mode d'emploi", "Raccourcis clavier", nullptr},
@@ -949,10 +952,7 @@ void App::drawGuideWindow() {
     } else if (t == "Usage et limites") {
         action("Actualiser l'usage", [&] { refreshUsage(); });
     } else if (t == "Reprendre et importer") {
-        action("Importer depuis Claude Code…", [&] {
-            showHistory_ = true;
-            histProjects_ = claude::listHistoryProjects();
-        });
+        action("Importer…", [&] { openImport(); });
     } else if (t == "Les projets : pourquoi ?" || t == "Une journée type") {
         action("Voir un projet organisé (exemple)", [&] { createExampleProject(); });
         action("Créer mon projet…", [&] { openNewProject_ = true; });

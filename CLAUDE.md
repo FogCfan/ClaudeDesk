@@ -11,217 +11,20 @@ doctest · FreeType. Chaîne MSYS2 UCRT64 (gcc, cmake, ninja), presets dans `CMa
 Code, commentaires et textes d'interface en **français**.
 
 ## Carte du code
-- `src/app` — `App` (boucle, onglets, fenêtres), `AppMenus`, `Settings` (settings.json ; préréglages d'énergie
-  `applyEnergyPreset` / `energyPresetMatches`, mode automatique selon `SDL_GetPowerInfo` dans `App::tickEnergy`)
-- `src/claude` — `ClaudeSession` (protocole stream-json), `Process`, `CommandLine`,
-  `SessionConfig`, `Auth` (connexion : `isAuthErrorText`, `claude auth status --json` → `AuthChecker`),
-  `ChildEnv` (facturation abonnement / clé API : `Settings::authMode` "auto"|"subscription"|"api_key" →
-  `authEnvironment` → `setChildEnvironment`, appliqué par `Process`/`TerminalProcess` à TOUS les processus claude ;
-  `claude -p` prend toujours ANTHROPIC_API_KEY si présente, donc « Abonnement » la retire de l'environnement de
-  l'enfant. Clé enregistrée dans `<data>/api_key.bin` (DPAPI sous Windows, 0600 ailleurs) ; `App::drawApiKeyEditor`
-  (LoginPanel.cpp, Configuration › Général). Le CHOIX Abonnement | Clé API est dans la barre du cockpit
-  (`drawBillingSwitch`, src/ui/BillingPanel.cpp, visible si une clé existe) — l'utilisateur ne veut pas de fenêtre pour ça),
-  `ApiBudget` (dépenses avec une clé API : une clé ordinaire ne donne AUCUN solde — seule l'Admin API, clé sk-ant-admin,
-  expose les coûts — donc ClaudeDesk compte lui-même `ClaudeSession::lastTurnCostUsd` + coût des OneShot, seulement si
-  `App::apiBilling()` (auth status = api_key). `ApiLedger` dans usage.json (crédit saisi + base → « 20 % de 50 $ »),
-  `ApiLimits` dans settings.json (jour, mois, alerte %, blocage). Au plafond : `apiSendAllowed` retient le message
-  (fenêtre « Limite de dépenses API » : abonnement / envoyer quand même jusqu'à minuit / plafonds) et l'orchestrateur
-  se met en pause (`orchPausedForApi_`). Panneau Usage : `drawApiCreditSection` ; test `--panel apilimit`),
-  `History`, `Transcript`, `UsageTracker` (rate_limit_event + rapport de `/usage` : `claude -p "/usage"` est une commande locale,
-  gratuite (coût 0 vérifié), qui répond même limite atteinte.
-  ⚠ Le CLI n'émet AUCUN événement `usage_report` (vérifié en 2.1.232) : `/usage` rend son rapport comme un simple TEXTE
-  d'assistant (« Current session: 40% used · resets Dec 8 at 3pm (Europe/Paris) »). D'où `onUsageText`, qui lit ce texte ;
-  `onUsageReport` reste essayé d'abord, au cas où une version future rétablirait le JSON. Sans ce repli, l'actualisation
-  tournait sans jamais rien mettre à jour, et EN SILENCE (le chemin automatique passe `silent`) : l'usage restait figé des
-  heures. Tests : `tests/test_usage.cpp` (format verbatim).
-  ⚠ Toujours lire `RateWindow::current(now)` et jamais `utilization` : une fenêtre dont `resetsAt` est passé est repartie
-  de 0. `AppOrchHost::utilization` prenait la valeur brute — l'orchestrateur se croyait à 90 % d'une fenêtre expirée depuis
-  la veille et n'allouait plus aucun budget, pendant que le panneau affichait 0 %), `OneShot` (récaps),
-  `Designer` (conception projet + équipe d'agents à partir d'une description : prompts, JSON, validation, fichiers de départ),
-  `ProjectKind` (types de projets — logiciel, idées et concept, analyse de données, rapport/audit, hybride, auto, question :
-  ClaudeDesk n'est PAS réservé aux développeurs. Le type règle le Designer, le prompt de l'orchestrateur (« Nature du
-  projet »), les consignes et le « Vérifié » des tâches d'agents, la mémoire injectée et les libellés. Enregistré dans
-  `_dossier.json` (`projectKind`) et `OrchestratorSettings::projectKind` ; défaut « software » pour l'existant),
-  `Models` (familles haiku/sonnet/opus/fable, accès selon l'abonnement : la CLI liste Fable pour tous, mais avec Pro
-  il demande des crédits d'usage — refus « out of usage credits », vérifié ; refus et réponses retenus dans
-  `Settings::modelAccess`, modèles bloqués jamais confiés par l'orchestrateur : `usableModels`, `blockedModels`).
-  L'affichage des versions suit la CLI installée (`CliCatalog`, réponse `initialize`, relue à chaque lancement et gardée
-  dans `Settings::cliCatalog`) : toujours `familyLabel` / `familyVersion`, jamais `ModelFamily::version`. Tout modèle
-  passé à la CLI passe par `cliModelArg` : une CLI trop ancienne pour la dernière version (`ModelFamily::since`) reçoit
-  l'identifiant complet au lieu de l'alias (vérifié : 2.1.351 accepte claude-opus-5-6, sorti avec la 2.1.354).
-  `CliUpdate` (mise à jour de Claude Code, spec `docs/etudes-features/mise-a-jour-claude-code.md`, UI
-  `src/ui/CliUpdatePanel.cpp`) : `Settings::cliUpdates` "auto" (défaut, après 60 s sans aucun travail) | "notify" | "off".
-  ⚠ Sous WinGet, `claude update` n'installe rien (vérifié) → `winget upgrade` ; WinGet a souvent quelques versions de
-  retard. Captures : `--panel maj|maj:echec|maj:attente|maj:reel` (`reel` = vraie vérification, sans installation).
-  ⚠ La limite de 5 h dit AUSSI « out of usage credits » (« You've hit your 5-hour limit · resets … · out of usage
-  credits ») : `isUsageLimitText` la distingue → `ClaudeSession::usageLimited` + `onUsageLimit` (tour non compté) →
-  `Orchestrator::limitReached` (pause jusqu'à `resetsAt`, tâche renvoyée avec « Reprise après interruption »),
-  `Orchestrator` (moteur de l'orchestrateur, sans UI : directives `@@DELEGUER/@@HUMAIN/@@ATTENDRE/@@TERMINE/@@NOUVEL_AGENT`, comptes rendus au fil de l'eau, garde-fous ;
-  un nouvel agent n'est JAMAIS créé sans l'accord de l'humain : `pendingAgents` → question → `OrchestratorHost::createAgent` ;
-  super agents (`src/claude/SuperAgents.cpp`, `OrchestratorSettings::superAgents` = `SuperAgentDef{name, team}`) : une délégation à un super agent devient une MISSION (`OrchTask::mission`, pas de place dans maxParallel, pas de worktree, outils du cerveau via `SendOptions::coordinator`) ; son tour est lu par `collectMission` (ses @@DELEGUER → sous-tâches `parent`/`forParent`, ajoutées après le parcours via `spawned_` ; @@TERMINE ou @@HUMAIN = fin de mission), `pumpMissions` lui envoie les comptes rendus de sa sous-équipe (exclus de ceux du cerveau : `markReported`/`progressSection` sautent `forParent`), `releaseEndedMissions` rend au cerveau les sous-tâches d'une mission finie ou interrompue ; plafond `superMaxRounds`. Proposés par `@@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b` (même accord que les agents : `NewAgent::super`), définis aussi par le Designer (`DesignAgent::leads` → `applyDesign`) ou dans Exécution › Super agents ;
-  `OrchestratorSettings::agentGit` ("" | "commit" | "push", réglage « Git des agents ») règle À LA FOIS le prompt du
-  cerveau et la consigne de fin des tâches — ne jamais les laisser se contredire ; défaut "commit" (pas de dépôt →
-  pas de commit) + `brainPush` (défaut oui) : le cerveau décide du push par `@@POUSSER … @@FIN`, ClaudeDesk lance
-  `git push` (jamais forcé ; « no upstream » → `push -u origin HEAD` ; pas de distant → il est prévenu) via
-  `startPush`/`tickPush`, résultat dans `teamNotes_` au compte rendu suivant (`brainPushes()` : commit, sans isolation) ;
-  `createRemote` (défaut NON, action sur le compte de l'humain) : au premier @@POUSSER sans distant (`git remote` vide),
-  `gh repo create <remoteRepoName> --private --source <dir> --remote origin` puis `push -u origin HEAD` (étapes
-  `pushStep_`) ; jamais public. Consignes préparées pour la session suivante : `<projet>/_orchestrateur.suite.json`
-  (`{"settings":{…},"note":"…"}`) lu par `loadOrchestrator` → `applyPrepared` (fusion des réglages, note jointe une fois
-  au prochain message du cerveau, `preparedNote_`) puis renommé `_orchestrateur.suite.appliquee.json` — moyen sûr de
-  changer les réglages d'un orchestrateur pendant que la Release tourne (elle réécrit `_orchestrateur.json`) ; cerveau en lecture seule = Read/Glob/
-  Grep + Bash limité à `brainReadCommands()` (git status/log/diff --stat, gh run list/view) en mode `dontAsk` ;
-  vérifié (CLI 2.1.347) : `cd … && git log` et `git -C <d> log` y sont REFUSÉS même avec `Bash(cd:*)` autorisé,
-  `git log | head` passe — ses consignes le disent (il est déjà à la racine) ; exception d'écriture : documents de
-  coordination (`brainEditDocs`, défaut oui, `brainDocRules()` = `Edit(docs/**)`, `Write(docs/**)` : vérifié, docs/
-  modifiable, src/ et la racine refusés, redirection `git log > f` refusée ; inactif avec l'isolation, dont
-  l'avance rapide exige un arbre propre) ;
-  coût du cerveau suivi à part (`brainSpentUsd`, `addBrainCost`) et annoncé dans `budgetNotes` avec les coûts
-  observés par modèle/effort (`observedCostsNote`, part de fenêtre via `windowPerUsd`) ;
-  comptes rendus coupés au milieu par `clipReport` (défaut 2 000 caractères ; texte complet enregistré par
-  `saveFullReport` dans `<projet>/.claudedesk/comptes-rendus/`, chemin donné au cerveau sous l'extrait) ;
-  notes de budget abrégées sous les comptes rendus (`budgetNotes(true)`) ; `observedCostsNote` exclut les tâches des
-  comptes gratuits (`OrchTask::freeAccount`, coût fictif sans cache) ; `finalTurnText`/`lastTurnText` ignorent une
-  entrée d'erreur qui répète le texte final (passerelle → compte rendu en double « [Erreur] »).
-  Retours de l'orchestrateur d'AIDGE (17/12) : `brainReadCommands()` = liste exacte, reprise dans le prompt
-  (`brainCommandList`, consigne « UNE commande par appel », sans `;`/`&&`) : git status/log/diff --stat|--name-only/
-  show/ls-tree/worktree list/branch --list, gh run list/view, ls/tail/head/wc ; avec l'isolation, le cerveau lit les
-  worktrees des agents (`brainDirs()` → `--add-dir <dépôt>.agents`, 5e argument de `OrchestratorHost::openBrain`).
-  Réservations : `fichiers=a,b/**` dans `@@DELEGUER` (`Delegation::reserve`, `OrchTask::reserve`) → une tâche dont un
-  motif recoupe celui d'une tâche en cours attend (`reservationConflict`, `pathPatternsOverlap`) ; l'agent est prévenu.
-  Alerte de concurrence (`concurrentEditsNote`) : seulement les fichiers que la tâche a lus (`readsSince` →
-  `fileReadsSince`), modifiés ou réservés ; code modifié ailleurs en une ligne à part ; documents non lus tus.
-  Tâches de fond : `@@TACHE_DE_FOND [<agent>] | delai=6h … @@FIN` (`JobRequest`, réglages `backgroundJobs`, défaut
-  oui, et `jobTimeoutHours`) → `startJob` lance la commande (Git Bash sous Windows, sinon cmd.exe ; `/bin/sh` ailleurs)
-  par `gitRunner()` dans le dossier de l'agent, sortie `<projet>/_fond/<n>-<agent>.log` ; `tickJobs` relève la fin
-  (code, 15 dernières lignes) ; `jobsSection` : en cours dans « Toujours en cours » et aux reprises, terminées au compte
-  rendu suivant ; @@ATTENDRE attend aussi les tâches de fond ; en isolation, l'agent qui l'héberge ne reçoit pas de
-  tâche avant sa fin. Une tâche de fond rechargée depuis le JSON n'est plus suivie (signalé au cerveau).
-  Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste** au lieu de l'attendre.
-  Retours de l'audit d'AIDGE (21/12) : `apres=<agent>` (suite conditionnelle, `OrchTask::afterId`, sans tour du
-  cerveau : `chainedFollowUp`), `ressource=<nom>` (exclusive pour toute la tâche, dans `reservationConflict`),
-  `@@CERVEAU modele=… effort=…` (`brainSelfModel`), `brainExtraDirs` (--add-dir), « produit propre » (`cleanProduct` :
-  consignes, commits neutres `Integrator::commitMessage`, `scanTraces` sur `addedTextsSince` → renvoi une fois à
-  l'agent, `steeringAllowed`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé
-  (`retryEmptyReport`, compte gratuit sans commandes → `noShellAccounts_` → `SendOptions::avoidAccounts`), preuve
-  absente signalée (`reportHasProof`), `clipReport` garde Reste/Vérifié/Décisions, alerte `contextFilesNote`
-  (`autoLoadedFiles` suit les imports `@`), état des tâches `doneLog_` dans `brainRefresher`),
-  `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans
-  `<dépôt>.agents/<agent>` (branche `orch/<agent>`), fusion squash + vérification (commande du projet, sinon `Verifier`
-  CMake, filtre `tests=` des délégations) dans `<dépôt>.agents/_integration` (branche `orch/integration`), avance
-  rapide de la branche de l'humain seulement si son arbre est propre. Commande de préparation
-  (`IsolationSettings::setupCommand`) lancée une fois par worktree neuf, agents et `_integration`. Dossiers partagés
-  (`IsolationSettings::sharedDirs`, défaut `_captures`) : `linkSharedDirs` pose dans chaque worktree d'agent un lien
-  vers le dossier du projet principal (`util::linkDirectory` : jonction NTFS sans droit particulier, lien symbolique
-  ailleurs) et l'exclut par `/<chemin>` dans info/exclude (sans « / » final ; vérifié : git voit la jonction comme un
-  dossier). ⚠ Ne jamais `remove_all` un dossier qui contient une jonction : retirer le lien d'abord (`fs::remove`). Branches
-  d'expérience : `branche=exp/x` dans une délégation (`Delegation::branch`, `validTaskBranch`) fait travailler l'agent
-  sur cette branche (créée depuis l'intégration ou reprise), committée sans fusion (`AgentStage::Branched`, ligne
-  **Branche** du compte rendu) ; l'adoption passe par une tâche normale qui `git merge --squash` la branche. Une tâche isolée n'est « done » qu'après
-  l'intégration (`OrchTask::integrating`) ; conflit / tests rouges renvoyés à l'agent (`tickIsolation`). États sur les
-  cartes : `App::agentView` (`detail`, `since`), ligne `drawIntegrationLine`. Spec `docs/worktrees/00-spec.md`, banc
-  `docs/worktrees/banc/creer_banc.py` (+ `--orchestrate -` : objectif et réglages enregistrés))
-- `src/ui` — panneaux ImGui : `ConversationView`, `PromptEditor`, `ConfigPanel`,
-  `WorkspacePanel` (panneau « Projets » — l'ancien « Espace de travail » / « mode cowork », renommé : ne plus écrire
-  « cowork » dans l'interface ; arbre à icônes, explorateur du dossier de travail, fichiers de référence
-  `Folder::files`, dépôt de fichiers `dropOnProjects` ; projet orchestré : nœud « Orchestrateur » › agents › discussions ;
-  une discussion = suite de sessions reliées par `ConversationMeta::continues` (rotation de contexte, « Repartir du
-  récap »), regroupées par `ws::conversationChains` — liens déduits des dates pour les anciennes conversations), `Icons` (icônes vectorielles dessinées à la main : les emoji
-  ne s'affichent pas dans les libellés ; `ui::iconTreeNode`, `ui::icon`, `ui::fileIcon`), `Dashboard`, `UsagePanel`, `PermissionPanel`, `Markdown`, `Theme`, `Anim`, `Tutorial`,
-  `OrchestratorPanel` (page 2 « Orchestrateur », Ctrl+3, + `AppOrchHost`, l'adaptateur moteur ↔ conversations ; état dans
-  `<projet>/_orchestrateur.json`). La discussion du cerveau est exclue des onglets (`isOrchBrain`) et rendue en cartes
-  (`drawBrainEntry`) ; le tableau de bord l'affiche en tête avec son équipe (`drawOrchestrationHero`).
-  `LoginPanel` (fenêtre « Connexion à Claude » : `claude auth login` lancé dans une fenêtre de terminal via
-  `TerminalProcess`, connexion détectée par `auth status` toutes les 2 s, puis renvoi des messages refusés
-  (`ClaudeSession::resendLast`) ; l'orchestrateur est mis en pause à l'échec et repris après ; un tour refusé
-  faute de connexion ne compte pas dans `stats.turns`). Carte d'erreur : `drawAuthErrorCard`.
-  `Attention` (signaux : bouton de page / onglet qui clignote puis reste teinté quand sa section change d'état hors
-  de la vue — `flash`, `flashColor`, `tickAttention` ; test `--panel attention`).
-  Fermer l'onglet d'un agent suivi par l'orchestrateur ne coupe PAS sa tâche : `OpenConversation::hiddenTab`
-  (`orchKeepsAlive`, libéré par `releaseHiddenTabs`) ; les autres processus s'arrêtent en arrière-plan (`stop(false)`).
-  Les conversations que l'orchestrateur ouvre lui-même (`openAgent`, `ensureOpen`, rotation) démarrent SANS onglet
-  (`AppOrchHost::background`) : elles n'apparaissent dans le cockpit que sur « Ouvrir » (→ `focusConversation`) —
-  demande de l'utilisateur, fermer les onglets un à un l'agaçait. Une décision attendue fait clignoter la page Orchestrateur.
-  `StopAgents` (arrêt propre des agents : fermer ClaudeDesk pendant qu'ils travaillent ouvre « Fermer ClaudeDesk »
-  — interrompre / laisser finir en arrière-plan / sauvegarder et reprendre au lancement ; mêmes choix dans
-  Fichier › Arrêter les agents et sur la commande de l'orchestrateur. Moteur : `Orchestrator::interruptAll`,
-  `finishThenPause` (pause, tâches relevées pendant la pause : `draining`), `suspend` (tâches renvoyées avec
-  « Reprise après interruption », `resumeOnLaunch`). Arrière-plan : fenêtre cachée, `<données>/arriere-plan.lock`
-  rafraîchi toutes les 2 s ; une instance lancée sur le MÊME dossier de données dépose `arriere-plan.reveil` et se
-  ferme (l'autre rouvre sa fenêtre). Conversations coupées par « Sauvegarder » : `Settings::resumeConversations`.
-  Tests : `--panel quitter` (capture), `--close interrompre|fond|sauver` (choix appliqué sans souris)).
-  Interrompre UN agent : bouton « Arrêter » de sa carte (équipe), menu du panneau Projets, Fichier › Arrêter les agents ›
-  Interrompre un agent → fenêtre `drawAgentStopDialog` (raison facultative) → `Orchestrator::interruptAgent` ; le cerveau
-  le peut aussi par `@@INTERROMPRE <agent> [| raison] … @@FIN` (réglage `brainInterrupts`, défaut oui). Tâche marquée
-  `stopNote`/`stopBy`, relevée par `collectStopped` dès que le tour s'arrête (processus arrêté par `forceStop` après 30 s
-  sans effet), JAMAIS intégrée (`integ.finish` → sauvegarde orch/rejet/…) ; tâches en file annulées. Une tâche coupée
-  depuis sa conversation (Échap) est reconnue par `ClaudeSession::interruptCount` et traitée de même. Capture :
-  `--panel orchestrator:arreter`.
-  Demandes d'autorisation des agents (ce que leur mode, même « auto », renvoie à `can_use_tool`) :
-  `OrchestratorSettings::agentApprovals` "ask" | "edits" (défaut : Edit/Write/MultiEdit/NotebookEdit accordés) | "all",
-  appliqué par `App::autoApproveAgents` (tâches en cours seulement, avant `orch_->tick`), chaque accord au journal ;
-  hors "ask", une AskUserQuestion d'agent est refusée avec `kAgentAloneAnswer` (décider seul, le signaler au compte
-  rendu). Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus. ⚠ « Auto mode is
-  unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage
-  de ClaudeDesk n'y peut rien.
-  `DesignerPanel` (page 3 « Designer », Ctrl+4 : Décrire → Clarifier → Ajuster → Créer ; brouillon `designer.json`).
-- **Modes d'économie slow / ultra low** (branche `feature/local-modes`, docs `docs/local-modes/` : 00 architecture,
-  01 plan, 02 utilisation, 03 démo et banc) : modèle local Qwen via llama-server (`C:\llm`, 127.0.0.1 seulement).
-  `LocalModes` (réglages), `LocalHttp`/`LocalScheduler` (client, serveur, file GPU), `Verifier` (chemins figés SHA-256,
-  build -Werror, ctest filtré par `tests`, tests cachés `.claudedesk/acceptance/`), `LocalWorker` (boucle d'outils,
-  rapport JSON), `Reviewer` (relecture Claude, jamais locale), `LocalTask` (`@@TACHE_LOCALE`, consignes du cerveau),
-  `RoutingStats` (journal `<data>/local-modes/attempts.jsonl`), `LocalLane` (tentatives, vérification), `QuotaPacer`
-  (courbe du forfait), `LocalRuntime` (assemblage pour l'App) ; UI `src/ui/LocalModesPanel.cpp` (carte Pilotage, onglet
-  Économie). Captures : `--panel orchestrator:pilotage|orchestrator:economie`. Démo : `--mode ultra_low --target N
-  --margin --reserve --horizon --budget`. Banc sans quota : `CLAUDEDESK_LANE_BENCH=<modèle> desk_tests -tc="banc de la voie*"`.
-  ⚠ Avec `ANTHROPIC_API_KEY` dans l'environnement et la facturation sur « auto », une instance de test facture la clé
-  API (pas de fenêtre de 5 h) : `"authMode": "subscription"` dans son settings.json.
-- `src/providers` — **comptes d'IA multiples** (spec `docs/multi-fournisseurs/00-spec.md`, inspiré de free-claude-code) :
-  `Catalog` (fournisseurs, niveaux haiku/sonnet/opus, prix de référence), `Accounts` (`AccountBook` : comptes,
-  abonnements, `RoutingPolicy` ; `<data>/accounts.json`, clés `<data>/accounts/<id>.key` en DPAPI), `Ledger` (usage par
-  compte, pauses, quotas ; `<data>/accounts-usage.json`), `Translate` (Messages ⇄ Chat Completions, flux SSE),
-  `Upstream_win` (WinHTTP) / `Upstream_curl` (macOS), `Gateway` (passerelle 127.0.0.1 : routes, secours, pauses ;
-  plus aucun compte → 400 marqué `[ClaudeDesk]`), `Router` (politique, niveaux, confidentialité, voies), `Hub` (façade :
-  environnement d'un processus, usage des autres comptes Claude, journal). Environnement par processus :
-  `ClaudeSession::envProvider`, `OneShot::extraEnv` → `Process::extraEnv`. App : `src/ui/AccountsPanel.cpp` (page 4
-  « Comptes », Ctrl+5 ; `sessionEnvironment`, `onProviderUnavailable` → renvoi sur Claude différé dans `tickAccounts`,
-  `accountTurnFinished` : coût d'un tour passé par la passerelle = équivalent Claude, JAMAIS compté dans ApiBudget ;
-  `routeOneShot` pour les récaps (servis ailleurs : `OneShot::fallbackAfterSec` 90 s puis `moveOneShotToClaude` ; récap attendu par une rotation de contexte ou du cerveau = toujours sur Claude, `requestRecap(id, true)` — le 19/12, NVIDIA NIM muet 5 min a bloqué l'orchestration d'AIDGE ; délai d'inactivité amont 90 s, `UpstreamRequest::idleTimeoutMs`) ; `orchPrepareAccount`/`orchLanesNote` pour l'orchestrateur, `voie=` dans
-  `@@DELEGUER`). `SessionConfig::account` ("" = auto), `Folder::confidential` (menu du projet). Captures :
-  `--panel comptes[:comptes|:abonnements|:routage|:journal|:ajout|:fiche]`. Banc sans quota : faux fournisseur
-  `docs/multi-fournisseurs/banc/faux_fournisseur.py` + compte `ollama` pointé dessus dans une instance isolée.
-- `src/workspace` — `Workspace` : vrais dossiers + `_dossier.json` + `*.conv.json`, corbeille, `buildContext`
-  · `ProjectTransfer` (transfert de projets entre machines : `planExport` → `writeExport` = archive .zip `util/Zip`
-  (zlib, sans ZIP64) avec manifeste `claudedesk-projet.json`, `projet/`, `travail/` (fichiers modifiés par les agents =
-  `fileEditsSince` des conversations + `git status` + `.claudedesk/` ; ou tout le dossier via `git ls-files -co
-  --exclude-standard`), `agents/<agent>/` (worktrees), `claude/<dossier encodé>/` (sessions .jsonl + mémoire, pour
-  `--resume`), `git/depot.bundle` ; `importProject` : `PathMap` réécrit les chemins des JSON (sauf "entries") et le
-  "cwd" des sessions (rangées sous le dossier encodé du NOUVEAU dossier), orchestration mise en pause, rien d'écrasé
-  (fichier différent → `<Projets>/.corbeille/import …/`, session plus complète ici gardée), extraction dans
-  `<Projets>/.import-xxxx` puis `App::finishProjectImport` (ancien projet à la corbeille si « Remplacer », copie =
-  nouveaux identifiants). UI `src/ui/TransferPanel.cpp` (threads + `transfer::Progress`), Fichier › Exporter /
-  Importer un projet, menu du projet, archive glissée sur la fenêtre. Tests `tests/test_transfer.cpp` (dont un vrai
-  dépôt git) ; captures `--panel export[:<zip>]` (avec chemin : export lancé seul), `import:<zip>`, `import!:<zip>`
-  (import lancé avec les choix proposés) — sur un projet ARTIFICIEL seulement).
-  Gros fichiers (au-delà de `largeThreshold`, 512 Mo par défaut, réglable dans la fenêtre ; ou les plus gros tant que
-  l'archive dépasse `archiveLimit` 3,5 Gio) : `ExportPlan::large`, carte `drawLargeFilesCard` → `pushLargeFiles` :
-  `git init` si pas de dépôt, distant `origin` existant sinon `gh repo create --private` (ou adresse donnée), commit
-  par Git LFS sur la branche `claudedesk/transfert` construit avec un INDEX TEMPORAIRE (`GIT_INDEX_FILE`) et des
-  attributs temporaires (`core.attributesFile`, filtres LFS passés en `-c`) : index, branches et `.gitattributes` de
-  l'utilisateur intacts ; parent = branche du distant (jamais de push forcé) ; copie locale des objets LFS supprimée
-  après l'envoi. Manifeste `largeFiles` (distant, branche, commit, liste). Import : `fetchLargeFiles` clone la branche
-  dans `<corbeille>/import …/_git-transfert` puis place les fichiers. `--panel export:<zip>` n'envoie JAMAIS par git
-  (créerait un vrai dépôt GitHub).
-- `src/util` — chemins, chaînes, fichiers
-- `tests/` — doctest (`desk_tests`) : protocole, workspace, chaînes, modèles
-- `assets/fonts` — polices fournies (IBM Plex Sans, Noto Sans, Inter, JetBrains Mono ; licence SIL OFL), copiées
-  dans `fonts/` à côté de l'exe ; `Settings::uiFont` ("plex"/"noto"/"inter"/"system"), `monoFont`, `fontWeight`
-  (RasterizerMultiply, 1,15). Style de VS Code (polices v3) : Segoe UI ("system") par défaut sous Windows, 17 px
-  (≈ 13 px CSS), texte gris clair (206, 202, 196) au lieu de presque blanc. Rendu par défaut : `fontRenderer` 3 = hinting de la police. Le rendu « sans grille » (1)
-  rend le texte FLOU (traits à cheval sur deux pixels) : l'utilisateur l'a rejeté. Migrations : `fontsVersion`
-- `cmake/CopyRuntimeDeps.cmake` — copie des DLL à côté des exécutables
-- `assets/icon` — icône : `make_icon.py` régénère `claudedesk.ico` (rendu agrandi jusqu'à 32 px) et
-  `src/ui/AppIconData.h` (PNG embarqué : barre de menus, icône de fenêtre hors Windows)
+Une ligne par module. **Détail, mises en garde ⚠ et réglages : `docs/architecture.md`** — avant de modifier un module,
+y chercher (Grep) sa section et la lire. **Pourquoi d'un choix, incidents passés : `docs/journal.md`** — avant de
+revenir sur un comportement qui paraît étrange.
+- `src/app` — `App` (boucle, onglets, fenêtres), `AppMenus`, `Settings` (settings.json).
+- `src/claude` — `ClaudeSession` (stream-json), `Process`, `Auth`, `ChildEnv` (facturation), `ApiBudget`,
+  `UsageTracker`, `OneShot`, `Designer`, `Models`, `CliUpdate`, `Artifacts`.
+- `src/claude` (orchestration) — `Orchestrator` (moteur sans UI, directives `@@…`), `SuperAgents`, `Worktrees`, `StopAgents`.
+- `src/ui` — panneaux ImGui : `ConversationView`, `WorkspacePanel` (« Projets »), `OrchestratorPanel`, `DesignerPanel`,
+  `ResumePanel` (import), `TransferPanel`, `AccountsPanel`, `LoginPanel`, `Preview`, `Dictation`, `Theme`, `Icons`.
+- `src/ui/LocalModesPanel.cpp` et classes `Local*` — modes d'économie avec modèle local.
+- `src/providers` — comptes d'IA multiples, passerelle locale.
+- `src/workspace` — projets sur disque, reprise (`ProjectResume`), types (`ProjectKind`), transfert (`ProjectTransfer`).
+- `src/util` — chemins, chaînes, fichiers · `tests/` — doctest (`desk_tests`).
+- `outils/` — `versions.py`, `audit_orchestrateur.py`, `verif_windows.py` · `assets/` — polices, icône.
 
 ## Compiler et tester
 Mettre `C:\msys64\ucrt64\bin` dans le PATH, puis :
@@ -231,13 +34,11 @@ ctest --preset debug              # ou build/debug/desk_tests.exe
 ```
 `debug.bat build` fait les deux. Toujours compiler + tester après une modification.
 
-**macOS** : presets `mac-debug` / `mac-release`, script `./mac.sh [release] [build]` (Homebrew).
-Code spécifique isolé : `Process.cpp` (Win32) / `Process_posix.cpp`, `#ifdef _WIN32` dans
-`util/Paths.cpp`, `util/Strings.cpp`, `CommandLine.cpp`, `ChildEnv.cpp` (stockage de la clé) et les listes de polices de `App.cpp`.
-Le workflow `.github/workflows/macos.yml` compile et teste sur macOS à chaque push.
+**macOS** : presets `mac-debug` / `mac-release`, script `./mac.sh [release] [build]`. `Process_posix.cpp` et les branches
+`#else` de `_WIN32` ne sont PAS compilés sous Windows : les relire, puis `python3 outils/verif_windows.py` depuis macOS.
 
 ## ⚠ Auto-développement : ne pas casser l'outil en cours d'utilisation
-- **Ne jamais compiler la Release** (`release.bat`, `cmake --build --preset release`) pendant une
+- **Ne jamais compiler la Release** (`release.bat`, `release.command`, `cmake --build --preset release`) pendant une
   session : l'exécutable est verrouillé et c'est lui qui fait tourner la conversation.
   Travailler en preset `debug` ; l'utilisateur recompile la Release lui-même après avoir fermé l'appli.
 - Ne jamais tuer le processus `ClaudeDesk.exe` en cours.
@@ -252,27 +53,12 @@ build\debug\ClaudeDesk.exe --data-dir <tmp>\data --workspace <tmp>\ws ^
 ```
 `--size` réduit la fenêtre pour vérifier les panneaux étroits (helpers `ui::sameLineIfFits`, `ui::fitItemWidth`,
 `ui::sideNote` dans `Theme.h` : les boutons passent à la ligne au lieu de sortir du panneau).
-Projets : `--panel projets:legende|projets:fichiers|projets:sessions` (légende des icônes, explorateur du dossier de travail déplié, agents à plusieurs sessions dépliés).
-Polices : `--panel police:systeme` (bascule à chaud vers les polices du système). Modèles : `--panel config:0`.
-Connexion : `--panel login|login:attente|login:ok|login:conv` (fenêtre ou carte de conversation, sans rien lancer).
-Designer : `--panel designer[:questions|:demo|:doc|:echange|:echange-cache|:echange-long|:type-<id>|:creer|:creer!]` (`echange` = fenêtre « Échange avec
-Claude » remplie d'un exemple ; `echange-cache` = même fenêtre puis autre page, retour et clic dans la page (elle doit
-rester visible) ; `echange-long` = ~150 Ko de texte (fluidité) ; la conception réelle passe `--include-partial-messages --thinking-display summarized` :
-résumé de réflexion en direct → ligne d'activité `thinkingHeadline` ; `doc` = conception d'audit ; `type-data`… =
-étape 1, type présélectionné ; `creer!` crée le projet d'exemple dans `<ws>/../depot-test`),
-`--design "<description>"` lance une vraie conception (mettre `{"model":"haiku","request":{"kind":"data"}}` dans
-`<tmp>\data\designer.json`) — SANS `--nowait`, sinon la capture n'attend pas la fin de la conception.
-Orchestrateur : `--panel orchestrator[:budget|:modeles|:execution|:discussion]` ouvre la page ; `--panel orchestrator:glisser:budget|tol|plafond:<0..1>` glisse un repère de la barre de session (carte Budget, `drawSessionBar` + `SessionBarEdit`) par les événements d'ImGui — ne jamais simuler la vraie souris (les clics peuvent tomber sur une autre fenêtre) ; un repère glissé ANCRE la fin du budget et de la tolérance en part absolue de la session (`OrchestratorSettings::budgetEnd/toleranceEnd`, `Orchestrator::allowanceFor/toleranceFor`) : ils ne suivent plus l'usage hors orchestration ; un niveau de budget ou la part des réglages les effacent ; `--orchestrate "<objectif>"` la lance sur le premier
-projet à thèmes de l'espace de test (la capture attend la fin de l'orchestration, 2 min max après `--after`).
+Panneaux courants : `--panel projets:sessions`, `orchestrator[:budget|:modeles|:execution|:discussion]`,
+`designer[:questions|:demo]`, `config:0`, `login`, `artefacts`. Liste complète : `docs/architecture.md`, « Captures ».
+Ne jamais simuler la vraie souris (les clics peuvent tomber sur une autre fenêtre). Une vraie conception (`--design`) se
+lance SANS `--nowait`.
 La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour tester un vrai
 échange à moindre coût : `{"defaultConfig":{"model":"haiku"}}` dans `<tmp>\data\settings.json`.
-
-## Protocole CLI (vérifié)
-`claude -p --input-format stream-json --output-format stream-json --verbose
---include-partial-messages --permission-prompt-tool stdio`. Contrôles disponibles : `initialize`,
-`set_model`, `set_permission_mode`, `interrupt` ; permissions via `control_request can_use_tool`.
-**`set_effort` n'existe pas** → changer l'effort = relancer avec `--resume`.
-`--append-system-prompt-file` fonctionne.
 
 ## Style de l'interface (épuré, à la VS Code)
 - Peu de texte à l'écran, le détail dans les infobulles ou replié (`TreeNode` « Détails »). Pas de compteur à 0.
@@ -284,30 +70,20 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
   `SelectCard`/`drawSelectCard` (ConfigPanel.cpp, modèles et modes). Densité « compacte » : `Settings::compactUi`.
 - Rien ne doit déborder d'un panneau étroit : mesurer la place (`ui::sameLineIfFits`, `fitItemWidth`), raccourcir
   (`truncateUtf8` ajoute déjà « … »), ou passer à la ligne. Hauteurs variables mesurées (ex. `oc.quickBarHeight`).
-- Configuration : sections (`configTab_`) 0 Modèle · 1 Mode · 2 Outils · 3 Instructions · 4 Avancé · 5 Général ·
-  6 Performances · 7 Apparence ; liste à gauche si le panneau est large, sélecteur déroulant sinon. Les préférences
-  s'enregistrent seules (`App::autosaveSettings`, comparaison de `Settings::dump()` toutes les 3 s).
-- Zones redimensionnables : `ui::splitter` (Theme.h ; glisser, double-clic = taille par défaut), tailles en fractions
-  dans Settings (page Orchestrateur : `orchHeaderFrac`, `orchLeftFrac`, en-tête réductible `orchHeaderCollapsed`).
-  L'éditeur d'une conversation ne dépasse jamais 35 % de la hauteur (fil toujours lisible, ConversationView.cpp).
-- Panneaux : un seul × (sur l'onglet) — drapeaux `NoWindowMenuButton | NoCloseButton` sur le dockspace.
 
 ## Pièges connus
-- Barre de titre intégrée (Windows) : fenêtre `SDL_WINDOW_BORDERLESS`, la barre de menus en tient lieu. Zones de
-  déplacement géométriques (`titleDrag_`, relevées par `drawMenuBar` : icône + vide entre les pages et la droite) lues
-  par `App::titleHitTest` (SDL_SetWindowHitTest, bords de redimensionnement) ; boutons `drawWindowControls`. Un nouvel
-  élément dans la barre de menus doit rester hors de ces zones, sinon il ne reçoit plus la souris (clic = déplacement).
-  La fenêtre détachée du tableau de bord garde sa barre native.
+- ImGui : `BeginDragDropSource`, `BeginDragDropTarget`, `OpenPopupOnItemClick` portent sur le DERNIER élément dessiné : les
+  appeler juste après la ligne, avant tout badge ou texte. Un `Text` n'a pas d'ID → assert (arrêt en Debug, muet en Release).
 - ImGui : une fenêtre `NoBringToFrontOnFocus` passe derrière l'hôte du dockspace.
-- Pages 1 à 3 (fenêtres plein écran) : un clic dans la page ou son retour à l'écran la passait DEVANT les fenêtres
-  flottantes (« Échange avec Claude », guide, notifications…), perdues derrière elle. `beginPage` (App.cpp) la renvoie
-  au fond à chaque image, juste devant l'hôte du dockspace. Ne pas recréer de fenêtre plein écran sans passer par là.
 - Pas d'accès disque à chaque image dans un panneau : garder le résultat (`folderState` du Designer : 1 s, `dirCache_`).
 - Écrire les scripts (Python, etc.) avec l'outil Write, pas en heredoc bash : les `"\n"` cassent
   les chaînes C++ générées. Dans un script Python qui génère du C++, doubler les antislashs (`'\\\\'`) ou utiliser
   une chaîne brute `r'''…'''`.
 - `Process_posix.cpp` et les branches `#else` de `_WIN32` ne sont PAS compilés sous Windows : une erreur n'y apparaît
   qu'au build macOS de la CI. Les relire avec soin après modification.
+- Pages plein écran et barre de titre intégrée : lire leur section de `docs/architecture.md` avant d'y toucher.
+- ⚠ Ne jamais `remove_all` un dossier qui contient une jonction : retirer le lien d'abord (`fs::remove`).
+- ⚠ Les vignettes web (`src/ui/ShellThumb.cpp`) sont rendues SANS réseau : ne pas lever ce blocage.
 
 ## Git
 Dépôt public `FogCfan/ClaudeDesk`, branche `main`. `gh.exe` : `"/c/Program Files/GitHub CLI/gh.exe"`

@@ -3,6 +3,7 @@
 // conversations, panneaux d'usage / configuration / espace de travail.
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -14,6 +15,7 @@
 #include <imgui.h>
 
 #include "app/Settings.h"
+#include "claude/Artifacts.h"
 #include "claude/Auth.h"
 #include "claude/ChildEnv.h"
 #include "claude/ClaudeSession.h"
@@ -27,6 +29,8 @@
 #include "claude/UsageTracker.h"
 #include "providers/Hub.h"
 #include "ui/Markdown.h"
+#include "ui/Preview.h"
+#include "ui/VideoPlayer.h"
 #include "workspace/Workspace.h"
 
 struct SDL_Window;
@@ -38,6 +42,10 @@ struct ImGuiContext;
 namespace app {
 
 struct TransferUi;  // TransferPanel.cpp
+struct ResumeUi;    // ResumePanel.cpp
+
+// Vues de la fenêtre « Importer » : choix de la source, discussions de cet ordinateur, export claude.ai, projet ClaudeDesk.
+enum class ImportView { Home, Claude, Chat, Archive };
 
 // Cache de rendu d'une entrée (markdown analysé + hauteur mesurée).
 struct EntryCache {
@@ -81,6 +89,14 @@ struct ActivityEvent {
     ActivityKind kind = ActivityKind::Info;
 };
 
+// Résultats d'un tour (images, documents…), affichés sous sa dernière entrée (ArtifactsView.cpp).
+struct TurnArtifacts {
+    std::vector<claude::Artifact> items;
+    int last = -1;
+    size_t sig = 0;
+    double at = -1e9;
+};
+
 struct OpenConversation {
     std::unique_ptr<claude::ClaudeSession> session;
     std::string folderPath;            // dossier de l'espace de travail (UTF-8)
@@ -120,6 +136,7 @@ struct OpenConversation {
     std::set<int> expanded;            // outils / réflexions dépliés
     std::set<int> collapsedOverride;   // outils repliés alors que « tout déplier » est actif
     std::vector<EntryCache> cache;
+    std::map<int, TurnArtifacts> turnArtifacts;  // clé : première entrée du tour
     double lastSave = 0;
     bool wasBusy = false;
 
@@ -128,6 +145,10 @@ struct OpenConversation {
     size_t seenEntries = (size_t)-1;   // pour le journal d'activité (-1 : pas encore initialisé)
     size_t seenPermissions = 0;
     bool focusDashDraft = false;
+
+    std::vector<claude::Artifact> allArtifacts;  // toute la conversation (galerie), les plus récents d'abord
+    double allArtifactsAt = -1e9;
+    size_t allArtifactsSig = 0;
 
     // Permission / question en cours d'édition
     std::string denyReason;
@@ -179,13 +200,37 @@ private:
     void drawAboutWindow();                   // AppMenus.cpp
     void drawLogWindow();                     // AppMenus.cpp
     void drawNewProjectPopup();               // WorkspacePanel.cpp
-    // Transfert de projets entre machines (TransferPanel.cpp, moteur workspace/ProjectTransfer) : fenêtres
-    // « Exporter le projet » (analyse puis archive .zip en arrière-plan) et « Importer un projet ».
+    // Importer (ResumePanel.cpp) : UNE fenêtre pour toutes les sources. Toute entrée « Importer » passe par openImport.
+    void openImport(ImportView view = ImportView::Home, bool intoFolder = false);
+    bool importArchive(const std::string& zip);  // reconnaît l'archive (projet ClaudeDesk, export claude.ai) ; faux sinon
+    void loadChatExport(const std::string& file);
+    void drawImportHome();
+    // Transfert de projets entre machines (TransferPanel.cpp, moteur workspace/ProjectTransfer) : fenêtre « Exporter le
+    // projet » (analyse puis archive .zip en arrière-plan), et formulaire d'une archive dans la fenêtre « Importer ».
     // `autoPath` / `autoStart` : tests (--panel export:<zip>, import!:<zip>), sans boîte de dialogue ni clic.
     void openProjectExport(ws::Folder* project, const std::string& autoPath = {});
     void openProjectImport(const std::string& zip = {}, bool autoStart = false);
     void drawTransferWindow();
+    void drawProjectImportForm(bool& open);
     void finishProjectImport();
+    // Reprendre un projet mené dans l'application Claude (ResumePanel.cpp, moteur workspace/ProjectResume) : discussions,
+    // historique rédigé par Claude, puis équipe proposée par le Designer. `project` : revenir sur un projet déjà importé.
+    void openResume(ws::Folder* project = nullptr);
+    bool resumeBusy() const;
+    void tickResume();
+    void resumeImport();
+    void resumePrepare();
+    void resumeUnderstand(bool skipFailed);
+    void resumeStop(const std::string& why);
+    bool resumeAsk(const std::string& label, const std::string& id, const std::string& model, const std::string& prompt,
+                   std::function<void(claude::OneShot&)> done);
+    void resumeExport(const std::string& dir);
+    void resumeTeam();
+    void drawResumeWindow();
+    void drawResumeSources();
+    void drawResumeHistory();
+    void drawResumeTeam();
+    void setupResumeTest();
     void drawWorkspacePanel();                // WorkspacePanel.cpp
     void drawFolderNode(ws::Folder* f);       // WorkspacePanel.cpp
     // Ligne d'une conversation. Session d'une suite : `session` = son rang (1 = la plus ancienne) sur `sessions` ;
@@ -201,7 +246,6 @@ private:
     void openProjectOrchestrator(ws::Folder* project);
     void drawInspector();                     // WorkspacePanel.cpp
     void drawMoveMenu(const std::string& convId, ws::Folder* f);
-    void drawHistoryImport();                 // WorkspacePanel.cpp
     // Panneau Projets : icônes, fichiers, explorateur du dossier de travail (WorkspacePanel.cpp)
     void drawWorkDirNode(ws::Folder* project);
     void drawDirListing(const std::string& dir, int depth);
@@ -282,6 +326,8 @@ private:
     // --panel selection : glisser simulé (événements ImGui) sur la réponse d'exemple, puis clic droit.
     void scriptTextSelection();
     ImVec4 scriptSelBox_{0, 0, 0, 0};  // rectangle de la réponse d'exemple (image précédente)
+    void scriptProjectsClick();  // --panel projets:clic : clics simulés sur une conversation avec badge
+    ImVec4 scriptBadgeBox_{0, 0, 0, 0};
     void scriptDesignerExchangeTest();  // --panel designer:echange-cache
     void drawOrchestratorQuestion();
     void drawOrchestratorPauseNote();  // pause décidée par l'orchestrateur (@@PAUSE)
@@ -308,6 +354,61 @@ private:
     void createExampleProject();              // Tutorial.cpp
     void startTour();
 
+    // --- Résultats : aperçus dans le fil, visionneuse, galerie (ArtifactsView.cpp) ---
+    struct ArtifactViewer {
+        bool open = false, focus = false, source = false;
+        std::vector<claude::Artifact> list;
+        int index = 0;
+        std::string convId;            // conversation d'où il vient (« Joindre »)
+        float zoom = 0;                // 0 : ajustée à la fenêtre
+        float panX = 0, panY = 0;
+        bool autoplay = false;         // vidéo ou son : ouvert par un clic, il démarre seul
+    };
+    struct ArtifactGroup {
+        std::string title, convId;
+        std::vector<claude::Artifact> items;
+    };
+    ui::PreviewStore previews_;
+    ArtifactViewer viewer_;
+    ui::VideoPlayer player_;           // vidéo ou son de la visionneuse
+    ImVec4 playerTrack_;               // piste de lecture (tests)
+    void scriptPlayer();
+    void drawPlayer(const claude::Artifact& a, const ui::PreviewImage* poster);
+    std::string galleryConv_;          // galerie ouverte sur cette conversation ("" : fermée)
+    int galleryFilter_ = 0;
+    claude::ArtifactContext artifactContext(const OpenConversation& oc);
+    const std::vector<claude::Artifact>& turnArtifacts(OpenConversation& oc, int first, int last);
+    const std::vector<claude::Artifact>& conversationArtifacts(OpenConversation& oc);
+    void drawTurnArtifacts(OpenConversation& oc, int first, int last, float width);
+    // Vignette cliquable (ouvre la visionneuse sur `list`[index]) ; clic droit : actions sur le fichier.
+    void drawArtifactTile(const std::vector<claude::Artifact>& list, int index, float w, float h, const std::string& convId);
+    void drawArtifactGrid(const std::vector<claude::Artifact>& list, const std::string& convId, int maxItems = 0);
+    bool drawInlineImage(const std::string& alt, const std::string& url, const std::string& dir, const std::string& convId);
+    void drawMediaRow(const std::vector<std::string>& paths, const std::string& convId);
+    void drawArtifactMenu(const claude::Artifact& a, const std::string& convId);
+    void openArtifact(const std::vector<claude::Artifact>& list, int index, const std::string& convId);
+    void saveArtifactAs(const claude::Artifact& a);
+    void drawArtifactViewer();
+    void drawArtifactGallery();
+    // Page Orchestrateur, onglet « Résultats » : ce que l'équipe a produit, par agent (conversations fermées comprises).
+    const std::vector<ArtifactGroup>& orchestratorArtifacts();
+    void drawOrchestratorArtifacts();
+    struct FileArtifacts {
+        int64_t updated = -1;
+        std::vector<claude::Artifact> items;
+    };
+    std::map<std::string, FileArtifacts> fileArtifacts_;  // conversations fermées, lues en arrière-plan une par une
+    std::future<std::vector<claude::Artifact>> fileArtifactsJob_;
+    std::string fileArtifactsJobId_;
+    int64_t fileArtifactsJobStamp_ = 0;
+    std::vector<ArtifactGroup> orchArtifacts_;
+    double orchArtifactsAt_ = -1e9;
+    int orchArtifactsFilter_ = 0;
+    std::string orchArtifactsProject_;
+    int orchArtifactCount() const;
+    std::function<bool(const std::string&, const std::string&)> mdImage_;  // images des messages (ui::MdStyle::image)
+    void setupArtifactTest();   // --panel artefacts[:visionneuse|:galerie|:doc|:tableau|:page]
+
     // --- Deuxième fenêtre ---
     void openDashboardWindow();
     void closeDashboardWindow();
@@ -317,7 +418,6 @@ private:
     // `focus` = false : ouverte en arrière-plan, sans changer l'onglet actif (orchestrateur).
     OpenConversation* newConversation(ws::Folder* folder, const std::string& cwdOverride = {}, bool focus = true);
     OpenConversation* openConversation(const std::string& id, bool focus = true);
-    OpenConversation* openImported(const claude::HistorySession& hs, ws::Folder* folder);
     void closeConversation(int index);
     // Fermeture au début de la frame suivante : l'appelant (envoi d'un message, tick de l'orchestrateur) peut encore
     // tenir une référence sur l'ancienne conversation quand une rotation la remplace.
@@ -710,6 +810,7 @@ private:
     bool quietExit_ = false;        // instance cachée réveillée : on ne démarre pas
     std::string optClose_;          // test : --close interrompre|fond|sauver
     std::string optDataDir_, optWorkspace_, optSend_, optScreenshot_, optCwd_;
+    std::string optTitle_;                 // --titre : nom de cette instance dans le titre (outils/versions.py)
     std::string optEconomy_, optHorizon_;  // --mode slow|ultra_low, --horizon 4h (orchestration de démonstration)
     double optTarget_ = 0;                // --target 90 : plafond visé (ultra low) et plafond de 5 h de l'orchestration
     std::string optBudget_;               // --budget low|medium|high|max : niveau de budget de l'orchestration
@@ -785,10 +886,11 @@ private:
 
     // Fenêtres
     bool showWorkspace_ = true, showUsage_ = true, showConfig_ = true, showInspector_ = true;
-    bool showLog_ = false, showShortcuts_ = false, showAbout_ = false, showHistory_ = false, showDemo_ = false;
+    bool showLog_ = false, showShortcuts_ = false, showAbout_ = false, showDemo_ = false;
     int configTab_ = -1;           // onglet à sélectionner dans Configuration
     bool openNewProject_ = false;
     bool resetLayout_ = false;
+    std::shared_ptr<ResumeUi> resume_;      // fenêtre « Reprendre un projet Claude » (ResumePanel.cpp), créée à la demande
     std::shared_ptr<TransferUi> transfer_;  // fenêtre de transfert de projet (TransferPanel.cpp), créée à la demande
 
     // Orchestrateur : une seule orchestration à la fois
@@ -832,10 +934,6 @@ private:
     std::string npKind_ = "software";    // type du projet à créer (claude/ProjectKind)
 
     // Import d'historique
-    std::vector<claude::HistoryProject> histProjects_;
-    std::vector<claude::HistorySession> histSessions_;
-    int histProject_ = -1;
-    std::string histFilter_;
 
     // Configuration en cours d'édition (copie appliquée sur demande)
     claude::SessionConfig editConfig_;

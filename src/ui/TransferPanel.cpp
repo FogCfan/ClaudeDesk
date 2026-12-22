@@ -1,4 +1,5 @@
-// Transfert de projets entre machines : fenêtres « Exporter le projet » et « Importer un projet ».
+// Transfert de projets entre machines : fenêtre « Exporter le projet », et formulaire d'une archive de projet dans la
+// fenêtre « Importer » (ResumePanel.cpp).
 // Le travail (inventaire, archive, extraction) tourne dans un thread ; l'interface lit l'avancement (transfer::Progress)
 // et termine l'import sur le thread de l'interface (corbeille de l'ancien projet, renommage, relecture des projets).
 // Moteur : workspace/ProjectTransfer (testé dans tests/test_transfer.cpp).
@@ -293,13 +294,12 @@ void App::openProjectExport(ws::Folder* project, const std::string& autoPath) {
 void App::openProjectImport(const std::string& zip, bool autoStart) {
     if (!transfer_) transfer_ = std::make_shared<TransferUi>();
     TransferUi& t = *transfer_;
-    if (t.job && !t.job->finished) {
-        t.focus = true;
+    const bool busy = t.job && !t.job->finished;
+    if (!busy || t.job->kind == TransferJob::Kind::Import) openImport(ImportView::Archive);
+    if (busy) {
         toast("Un transfert est déjà en cours.", true);
         return;
     }
-    t.mode = 2;
-    t.focus = true;
     t.doneSummary.clear();
     t.doneNotes.clear();
     t.zip = zip;
@@ -419,8 +419,7 @@ void App::drawTransferWindow() {
                             ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (t.focus) ImGui::SetNextWindowFocus(), t.focus = false;
     bool open = true;
-    const char* title = t.mode == 1 ? "Exporter le projet###transfert" : "Importer un projet###transfert";
-    if (!ImGui::Begin(title, &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (!ImGui::Begin("Exporter le projet###transfert", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::End();
         if (!open) t.mode = 0;
         return;
@@ -557,7 +556,7 @@ void App::drawTransferWindow() {
                     ImGui::TextColored(pal.ok, "%s par git (branche %s).",
                                        plural(t.exportedLarge, "gros fichier envoyé", "gros fichiers envoyés").c_str(),
                                        transfer::kTransferBranch);
-                ImGui::TextDisabled("Sur l'autre machine : Fichier › Importer un projet…, ou glissez l'archive sur ClaudeDesk.");
+                ImGui::TextDisabled("Sur l'autre machine : Fichier › Importer…, ou glissez l'archive sur ClaudeDesk.");
             }
             const bool ready = t.plan && t.plan->finished && t.plan->ok && largeFilesReady(t, t.plan->plan);
             if (ready && !t.autoExport.empty()) startExport(t, std::exchange(t.autoExport, std::string()));
@@ -576,167 +575,6 @@ void App::drawTransferWindow() {
             ImGui::SameLine();
             if (ImGui::Button("Fermer")) open = false;
         }
-    } else {
-        // ----------------------------------------------------------------- Import
-        ImGui::TextDisabled("Reprend ici un projet exporté depuis une autre machine (Fichier › Exporter un projet).");
-        ImGui::Spacing();
-        ImGui::BeginDisabled(busy);
-        if (ImGui::Button(t.zip.empty() ? "Choisir l'archive…" : "Autre archive…")) {
-            openOneFileDialog([this](const std::string& f) { openProjectImport(f); }, "Projet ClaudeDesk", "zip");
-        }
-        ImGui::EndDisabled();
-        if (!t.zip.empty()) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("%s", ui::shortPath(t.zip, 2).c_str());
-        }
-        if (!t.manifestError.empty()) ImGui::TextColored(pal.err, "%s", t.manifestError.c_str());
-        if (t.manifestOk && !t.doneSummary.empty() && !busy) {
-            // Import terminé : le bilan seul (le formulaire décrirait un état périmé)
-            ImGui::Spacing();
-            ImGui::TextColored(pal.ok, "%s", t.doneSummary.c_str());
-            for (auto& n : t.doneNotes) ImGui::BulletText("%s", n.c_str());
-            ImGui::Spacing();
-            if (ImGui::Button("Fermer")) open = false;
-        } else if (t.manifestOk) {
-            const transfer::Manifest& m = t.manifest;
-            ImGui::Spacing();
-            ui::icon(ui::Icon::Project);
-            ImGui::SameLine();
-            ImGui::TextUnformatted(m.project.c_str());
-            std::string info = plural(m.conversations, "conversation", "conversations");
-            if (m.workFiles) info += " · " + plural(m.workFiles, "fichier de travail", "fichiers de travail");
-            if (m.agentFiles) info += " · " + plural(m.agentFiles, "fichier d'agent", "fichiers d'agents");
-            info += " · " + humanBytes(m.bytes);
-            ImGui::TextDisabled("%s", info.c_str());
-            int64_t when = util::unixFromIso(m.created);
-            ImGui::TextDisabled("Exporté %s%s", when ? util::humanWhen(when).c_str() : m.created.c_str(),
-                                m.sourceOs.empty() ? "" : (" depuis " + std::string(m.sourceOs == "windows" ? "Windows"
-                                                                                    : m.sourceOs == "macos" ? "macOS"
-                                                                                                            : "Linux")).c_str());
-            ImGui::Spacing();
-            ImGui::BeginDisabled(busy);
-            ImGui::SetNextItemWidth(em * 20);
-            ImGui::InputText("Nom du projet", &t.name);
-            const std::string cleanName = util::sanitizeFileName(util::trim(t.name));
-            const fs::path finalDir = workspace_.root() / util::pathFromUtf8(cleanName);
-            ws::Folder* existing = cleanName.empty() ? nullptr : workspace_.findFolderByPath(finalDir);
-            bool orchBlocks = false;
-            if (existing) {
-                static const char* const conflictLabels[] = {"Remplacer", "Importer une copie"};
-                ImGui::TextColored(pal.warn, "Ce projet existe déjà ici.");
-                ImGui::SameLine();
-                ui::segmented("##conflict", &t.conflict, conflictLabels, 2);
-                ImGui::TextDisabled(t.conflict == 0
-                                        ? "L'ancien projet part dans la corbeille de Projets une fois l'import réussi."
-                                        : "Les deux projets coexistent ; la copie reçoit de nouveaux identifiants.");
-                orchBlocks = t.conflict == 0 && orch_ && orchProject_ == util::pathToUtf8(existing->path) && orch_->running();
-                if (orchBlocks) ImGui::TextColored(pal.err, "Son orchestration travaille : mettez-la en pause pour le remplacer.");
-            }
-            if (!m.sourceCwd.empty()) {
-                ImGui::SetNextItemWidth(em * 20);
-                ImGui::InputText("##cwd", &t.cwdDest);
-                ImGui::SameLine();
-                if (ImGui::Button("Parcourir…")) openFolderDialog([this](const std::string& p) {
-                    if (transfer_) transfer_->cwdDest = p;
-                });
-                ImGui::SameLine();
-                ImGui::TextUnformatted("Dossier de travail");
-                if (t.checkedCwd != t.cwdDest) {
-                    t.checkedCwd = t.cwdDest;
-                    std::error_code ec;
-                    const fs::path c = util::pathFromUtf8(t.cwdDest);
-                    t.cwdExists = !t.cwdDest.empty() && fs::is_directory(c, ec);
-                    t.cwdEmpty = !t.cwdExists || fs::is_empty(c, ec);
-                    t.cwdRepo = t.cwdExists && fs::exists(c / ".git", ec);
-                }
-                ImGui::TextDisabled("Sur l'autre machine : %s", ui::shortPath(m.sourceCwd, 3).c_str());
-                if (t.cwdDest.empty()) ImGui::TextColored(pal.warn, "Sans dossier de travail, les fichiers de travail ne sont pas copiés.");
-                else if (!t.cwdExists) ImGui::TextDisabled("Sera créé.");
-                else if (!t.cwdEmpty)
-                    ImGui::TextDisabled("Dossier existant : un fichier différent de celui de l'archive part d'abord dans la corbeille.");
-            }
-            if (m.hasClaude)
-                ui::checkboxWrapped("Reprendre les conversations (historique de Claude Code)", &t.importClaude,
-                                    "Copie les sessions dans ~/.claude/projects, sous le nouveau dossier de travail : les "
-                                    "conversations continuent là où elles s'étaient arrêtées. Une session plus complète "
-                                    "déjà présente ici est gardée.");
-            if (m.largeCount) {
-                ui::checkboxWrapped(("Récupérer automatiquement les " + plural(m.largeCount, "gros fichier", "gros fichiers") +
-                                     " depuis git (" + humanBytes(m.largeBytes) + ")").c_str(),
-                                    &t.importLarge,
-                                    "Clone la branche claudedesk/transfert dans un dossier temporaire et place les fichiers "
-                                    "dans le dossier de travail (un fichier différent part d'abord dans la corbeille). Le "
-                                    "dépôt doit être accessible depuis cette machine (GitHub : gh auth login).");
-                ImGui::TextDisabled("%s", m.largeRemote.c_str());
-                if (t.importLarge && t.cwdDest.empty())
-                    ImGui::TextColored(pal.warn, "Choisissez un dossier de travail pour y placer les gros fichiers.");
-            }
-            if (m.hasBundle) {
-                ui::checkboxWrapped("Historique git", &t.importGit,
-                                    "Dossier absent ou vide : clone du dépôt (toutes les branches, distant d'origine rétabli). "
-                                    "Dépôt existant : branches de l'archive sous import/…, rien n'est fusionné.");
-                if (t.importGit && t.cwdExists && !t.cwdEmpty && !t.cwdRepo)
-                    ImGui::TextColored(pal.warn, "Le dossier existe sans dépôt git : l'historique ne sera pas appliqué.");
-            }
-            ImGui::EndDisabled();
-
-            ImGui::Spacing();
-            if (busy) {
-                drawProgress(*t.job);
-            } else {
-                const bool okName = !cleanName.empty();
-                ImGui::BeginDisabled(!okName || orchBlocks);
-                if (ImGui::Button("Importer") || (std::exchange(t.autoImport, false) && okName && !orchBlocks)) {
-                    std::error_code ec;
-                    const bool replacing = existing && t.conflict == 0;
-                    fs::path final = finalDir;
-                    std::string projName = cleanName;
-                    if (existing && !replacing) {  // copie : premier nom libre
-                        for (int n = 2; fs::exists(final, ec); ++n) {
-                            projName = cleanName + " (" + std::to_string(n) + ")";
-                            final = workspace_.root() / util::pathFromUtf8(projName);
-                        }
-                    }
-                    transfer::ImportOptions o;
-                    o.cwd = t.cwdDest;
-                    o.claudeHistory = t.importClaude;
-                    o.gitBundle = t.importGit;
-                    o.largeFromGit = t.importLarge;
-                    o.newIds = existing && !replacing;
-                    // Identifiants déjà utilisés ailleurs dans « Projets » (le projet remplacé ne compte pas)
-                    std::function<void(ws::Folder*)> collect = [&](ws::Folder* f) {
-                        if (replacing && f == existing) return;
-                        for (auto& c : f->conversations) o.existingIds.insert(c.id);
-                        for (auto& ch : f->children) collect(ch.get());
-                    };
-                    for (auto& p : workspace_.projects()) collect(p.get());
-                    o.backupDir = workspace_.root() / ".corbeille" /
-                                  util::pathFromUtf8(util::sanitizeFileName("import " + backupStamp() + " " + projName));
-                    t.staging = util::pathToUtf8(workspace_.root() / util::pathFromUtf8(".import-" + util::newUuid().substr(0, 8)));
-                    t.finalDir = util::pathToUtf8(final);
-                    t.replacing = replacing;
-                    t.doneSummary.clear();
-                    t.doneNotes.clear();
-                    t.checkedCwd = "\x01";
-                    auto job = std::make_shared<TransferJob>();
-                    job->kind = TransferJob::Kind::Import;
-                    t.job = job;
-                    const fs::path zip = util::pathFromUtf8(t.zip), staging = util::pathFromUtf8(t.staging);
-                    std::thread([job, zip, staging, final, o] {
-                        claude::ProcessRunner git;
-                        job->ok = transfer::importProject(zip, staging, final, o, &git, &job->progress, job->result, &job->error);
-                        job->finished = true;
-                    }).detach();
-                }
-                ImGui::EndDisabled();
-                ImGui::SameLine();
-                if (ImGui::Button("Fermer")) open = false;
-            }
-        }
-        if (!t.manifestOk && !busy) {
-            ImGui::Spacing();
-            if (ImGui::Button("Fermer")) open = false;
-        }
     }
     ImGui::PopTextWrapPos();
     ImGui::End();
@@ -744,6 +582,184 @@ void App::drawTransferWindow() {
         t.mode = 0;
         if (t.plan && !t.plan->finished) t.plan->progress.cancel = true;
     }
+}
+
+// Formulaire d'import d'une archive de projet (vue de la fenêtre « Importer »).
+void App::drawProjectImportForm(bool& open) {
+    if (!transfer_) transfer_ = std::make_shared<TransferUi>();
+    TransferUi& t = *transfer_;
+    const ui::Palette& pal = ui::palette();
+    const float em = ImGui::GetFontSize();
+    const bool busy = t.job && !t.job->finished;
+    if (busy && t.job->kind == TransferJob::Kind::Export) {
+        ImGui::TextDisabled("Un export est en cours : l'import sera possible juste après.");
+        return;
+    }
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextDisabled("Un projet complet : conversations, agents et fichiers. Sur l'autre ordinateur : Fichier › Exporter un projet.");
+    ImGui::Spacing();
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button(t.zip.empty() ? "Choisir l'archive…" : "Autre archive…")) {
+        openOneFileDialog([this](const std::string& f) { if (!importArchive(f)) openProjectImport(f); }, "Projet ClaudeDesk", "zip");
+    }
+    ImGui::EndDisabled();
+    if (!t.zip.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", ui::shortPath(t.zip, 2).c_str());
+    }
+    if (!t.manifestError.empty()) ImGui::TextColored(pal.err, "%s", t.manifestError.c_str());
+    if (t.manifestOk && !t.doneSummary.empty() && !busy) {
+        // Import terminé : le bilan seul (le formulaire décrirait un état périmé)
+        ImGui::Spacing();
+        ImGui::TextColored(pal.ok, "%s", t.doneSummary.c_str());
+        for (auto& n : t.doneNotes) ImGui::BulletText("%s", n.c_str());
+        ImGui::Spacing();
+        if (ImGui::Button("Fermer")) open = false;
+    } else if (t.manifestOk) {
+        const transfer::Manifest& m = t.manifest;
+        ImGui::Spacing();
+        ui::icon(ui::Icon::Project);
+        ImGui::SameLine();
+        ImGui::TextUnformatted(m.project.c_str());
+        std::string info = plural(m.conversations, "conversation", "conversations");
+        if (m.workFiles) info += " · " + plural(m.workFiles, "fichier de travail", "fichiers de travail");
+        if (m.agentFiles) info += " · " + plural(m.agentFiles, "fichier d'agent", "fichiers d'agents");
+        info += " · " + humanBytes(m.bytes);
+        ImGui::TextDisabled("%s", info.c_str());
+        int64_t when = util::unixFromIso(m.created);
+        ImGui::TextDisabled("Exporté %s%s", when ? util::humanWhen(when).c_str() : m.created.c_str(),
+                            m.sourceOs.empty() ? "" : (" depuis " + std::string(m.sourceOs == "windows" ? "Windows"
+                                                                                : m.sourceOs == "macos" ? "macOS"
+                                                                                                        : "Linux")).c_str());
+        ImGui::Spacing();
+        ImGui::BeginDisabled(busy);
+        ImGui::SetNextItemWidth(ui::fitItemWidth(em * 20, "Nom du projet"));
+        ImGui::InputText("Nom du projet", &t.name);
+        const std::string cleanName = util::sanitizeFileName(util::trim(t.name));
+        const fs::path finalDir = workspace_.root() / util::pathFromUtf8(cleanName);
+        ws::Folder* existing = cleanName.empty() ? nullptr : workspace_.findFolderByPath(finalDir);
+        bool orchBlocks = false;
+        if (existing) {
+            static const char* const conflictLabels[] = {"Remplacer", "Importer une copie"};
+            ImGui::TextColored(pal.warn, "Ce projet existe déjà ici.");
+            ImGui::SameLine();
+            ui::segmented("##conflict", &t.conflict, conflictLabels, 2);
+            ImGui::TextDisabled(t.conflict == 0
+                                    ? "L'ancien projet part dans la corbeille de Projets une fois l'import réussi."
+                                    : "Les deux projets coexistent ; la copie reçoit de nouveaux identifiants.");
+            orchBlocks = t.conflict == 0 && orch_ && orchProject_ == util::pathToUtf8(existing->path) && orch_->running();
+            if (orchBlocks) ImGui::TextColored(pal.err, "Son orchestration travaille : mettez-la en pause pour le remplacer.");
+        }
+        if (!m.sourceCwd.empty()) {
+            ImGui::SetNextItemWidth(ui::fitItemWidth(em * 20, "Parcourir…  "));
+            ImGui::InputText("##cwd", &t.cwdDest);
+            ImGui::SameLine();
+            if (ImGui::Button("Parcourir…")) openFolderDialog([this](const std::string& p) {
+                if (transfer_) transfer_->cwdDest = p;
+            });
+            ui::sameLineIfFits(ImGui::CalcTextSize("Dossier de travail").x);
+            ImGui::TextUnformatted("Dossier de travail");
+            if (t.checkedCwd != t.cwdDest) {
+                t.checkedCwd = t.cwdDest;
+                std::error_code ec;
+                const fs::path c = util::pathFromUtf8(t.cwdDest);
+                t.cwdExists = !t.cwdDest.empty() && fs::is_directory(c, ec);
+                t.cwdEmpty = !t.cwdExists || fs::is_empty(c, ec);
+                t.cwdRepo = t.cwdExists && fs::exists(c / ".git", ec);
+            }
+            ImGui::TextDisabled("Sur l'autre machine : %s", ui::shortPath(m.sourceCwd, 3).c_str());
+            if (t.cwdDest.empty()) ImGui::TextColored(pal.warn, "Sans dossier de travail, les fichiers de travail ne sont pas copiés.");
+            else if (!t.cwdExists) ImGui::TextDisabled("Sera créé.");
+            else if (!t.cwdEmpty)
+                ImGui::TextDisabled("Dossier existant : un fichier différent de celui de l'archive part d'abord dans la corbeille.");
+        }
+        if (m.hasClaude)
+            ui::checkboxWrapped("Reprendre les conversations (historique de Claude Code)", &t.importClaude,
+                                "Copie les sessions dans ~/.claude/projects, sous le nouveau dossier de travail : les "
+                                "conversations continuent là où elles s'étaient arrêtées. Une session plus complète "
+                                "déjà présente ici est gardée.");
+        if (m.largeCount) {
+            ui::checkboxWrapped(("Récupérer automatiquement les " + plural(m.largeCount, "gros fichier", "gros fichiers") +
+                                 " depuis git (" + humanBytes(m.largeBytes) + ")").c_str(),
+                                &t.importLarge,
+                                "Clone la branche claudedesk/transfert dans un dossier temporaire et place les fichiers "
+                                "dans le dossier de travail (un fichier différent part d'abord dans la corbeille). Le "
+                                "dépôt doit être accessible depuis cette machine (GitHub : gh auth login).");
+            ImGui::TextDisabled("%s", m.largeRemote.c_str());
+            if (t.importLarge && t.cwdDest.empty())
+                ImGui::TextColored(pal.warn, "Choisissez un dossier de travail pour y placer les gros fichiers.");
+        }
+        if (m.hasBundle) {
+            ui::checkboxWrapped("Historique git", &t.importGit,
+                                "Dossier absent ou vide : clone du dépôt (toutes les branches, distant d'origine rétabli). "
+                                "Dépôt existant : branches de l'archive sous import/…, rien n'est fusionné.");
+            if (t.importGit && t.cwdExists && !t.cwdEmpty && !t.cwdRepo)
+                ImGui::TextColored(pal.warn, "Le dossier existe sans dépôt git : l'historique ne sera pas appliqué.");
+        }
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        if (busy) {
+            drawProgress(*t.job);
+        } else {
+            const bool okName = !cleanName.empty();
+            ImGui::BeginDisabled(!okName || orchBlocks);
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            const bool go = ImGui::Button("Importer");
+            ImGui::PopStyleColor(2);
+            if (go || (std::exchange(t.autoImport, false) && okName && !orchBlocks)) {
+                std::error_code ec;
+                const bool replacing = existing && t.conflict == 0;
+                fs::path final = finalDir;
+                std::string projName = cleanName;
+                if (existing && !replacing) {  // copie : premier nom libre
+                    for (int n = 2; fs::exists(final, ec); ++n) {
+                        projName = cleanName + " (" + std::to_string(n) + ")";
+                        final = workspace_.root() / util::pathFromUtf8(projName);
+                    }
+                }
+                transfer::ImportOptions o;
+                o.cwd = t.cwdDest;
+                o.claudeHistory = t.importClaude;
+                o.gitBundle = t.importGit;
+                o.largeFromGit = t.importLarge;
+                o.newIds = existing && !replacing;
+                // Identifiants déjà utilisés ailleurs dans « Projets » (le projet remplacé ne compte pas)
+                std::function<void(ws::Folder*)> collect = [&](ws::Folder* f) {
+                    if (replacing && f == existing) return;
+                    for (auto& c : f->conversations) o.existingIds.insert(c.id);
+                    for (auto& ch : f->children) collect(ch.get());
+                };
+                for (auto& p : workspace_.projects()) collect(p.get());
+                o.backupDir = workspace_.root() / ".corbeille" /
+                              util::pathFromUtf8(util::sanitizeFileName("import " + backupStamp() + " " + projName));
+                t.staging = util::pathToUtf8(workspace_.root() / util::pathFromUtf8(".import-" + util::newUuid().substr(0, 8)));
+                t.finalDir = util::pathToUtf8(final);
+                t.replacing = replacing;
+                t.doneSummary.clear();
+                t.doneNotes.clear();
+                t.checkedCwd = "\x01";
+                auto job = std::make_shared<TransferJob>();
+                job->kind = TransferJob::Kind::Import;
+                t.job = job;
+                const fs::path zip = util::pathFromUtf8(t.zip), staging = util::pathFromUtf8(t.staging);
+                std::thread([job, zip, staging, final, o] {
+                    claude::ProcessRunner git;
+                    job->ok = transfer::importProject(zip, staging, final, o, &git, &job->progress, job->result, &job->error);
+                    job->finished = true;
+                }).detach();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::Button("Fermer")) open = false;
+        }
+    }
+    if (!t.manifestOk && !busy) {
+        ImGui::Spacing();
+        if (ImGui::Button("Fermer")) open = false;
+    }
+    ImGui::PopTextWrapPos();
 }
 
 }  // namespace app

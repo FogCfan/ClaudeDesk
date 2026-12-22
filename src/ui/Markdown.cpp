@@ -102,6 +102,20 @@ std::vector<MdBlock> parseMarkdown(std::string_view src) {
             out.push_back({MdBlock::Rule});
             continue;
         }
+        if (t[0] == '!' && t.size() > 5 && t[1] == '[' && t.back() == ')') {  // image seule sur sa ligne
+            size_t close = t.find("](");
+            if (close != std::string::npos && t.find("![", 2) == std::string::npos) {
+                flush();
+                MdBlock b;
+                b.type = MdBlock::Image;
+                b.text = t.substr(2, close - 2);
+                b.lang = util::trim(t.substr(close + 2, t.size() - close - 3));
+                if (size_t q = b.lang.find(" \""); q != std::string::npos) b.lang = util::trim(b.lang.substr(0, q));  // titre
+                if (b.lang.size() > 2 && b.lang.front() == '<' && b.lang.back() == '>') b.lang = b.lang.substr(1, b.lang.size() - 2);
+                out.push_back(b);
+                continue;
+            }
+        }
         if (t[0] == '>') {
             flush();
             std::string q = util::trim(t.substr(1));
@@ -465,6 +479,12 @@ void renderMarkdown(const std::vector<MdBlock>& blocks, const MdStyle& st, int i
                 break;
             case MdBlock::Table:
                 table(b, st, idSeed * 1000 + (int)i);
+                break;
+            case MdBlock::Image:
+                ImGui::PushID((int)i);
+                if (!st.image || !(*st.image)(b.text, b.lang))
+                    renderRichText("[" + (b.text.empty() ? b.lang : b.text) + "](" + b.lang + ")", st, right);
+                ImGui::PopID();
                 break;
         }
     }

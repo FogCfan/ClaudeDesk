@@ -28,6 +28,7 @@ installé (`claude.exe` est détecté automatiquement, sinon : Configuration ›
 
 ```
 brew install cmake ninja sdl3 nlohmann-json freetype
+./release.command         compile en Release (seulement ce qui a changé) puis lance ; double-clic possible
 ./mac.sh                  compile en Debug, lance les tests, puis l'application
 ./mac.sh build            compile + tests seulement
 ./mac.sh release          compile en Release puis lance → build/mac-release/ClaudeDesk
@@ -48,12 +49,18 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
 - **/** : autocomplétion des commandes (/compact, /context, skills, commandes des plugins…).
 - Glisser-déposer : une image est jointe au message, un autre fichier est référencé (`@"chemin"`).
 - Messages envoyés pendant que Claude travaille : mis en file.
+- **Dictée** : bouton micro à côté d'Envoyer et des autres zones de texte, ou Ctrl+Maj+M (Cmd+Maj+M sur
+  Mac) dans n'importe quel champ. C'est la dictée du système : ClaudeDesk n'écoute pas le micro.
 
 ### Conversation
 - Réponses diffusées en direct, rendu Markdown (titres, listes, tableaux, `code`, liens,
   blocs de code avec bouton **Copier**).
 - Appels d'outils repliables avec état (en cours / ok / erreur), **diff coloré** pour Edit,
   aperçu pour Write, commande pour Bash, liste de tâches pour TodoWrite, activité des sous-agents.
+- **Résultats en aperçu** sous chaque réponse : images, GIF animés, SVG, pages web, PDF, vidéos, sons, Markdown, CSV, Word,
+  Excel, PowerPoint, notebooks. Clic : visionneuse (zoom, source, copie, « Joindre » au prochain message) ; clic droit :
+  ouvrir, afficher dans le Finder / l'Explorateur. « Résultats (n) » en haut de la conversation les rassemble, et la page
+  Orchestrateur les classe par agent. Les pages web sont rendues par Chrome ou Edge, sans accès au réseau.
 - Bouton **Sélectionner** sur chaque message (texte sélectionnable à la souris), clic droit :
   copier, réutiliser, copier toute la conversation en Markdown.
 - Recherche dans la conversation (Ctrl+F), export Markdown.
@@ -207,14 +214,23 @@ image, document).
   Sur la discussion de l'orchestrateur, le cerveau suit la nouvelle conversation (rappel de l'objectif inclus).
 - Glisser-déposer pour ranger une conversation, statuts (Idée, En cours, Bloqué, Terminé),
   épingles, recherche dans les titres et récaps.
-- **Importer depuis Claude Code** : les sessions faites dans le terminal
-  (`~/.claude/projects`) s'importent dans un dossier et se reprennent telles quelles.
+- **Importer** (Fichier › Importer…, panneau Projets ou accueil) : une seule fenêtre, qui demande d'abord ce que vous reprenez.
+  - *Des discussions de Claude* : application Claude (onglet Code) et terminal, lues dans `~/.claude/projects`.
+  - *Des conversations de claude.ai* : l'archive de l'export officiel (Réglages › Confidentialité).
+  - *Un projet ClaudeDesk* : l'archive faite par « Exporter un projet » sur un autre ordinateur.
+
+  Une archive glissée sur la fenêtre est reconnue toute seule. Les discussions vont au choix **dans un dossier existant**
+  (celles du poste se reprennent telles quelles, sans doublon) ou **dans un projet avec son historique** : ClaudeDesk y range
+  tout, mémoire comprise, fait rédiger un `HISTORIQUE.md` (état actuel, reste à faire, décisions, chronologie, façon de
+  travailler), puis propose par le Designer l'équipe d'agents qui continue. Rien n'est créé sans votre accord. Export en
+  fichiers Markdown lisibles. Relancer l'import n'ajoute que le nouveau ; ensuite : clic droit sur le projet ›
+  Historique du projet….
 - **Changer de machine** (Fichier › Exporter un projet, ou menu du projet › « Exporter le projet… ») :
   une archive `.zip` emporte le projet (thèmes, conversations, agents, état de l'orchestrateur), les
   fichiers du dossier de travail — ceux que les agents ont modifiés (outils Edit / Write) avec les
   changements non commités du dépôt, ou tout le dossier, ou rien —, les fichiers modifiés dans les
   worktrees des agents, l'historique de Claude Code (pour reprendre les conversations) et, au choix,
-  tout l'historique git (`git bundle`). Sur l'autre machine : Fichier › Importer un projet…, ou
+  tout l'historique git (`git bundle`). Sur l'autre machine : Fichier › Importer…, ou
   glisser l'archive sur la fenêtre. Les chemins sont réécrits (Windows ⇄ macOS compris), une
   orchestration en cours arrive en pause, et rien n'est écrasé : un fichier différent, comme
   l'ancien projet remplacé, part d'abord dans la corbeille de Projets.
@@ -360,6 +376,7 @@ F1 dans l'application affiche la liste complète.
 | Ctrl+PgSuiv / PgPréc | Onglet suivant / précédent |
 | Échap | Interrompre Claude |
 | Ctrl+F | Rechercher dans la conversation |
+| Ctrl+Maj+M | Dicter dans le champ actif (dictée de macOS ou de Windows) |
 | Ctrl+Maj+C | Copier la dernière réponse |
 | Ctrl+Maj+R | Générer le récap |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4 / Ctrl+5 | Cockpit / tableau de bord / orchestrateur / designer / comptes |

@@ -82,7 +82,8 @@ private:
 };
 
 // Remplace, dans un JSON, les chaînes qui sont des chemins couverts par `paths` et celles qui sont exactement un
-// identifiant de `ids`. Les transcripts (clé "entries") ne sont pas touchés : c'est de l'historique.
+// identifiant de `ids`. Les transcripts (clé "entries") ne sont pas touchés — c'est de
+// l'historique — sauf les listes "artifacts" et "media", dont les aperçus ont besoin.
 void remapJson(nlohmann::json& j, const PathMap& paths, const std::vector<std::pair<std::string, std::string>>* ids);
 // Réécrit les champs "cwd" d'une session Claude Code (.jsonl) ; le reste est laissé tel quel.
 std::string remapSessionCwd(const std::string& jsonl, const PathMap& paths);

@@ -201,6 +201,20 @@ void openInShell(const std::string& target) {
 #endif
 }
 
+void revealInShell(const std::string& path) {
+#ifdef _WIN32
+    std::wstring p = widen(path);
+    for (auto& c : p)
+        if (c == L'/') c = L'\\';
+    std::wstring args = L"/select,\"" + p + L"\"";
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+    spawnDetached({"open", "-R", path});
+#else
+    openInShell(pathToUtf8(pathFromUtf8(path).parent_path()));
+#endif
+}
+
 void importLoginShellPath() {
 #ifndef _WIN32
     // Lancée depuis le Finder / le Dock, l'application n'hérite que d'un PATH minimal

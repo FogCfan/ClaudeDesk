@@ -259,7 +259,13 @@ std::string PathMap::map(const std::string& in) const {
 void remapJson(json& j, const PathMap& paths, const std::vector<std::pair<std::string, std::string>>* ids) {
     if (j.is_object()) {
         for (auto it = j.begin(); it != j.end(); ++it) {
-            if (it.key() == "entries") continue;  // transcript : historique, laissé tel quel
+            if (it.key() == "entries") {  // transcript : historique, laissé tel quel, sauf les fichiers de ses aperçus
+                if (it->is_array())
+                    for (auto& e : *it)
+                        for (const char* list : {"artifacts", "media"})
+                            if (e.is_object() && e.contains(list)) remapJson(e[list], paths, nullptr);
+                continue;
+            }
             remapJson(it.value(), paths, ids);
         }
     } else if (j.is_array()) {

@@ -11,6 +11,7 @@
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "ui/Dictation.h"
 #include "ui/ClipboardImage.h"
 #include "ui/Icons.h"
 #include "ui/Theme.h"
@@ -436,7 +437,9 @@ void App::drawPromptEditor(OpenConversation& oc) {
 
     // Boutons Envoyer / Arrêter compacts (icônes) à droite de l'éditeur
     const float btn = ImGui::GetFrameHeight() * 1.45f;
-    ImVec2 size(ImGui::GetContentRegionAvail().x - btn - ImGui::GetStyle().ItemSpacing.x,
+    const float micW = ui::dictationAvailable() ? ImGui::GetFrameHeight() * 1.15f : 0.0f;  // micro, entre l'éditeur et Envoyer
+    const float micGap = micW > 0 ? 4.0f : 0.0f;
+    ImVec2 size(ImGui::GetContentRegionAvail().x - btn - micW - micGap - ImGui::GetStyle().ItemSpacing.x,
                 std::max(ImGui::GetFrameHeight() * 2, ImGui::GetContentRegionAvail().y - 4));
     const float editorTop = ImGui::GetCursorPosY();
     if (oc.focusEditor) {
@@ -470,7 +473,23 @@ void App::drawPromptEditor(OpenConversation& oc) {
     if (submitted && !slash) sendDraft(oc);
     else if (submitted) oc.focusEditor = true;
 
-    ImGui::SameLine();
+    if (micW > 0) {
+        ImGui::SameLine(0, micGap);
+        ImGui::SetCursorPosY(editorTop + size.y - btn);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##dicter", ImVec2(micW, btn))) oc.focusEditor = true, ui::requestDictation();
+        const bool hov = ImGui::IsItemHovered();
+        if (hov) {
+            ImGui::SetTooltip("%s", ui::dictationHelp());
+            ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + micW, p.y + btn), ImGui::GetColorU32(ImGuiCol_FrameBgHovered),
+                                                      ImGui::GetStyle().FrameRounding + 2);
+        }
+        const float is = btn * 0.48f;
+        ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::Mic, ImVec2(p.x + (micW - is) * 0.5f, p.y + (btn - is) * 0.5f), is,
+                     ui::col(hov ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : pal.dim));
+    }
+
+    ImGui::SameLine(0, micW > 0 ? micGap : -1.0f);
     ImGui::BeginGroup();
     {
         bool busy = s.state == claude::SessionState::Busy;

@@ -9,6 +9,7 @@
 
 #include "app/App.h"
 #include "claude/Models.h"
+#include "ui/Dictation.h"
 #include "ui/Icons.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
@@ -77,7 +78,7 @@ bool App::projectOrchestrated(const ws::Folder* project) {
 }
 
 bool App::isAgentFolder(const ws::Folder* f) {
-    return f && f->parent && f->parent->isProject && projectOrchestrated(f->parent);
+    return f && !f->archive && f->parent && f->parent->isProject && projectOrchestrated(f->parent);
 }
 
 bool App::isBrainConversation(const ws::Folder* f, const ws::ConversationMeta& m) {
@@ -169,11 +170,8 @@ void App::drawWorkspacePanel() {
     if (ui::chip("+ Projet", &palp.link)) openNewProject_ = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Créer un projet (un dossier de travail + des thèmes)");
     ImGui::SameLine();
-    if (ui::chip("Importer", &palp.dim)) {
-        showHistory_ = true;
-        histProjects_ = claude::listHistoryProjects();
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Importer des sessions faites dans le terminal (claude)");
+    if (ui::chip("Importer", &palp.dim)) openImport();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Discussions de Claude, ou projet d'un autre ordinateur");
     ImGui::SameLine();
     if (ui::chip("⟳", &palp.dim)) {
         workspace_.rescan();
@@ -307,17 +305,8 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
         }
         ImGui::EndTooltip();
     }
-    if (relayed && m.status == "done") {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s · résumée", util::humanDate(m.updated).c_str());
-    } else if (!m.status.empty()) {
-        ImGui::SameLine();
-        ui::badge(ws::statusLabel(m.status), statusColor(m.status));
-    }
-    if (current) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%d sessions", sessions);
-    }
+    // Glisser et clic droit portent sur le DERNIER élément dessiné : à traiter avant le badge et les textes de fin de
+    // ligne. Ceux-ci n'ont pas d'identifiant, et BeginDragDropSource arrête alors l'application (assert, Debug).
     if (ImGui::BeginDragDropSource()) {
         ImGui::SetDragDropPayload(kConvPayload, m.id.c_str(), m.id.size() + 1);
         ui::icon(ui::Icon::Chat);
@@ -325,7 +314,23 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
         ImGui::Text("Déplacer « %s »", m.title.c_str());
         ImGui::EndDragDropSource();
     }
-    if (ImGui::BeginPopupContextItem("##convctx")) {
+    ImGui::OpenPopupOnItemClick("##convctx");
+    if (relayed && m.status == "done") {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s · résumée", util::humanDate(m.updated).c_str());
+    } else if (!m.status.empty()) {
+        ImGui::SameLine();
+        ui::badge(ws::statusLabel(m.status), statusColor(m.status));
+        if (optPanel_ == "projets:clic") {  // cible du clic simulé (scriptProjectsClick)
+            ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            scriptBadgeBox_ = ImVec4(a.x, a.y, b.x, b.y);
+        }
+    }
+    if (current) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%d sessions", sessions);
+    }
+    if (ImGui::BeginPopup("##convctx")) {
         if (ImGui::MenuItem("Ouvrir / reprendre")) openConversation(m.id);
         if (ImGui::MenuItem("Renommer")) {
             renameTarget_ = m.id;
@@ -452,7 +457,7 @@ void App::drawOrchestratorNode(ws::Folder* project) {
             case claude::OrchState::Finished: state = "terminé", stateCol = pal.ok; break;
         }
     }
-    const int agents = (int)project->children.size();
+    const int agents = (int)project->agents().size();
 
     ImGui::PushID("##orchnode");
     ImGuiTreeNodeFlags fl = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen;
@@ -485,11 +490,12 @@ void App::drawOrchestratorNode(ws::Folder* project) {
         ImGui::TextDisabled("Clic : afficher / masquer l'équipe · double-clic : ouvrir la page Orchestrateur");
         ImGui::EndTooltip();
     }
+    ImGui::OpenPopupOnItemClick("##orchctx");  // sur la ligne, avant le badge
     ImGui::SameLine();
     ui::badge(state, stateCol);
     ImGui::SameLine();
     ImGui::TextDisabled("%d agent%s", agents, agents > 1 ? "s" : "");
-    if (ImGui::BeginPopupContextItem("##orchctx")) {
+    if (ImGui::BeginPopup("##orchctx")) {
         if (ImGui::MenuItem("Ouvrir la page Orchestrateur")) openProjectOrchestrator(project);
         if (ImGui::MenuItem("Ouvrir sa discussion", nullptr, false, !brainId.empty())) {
             if (isOrchBrain(brainId)) openOrchestratorPage(true);
@@ -508,9 +514,10 @@ void App::drawOrchestratorNode(ws::Folder* project) {
         ImGui::EndPopup();
     }
     if (open) {
-        if (project->children.empty())
+        if (project->agents().empty())
             ImGui::TextDisabled("Pas encore d'agent : l'orchestrateur en proposera au lancement.");
-        for (size_t i = 0; i < project->children.size(); ++i) drawFolderNode(project->children[i].get());
+        for (size_t i = 0; i < project->children.size(); ++i)
+            if (!project->children[i]->archive) drawFolderNode(project->children[i].get());
         // Sa propre discussion (sessions regroupées), après l'équipe
         for (const auto& c : ws::conversationChains(*project))
             if (isBrainConversation(project, *c.latest())) {
@@ -683,6 +690,20 @@ void App::drawWorkDirNode(ws::Folder* project) {
     ImGui::PopID();
 }
 
+// --panel projets:clic : clic gauche puis clic droit simulés (événements ImGui) sur la ligne d'une conversation avec badge :
+// d'abord sur le badge, puis sur le titre (menu contextuel visible sur la capture).
+void App::scriptProjectsClick() {
+    if (optPanel_ != "projets:clic" || scriptBadgeBox_.z <= scriptBadgeBox_.x) return;
+    ImGuiIO& io = ImGui::GetIO();
+    const double t = now_ - (optAfter_ - 2.0);
+    if (t < 0) return;
+    const float y = (scriptBadgeBox_.y + scriptBadgeBox_.w) * 0.5f;
+    const bool onTitle = t >= 0.8;
+    io.AddMousePosEvent(onTitle ? scriptBadgeBox_.x - ImGui::GetFontSize() * 2 : (scriptBadgeBox_.x + scriptBadgeBox_.z) * 0.5f, y);
+    io.AddMouseButtonEvent(0, t >= 0.3 && t < 0.6);
+    io.AddMouseButtonEvent(1, t >= 1.1 && t < 1.4);
+}
+
 void App::drawFolderNode(ws::Folder* f) {
     static std::string pendingDelete;
     const auto& pal = ui::palette();
@@ -771,14 +792,7 @@ void App::drawFolderNode(ws::Folder* f) {
         if (agent) ImGui::TextDisabled("Clic : afficher ses discussions · double-clic : ouvrir sa conversation actuelle");
         ImGui::EndTooltip();
     }
-    if (agent) {
-        // Statut de l'agent : celui de sa tâche, quand l'orchestrateur du projet est chargé (le statut enregistré dans
-        // la conversation, « En cours », resterait affiché une fois l'orchestration finie)
-        if (agentLive && av.task) {
-            ImGui::SameLine();
-            ui::badge(av.label.c_str(), av.color);
-        }
-    }
+    // Dépôt et clic droit sur la ligne du dossier, avant le badge (dernier élément dessiné sinon)
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload(kConvPayload)) {
             std::string id((const char*)pl->Data);
@@ -788,8 +802,17 @@ void App::drawFolderNode(ws::Folder* f) {
         }
         ImGui::EndDragDropTarget();
     }
+    ImGui::OpenPopupOnItemClick("##folderctx");
+    if (agent) {
+        // Statut de l'agent : celui de sa tâche, quand l'orchestrateur du projet est chargé (le statut enregistré dans
+        // la conversation, « En cours », resterait affiché une fois l'orchestration finie)
+        if (agentLive && av.task) {
+            ImGui::SameLine();
+            ui::badge(av.label.c_str(), av.color);
+        }
+    }
     bool removed = false;
-    if (ImGui::BeginPopupContextItem("##folderctx")) {
+    if (ImGui::BeginPopup("##folderctx")) {
         if (ImGui::MenuItem("Nouvelle conversation ici")) newConversation(f);
         if (agentLive && orch_->canInterrupt(f->name)) {
             if (ImGui::MenuItem("Interrompre sa tâche…")) requestAgentStop(f->name);
@@ -838,6 +861,9 @@ void App::drawFolderNode(ws::Folder* f) {
             };
             rec(f);
         }
+        if (f->isProject && std::any_of(f->children.begin(), f->children.end(), [](auto& c) { return c->archive; }) &&
+            ImGui::MenuItem("Historique du projet…"))
+            openResume(f);
         if (f->isProject && ImGui::MenuItem("Exporter le projet…")) openProjectExport(f);
         if (f->isProject && ImGui::IsItemHovered())
             ImGui::SetTooltip("Archive .zip pour continuer ce projet sur une autre machine : conversations, agents,\n"
@@ -886,7 +912,11 @@ void App::drawFolderNode(ws::Folder* f) {
             if (orchestrated && isBrainConversation(f, *c.latest())) continue;
             if (!drawChain(f, c)) break;
         }
-        if (orchestrated) drawWorkDirNode(f);
+        if (orchestrated) {
+            for (size_t i = 0; i < f->children.size(); ++i)
+                if (f->children[i]->archive) drawFolderNode(f->children[i].get());
+            drawWorkDirNode(f);
+        }
         for (size_t i = 0; i < f->files.size(); ++i) {
             size_t before = f->files.size();
             drawFileItem(util::pathToUtf8(f->files[i]), f);
@@ -935,6 +965,14 @@ void App::drawFileInspector() {
                                     "et le lit quand il en a besoin.",
                            owner->name.c_str());
         ImGui::PopTextWrapPos();
+    }
+    if (const claude::ArtifactKind kind = claude::artifactKind(name); kind != claude::ArtifactKind::Other && settings_.artifactPreviews) {
+        ImGui::SeparatorText("Aperçu");
+        claude::Artifact a{selectedFile_, kind, 0, size};
+        const float w = std::max(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 6);
+        drawArtifactTile({a}, 0, w, std::min(w * 0.8f, std::max(ImGui::GetFontSize() * 10, ImGui::GetContentRegionAvail().y - 4)),
+                         oc ? oc->session->localId : std::string());
+        return;
     }
     // Aperçu des fichiers texte (début du fichier)
     ui::Icon ic = ui::fileIcon(name);
@@ -1178,8 +1216,10 @@ void App::drawInspector() {
         ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
         ImGui::TextWrapped("Données à Claude au début de chaque nouvelle conversation de ce dossier.");
         ImGui::PopStyleColor();
-        ImGui::InputTextMultiline("##notes", &f->notes, ImVec2(-1, ImGui::GetFontSize() * 7),
-                                  ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_AllowTabInput);
+        ui::withMic("##notes", 0, [&](float w) {
+            return ImGui::InputTextMultiline("##notes", &f->notes, ImVec2(w, ImGui::GetFontSize() * 7),
+                                             ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_AllowTabInput);
+        });
         if (ImGui::IsItemDeactivatedAfterEdit()) workspace_.saveFolderMeta(f);
         ImGui::SeparatorText("Synthèse");
         bool generating = false;
@@ -1287,83 +1327,6 @@ void App::drawNewProjectPopup() {
     ImGui::SameLine();
     if (ImGui::Button("Annuler")) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
-}
-
-void App::drawHistoryImport() {
-    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 50, ImGui::GetFontSize() * 30), ImGuiCond_FirstUseEver);
-    // À l'ouverture, la fenêtre passe au premier plan (elle est ancrée derrière les conversations).
-    // (plusieurs images de suite : l'éditeur peut reprendre le focus juste à l'ouverture)
-    static int lastShownFrame = -10, firstShownFrame = 0;
-    int frameNo = ImGui::GetFrameCount();
-    if (frameNo - lastShownFrame > 1) firstShownFrame = frameNo;
-    if (frameNo - firstShownFrame < 3) ImGui::SetNextWindowFocus();
-    lastShownFrame = frameNo;
-    if (!ImGui::Begin("Importer depuis Claude Code", &showHistory_)) {
-        ImGui::End();
-        return;
-    }
-    if (histProjects_.empty()) histProjects_ = claude::listHistoryProjects();
-    if (histProject_ < 0 && !histProjects_.empty()) {  // le dossier le plus récent par défaut
-        histProject_ = 0;
-        histSessions_ = claude::listHistorySessions(histProjects_[0].dirName);
-    }
-    ws::Folder* dest = workspace_.findFolderByPath(util::pathFromUtf8(selectedFolder_));
-    ImGui::TextWrapped("Sessions enregistrées par Claude Code (%s). Une session importée garde son identifiant : "
-                       "votre prochain message la reprend exactement là où elle s'était arrêtée.",
-                       util::pathToUtf8(util::claudeConfigDir() / "projects").c_str());
-    ImGui::TextColored(ui::palette().accent, "Destination : %s", dest ? dest->displayPath().c_str() : "Divers (sélectionnez un dossier dans l'arbre)");
-
-    ImGui::BeginChild("##hp", ImVec2(ImGui::GetFontSize() * 16, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
-    for (int i = 0; i < (int)histProjects_.size(); ++i) {
-        auto& p = histProjects_[i];
-        std::string label = (p.cwd.empty() ? p.dirName : p.cwd) + "  (" + std::to_string(p.sessions) + ")";
-        if (ImGui::Selectable(label.c_str(), histProject_ == i)) {
-            histProject_ = i;
-            histSessions_ = claude::listHistorySessions(p.dirName);
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dernière activité : %s", util::humanDate(p.lastModified).c_str());
-    }
-    ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("##hs", ImVec2(0, 0), ImGuiChildFlags_Borders);
-    if (histProject_ < 0) {
-        ImGui::TextDisabled("← Choisissez un dossier.");
-    } else {
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##hf", "Filtrer…", &histFilter_);
-        if (ImGui::BeginTable("##sessions", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
-            ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("Titre", ImGuiTableColumnFlags_WidthStretch);
-            float pad = ImGui::GetStyle().FramePadding.x * 2 + 8;
-            ImGui::TableSetupColumn("Date", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("aujourd'hui 00:00").x + 8);
-            ImGui::TableSetupColumn("Msg", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Msg 000").x);
-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Importer").x + pad);
-            ImGui::TableHeadersRow();
-            for (auto& hs : histSessions_) {
-                if (!histFilter_.empty() && !util::containsInsensitive(hs.title, histFilter_) &&
-                    !util::containsInsensitive(hs.firstPrompt, histFilter_))
-                    continue;
-                ImGui::PushID(hs.sessionId.c_str());
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted(hs.title.c_str());
-                if (ImGui::IsItemHovered() && !hs.firstPrompt.empty()) ImGui::SetTooltip("%s", hs.firstPrompt.c_str());
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextDisabled("%s", util::humanDate(hs.end).c_str());
-                ImGui::TableSetColumnIndex(2);
-                ImGui::Text("%d", hs.userMessages);
-                ImGui::TableSetColumnIndex(3);
-                if (ImGui::SmallButton("Importer")) {
-                    openImported(hs, dest);
-                    toast("Importée : " + hs.title);
-                }
-                ImGui::PopID();
-            }
-            ImGui::EndTable();
-        }
-    }
-    ImGui::EndChild();
-    ImGui::End();
 }
 
 }  // namespace app

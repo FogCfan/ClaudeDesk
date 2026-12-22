@@ -30,6 +30,8 @@ bool isDirectoryLink(const fs::path& p);
 
 // Ouvre un dossier/fichier dans l'Explorateur ou une URL dans le navigateur.
 void openInShell(const std::string& target);
+// Montre un fichier, sélectionné, dans l'Explorateur ou le Finder.
+void revealInShell(const std::string& path);
 
 // Relance l'exécutable courant avec les mêmes arguments (l'appelant doit ensuite quitter).
 bool relaunchSelf();

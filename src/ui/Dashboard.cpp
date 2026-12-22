@@ -12,6 +12,7 @@
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
 #include "util/Strings.h"
@@ -485,13 +486,13 @@ void App::drawOrchestrationHero(bool detached) {
     ImGui::Spacing();
     int working = 0, waiting = 0, done = 0;
     if (proj)
-        for (auto& ch : proj->children) {
+        for (ws::Folder* ch : proj->agents()) {
             AgentView v = agentView(ch->name);
             working += v.working;
             waiting += v.attention;
             done += v.task && v.task->done && !v.task->failed;
         }
-    std::string team = "Équipe — " + std::to_string(proj ? proj->children.size() : 0) + " agents";
+    std::string team = "Équipe — " + std::to_string(proj ? proj->agents().size() : 0) + " agents";
     if (working) team += " · " + std::to_string(working) + " au travail";
     if (waiting) team += " · " + std::to_string(waiting) + " vous attendent";
     if (done) team += " · " + std::to_string(done) + " terminé(s) ce cycle";
@@ -697,7 +698,10 @@ void App::drawDashboardCard(OpenConversation& oc, int index, float width, float 
             oc.focusDashDraft = false;
         }
         const char* hint = s.state == SessionState::Busy ? "Ajouter une consigne (mise en file)…" : "Réponse rapide… (Entrée)";
-        bool enter = ImGui::InputTextWithHint("##quick", hint, &oc.dashDraft, ImGuiInputTextFlags_EnterReturnsTrue);
+        bool enter = ui::withMic("##quick", ImGui::CalcItemWidth(), [&](float w) {
+            ImGui::SetNextItemWidth(w);
+            return ImGui::InputTextWithHint("##quick", hint, &oc.dashDraft, ImGuiInputTextFlags_EnterReturnsTrue);
+        });
         ImGui::SameLine();
         bool click = ImGui::Button("Envoyer");
         if ((enter || click) && !util::trim(oc.dashDraft).empty()) {

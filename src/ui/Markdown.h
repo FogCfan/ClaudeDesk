@@ -2,6 +2,7 @@
 // Rendu Markdown minimal pour ImGui : titres, listes, citations, blocs de code
 // (avec bouton Copier), tableaux, et dans le texte : **gras**, *italique*,
 // `code`, [liens](url). Le texte est découpé mot à mot pour le retour à la ligne.
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,10 +12,10 @@ struct ImFont;
 namespace ui {
 
 struct MdBlock {
-    enum Type { Paragraph, Heading, Bullet, Numbered, Code, Quote, Rule, Table } type = Paragraph;
+    enum Type { Paragraph, Heading, Bullet, Numbered, Code, Quote, Rule, Table, Image } type = Paragraph;
     int level = 0;        // titre : 1..6 ; liste : niveau d'indentation
-    std::string text;
-    std::string lang;     // bloc de code
+    std::string text;     // image : texte de remplacement
+    std::string lang;     // bloc de code ; image : son adresse
     std::string number;   // liste numérotée
 };
 
@@ -26,6 +27,8 @@ struct MdStyle {
     ImFont* mono = nullptr;
     bool wrapCode = false;
     ImFont* italic = nullptr;
+    // Dessine une image seule sur sa ligne (« ![texte](adresse) ») ; faux : affichée comme un lien.
+    const std::function<bool(const std::string& alt, const std::string& url)>* image = nullptr;
 };
 
 // Rend une liste de blocs. `idSeed` distingue les boutons de copie entre messages.

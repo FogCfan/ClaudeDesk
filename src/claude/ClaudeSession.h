@@ -64,6 +64,7 @@ public:
     std::string extraContext;     // contexte « cowork » injecté dans le prompt système
     std::string claudeExe;
     std::string promptDir;        // où écrire le fichier de prompt système
+    std::string mediaDir;         // où garder les images échangées (aperçus dans le fil) ; vide = ne pas les garder
 
     // --- État observable ---
     std::vector<Entry> entries;

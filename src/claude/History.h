@@ -2,8 +2,11 @@
 // Lecture de l'historique de Claude Code (~/.claude/projects/<dossier encodé>/<session>.jsonl)
 // pour importer des sessions passées (faites dans le terminal) dans l'espace de travail.
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "claude/Transcript.h"
 
@@ -27,9 +30,15 @@ struct HistoryProject {
     int64_t lastModified = 0;
 };
 
+// Texte écrit par l'utilisateur dans une ligne « user » d'une session ; vide pour les messages automatiques (résultats
+// d'outils, notifications, autres sessions, résumé de contexte, commandes). Lit aussi les messages venus d'un projet de
+// l'application Claude (« <wake> ») et ceux précédés d'un rappel de l'application.
+std::string humanPrompt(const nlohmann::json& line);
+
 // Nom de dossier utilisé par Claude Code pour un chemin (non alphanumérique -> '-').
 std::string encodeProjectDir(const std::string& path);
 
+HistorySession scanHistorySession(const std::filesystem::path& file);
 std::vector<HistoryProject> listHistoryProjects();
 std::vector<HistorySession> listHistorySessions(const std::string& projectDirName);
 // Sessions correspondant à un dossier de travail (comparaison insensible à la casse).
