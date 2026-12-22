@@ -598,7 +598,7 @@ void applyDesign(const ProjectDesign& d, OrchestratorSettings& s) {
             if (!def.team.empty()) s.superAgents.push_back(std::move(def));
         }
     // Mode d'économie choisi dans le Designer ; vérification par défaut (tests/ figés, .claudedesk/acceptance/ cachés).
-    s.localModes.mode = economyModeFromId(d.economyMode);
+    s.setEconomyMode(economyModeFromId(d.economyMode));
 }
 
 json toJson(const ProjectDesign& d) {

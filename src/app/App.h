@@ -728,7 +728,7 @@ private:
     // compte change. Compte servant (nom, gratuit ?) pour les comptes rendus ; note des voies pour le cerveau.
     // `avoid` : comptes à écarter du routage automatique (constatés sans commandes, pour une tâche qui en demande).
     void orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model,
-                            const std::vector<std::string>& avoid = {});
+                            const std::vector<std::string>& avoid = {}, bool claudeOnly = false);
     std::string orchAccountOf(const claude::ClaudeSession& s, bool* freeAccount, std::string* accountId = nullptr) const;
     std::string orchLanesNote();
     std::string sessionAccountLabel(const claude::ClaudeSession& s) const;
@@ -746,6 +746,9 @@ private:
     void drawAccountsUsageSection();                    // panneau Usage : comptes en une ligne chacun
     prov::Hub hub_;
     std::map<std::string, prov::RouteDecision> sessionRoutes_;  // conversation → dernière décision
+    std::set<std::string> excellenceSessions_;  // processus démarrés avec l'environnement « Excellence »
+    // Conversation de l'orchestration en qualité Excellence : compte Claude et Opus au minimum.
+    bool claudeOnlySession(const std::string& id) const;
     int accountsTab_ = 0;                // 0 Vue d'ensemble, 1 Comptes, 2 Abonnements, 3 Routage, 4 Journal
     std::string accountEditing_;         // compte dont la fiche est ouverte
     std::string accountKeyDraft_, accountKeyError_;
@@ -927,6 +930,7 @@ private:
     };
     std::vector<HeldBrainChat> orchHeldChat_;  // messages retenus pendant le récap du cerveau
     int orchSettingsTab_ = -1;              // onglet des réglages à sélectionner (-1 : aucun)
+    bool economyOff_ = false;  // Excellence vient de désactiver un mode d'économie
     bool orchAdvanced_ = false;              // réglages avancés affichés (sinon : niveaux de budget)
 
     // Nouveau projet

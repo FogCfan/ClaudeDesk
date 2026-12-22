@@ -311,7 +311,7 @@ int App::run(int argc, char** argv) {
         if (orch_ && !optBudget_.empty()) claude::applyBudgetPreset(orch_->settings, claude::budgetPresetFromName(optBudget_));
         if (orch_ && !optEconomy_.empty()) {
             auto& lm = orch_->settings.localModes;
-            lm.mode = claude::economyModeFromId(optEconomy_);
+            orch_->settings.setEconomyMode(claude::economyModeFromId(optEconomy_));
             if (!optHorizon_.empty()) lm.ultraLow.pacing.horizon = optHorizon_;
             if (optMargin_ >= 0) lm.ultraLow.pacing.safetyMarginPct = optMargin_;
             if (optReserve_ >= 0) lm.ultraLow.pacing.orchestratorReservePct = optReserve_;
@@ -322,7 +322,7 @@ int App::run(int argc, char** argv) {
             orch_->settings.usagePause = optTarget_ / 100.0;
             orch_->settings.sessionShare = 1.0;  // tout le restant sous ce plafond (pas 25 % du préréglage « bas »)
         } else if (orch_ && (optPanel_ == "orchestrator:pilotage" || optPanel_ == "orchestrator:economie")) {
-            orch_->settings.localModes.mode = claude::EconomyMode::UltraLow;  // capture : panneau rempli
+            orch_->settings.setEconomyMode(claude::EconomyMode::UltraLow);  // capture : panneau rempli
             if (optPanel_ == "orchestrator:pilotage") {
                 // Pilote démarré il y a 40 min à 30 %, mesure de 55 % il y a 2 min : courbe et état visibles.
                 int64_t t = util::nowUnix();
@@ -1406,8 +1406,14 @@ void App::onModelRefused(claude::ClaudeSession& s) {
     for (auto& oc : open_)
         if (oc->session.get() == &s) pushActivity(*oc, ActivityKind::Error, "modèle " + name + " refusé");
     if (orch_ && orchManages(s.localId)) {
-        std::vector<std::string> usable = claude::usableModels(orch_->settings.allowedModels, orch_->blockedModels);
-        std::string next = claude::clampModel(s.modelRefusedName, usable);
+        std::string next = orch_->effectiveModel(s.modelRefusedName);
+        if (orch_->settings.excellence() && next.empty()) {  // jamais de repli sur un modèle inférieur
+            orch_->pause("qualité Excellence : modèle " + name + " refusé et aucun modèle Opus ou Fable utilisable. Repassez "
+                         "en « Équilibré » ou changez d'abonnement, puis reprenez");
+            saveOrchestrator();
+            toast(name + " est refusé : l'orchestrateur est en pause.", true);
+            return;
+        }
         if (claude::modelTier(next) == claude::modelTier(s.modelRefusedName) || next.empty()) next = "opus";
         // Jamais de renvoi avec le modèle qui vient d'être refusé (sinon boucle de refus à la chaîne) :
         // l'orchestrateur s'arrête et l'humain choisit.
@@ -1645,6 +1651,16 @@ bool App::sendText(OpenConversation& oc, const std::string& text, const std::vec
     if (claudeExe_.empty()) {
         toast("Claude Code introuvable : configurez son chemin (Configuration › Application).", true);
         return false;
+    }
+    // Excellence : un message écrit à la main à l'équipe ne part pas non plus sur un modèle inférieur.
+    if (claudeOnlySession(s.localId)) {
+        std::string model = orch_->effectiveModel(s.config.model);
+        if (model.empty()) {
+            toast("Qualité Excellence : Opus n'est pas utilisable avec votre abonnement. Message non envoyé.", true);
+            return false;
+        }
+        if (model != s.config.model) s.setModel(model);
+        orchPrepareAccount(oc, "claude", isOrchBrain(s.localId), model, {}, true);
     }
     // Clé API : plafond de dépenses atteint → le message attend votre choix (fenêtre « Limite de dépenses API »).
     if (!apiSendAllowed(oc, text, images, remember)) return false;

@@ -304,7 +304,12 @@ public:
             s.config.noAttribution = opt.noAttribution;
             s.dirty = true;
         }
-        app.orchPrepareAccount(*oc, opt.lane, opt.brain, opt.model, opt.avoidAccounts);
+        // Excellence : un modèle de secours plus modeste (--fallback-model) n'a pas sa place.
+        if (opt.claudeOnly && !s.config.fallbackModel.empty() && claude::modelTier(s.config.fallbackModel) < 3) {
+            s.config.fallbackModel.clear();
+            s.dirty = true;
+        }
+        app.orchPrepareAccount(*oc, opt.lane, opt.brain, opt.model, opt.avoidAccounts, opt.claudeOnly);
         if (oc->meta.status.empty() || oc->meta.status == "idea") oc->meta.status = "active";
         if (!app.sendText(*oc, text, {}, false)) return false;  // plafond de dépenses API : l'orchestrateur se met en pause
         return s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
@@ -2183,14 +2188,47 @@ void App::drawOrchestratorSettings() {
         if (ImGui::BeginTabItem("Modèles", nullptr, tabFlags(2))) {
             ImGui::PushTextWrapPos(0);
             ImGui::TextDisabled("L'orchestrateur choisit le modèle et l'effort de chaque tâche "
-                                "(« @@DELEGUER agent | modele=sonnet effort=medium »), dans les limites ci-dessous.");
+                                "(« @@DELEGUER agent | modele=%s effort=medium »), dans les limites ci-dessous.",
+                                o.settings.excellence() ? "opus" : "sonnet");
             ImGui::PopTextWrapPos();
+            {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Qualité");
+                ImGui::SameLine();
+                int q = o.settings.excellence() ? 1 : 0;
+                const char* labels[] = {"Équilibré", "Excellence"};
+                // Un mode d'économie ne se quitte pas en pleine orchestration : Excellence attend son arrêt.
+                const bool locked = o.running() && o.settings.localModes.active();
+                ImGui::BeginDisabled(locked);
+                if (ui::segmented("##quality", &q, labels, 2)) {
+                    economyOff_ = q == 1 && o.settings.localModes.active();
+                    o.settings.setQuality(q == 1 ? claude::kQualityExcellence : claude::kQualityBalanced);
+                    o.changed = true;
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Excellence : Opus au minimum pour tous, effort ajusté à chaque tâche.\n"
+                                      "Consomme le quota nettement plus vite.%s",
+                                      locked ? "\n\nArrêtez l'orchestration pour quitter le mode d'économie." : "");
+                ImGui::PushTextWrapPos(0);
+                if (o.settings.excellence()) {
+                    if (o.effectiveModel("opus").empty())
+                        ImGui::TextColored(ui::palette().err, "Opus n'est pas utilisable avec votre abonnement : rien ne "
+                                                              "sera lancé sur un modèle inférieur.");
+                    else
+                        ImGui::TextDisabled("Haiku et Sonnet sont relevés à Opus.");
+                    if (economyOff_) ImGui::TextDisabled("Mode d'économie désactivé : incompatible avec Excellence.");
+                }
+                ImGui::PopTextWrapPos();
+            }
             ImGui::TextUnformatted("Modèles autorisés");
             for (auto& m : kModels) {
                 auto& al = o.settings.allowedModels;
                 bool on = std::find(al.begin(), al.end(), m.value) != al.end();
                 ImGui::SameLine();
                 bool usable = modelUsable(m.value);
+                const bool below = o.settings.excellence() && claude::modelTier(m.value) < 3;
+                ImGui::BeginDisabled(below);
                 if (!usable) ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
                 if (ImGui::Checkbox(m.label, &on)) {
                     if (on) al.push_back(m.value);
@@ -2198,6 +2236,7 @@ void App::drawOrchestratorSettings() {
                     o.changed = true;
                 }
                 if (!usable) ImGui::PopStyleColor();
+                ImGui::EndDisabled();
                 if (!usable && ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s n'est pas utilisable avec votre abonnement (%s) : l'orchestrateur ne le choisira\n"
                                       "pas, même coché. Il prend à la place le meilleur modèle inclus.",

@@ -1203,6 +1203,20 @@ std::string clampModel(const std::string& requested, const std::vector<std::stri
     return best.empty() ? byTier.begin()->second : best;
 }
 
+std::string qualityModel(const std::string& requested, const std::string& quality, const std::vector<std::string>& allowed,
+                         const std::vector<std::string>& blocked) {
+    if (quality != kQualityExcellence) return clampModel(requested, usableModels(allowed, blocked));
+    auto has = [](const std::vector<std::string>& v, int tier) {
+        return std::any_of(v.begin(), v.end(), [&](const std::string& m) { return modelTier(m) == tier; });
+    };
+    const bool opus = !has(blocked, 3);
+    const bool fable = !has(blocked, 4) && (allowed.empty() || has(allowed, 4));
+    const int tier = modelTier(requested);
+    if (tier == 4 && fable) return requested;
+    if (opus) return tier == 3 ? requested : "opus";
+    return fable ? "fable" : "";
+}
+
 std::string clampEffort(const std::string& requested, const std::string& maxEffort) {
     int r = effortRank(requested);
     if (r == 0) return {};
@@ -1732,6 +1746,10 @@ std::string Orchestrator::applyPrepared(const json& p) {
     if (p.contains("settings") && p["settings"].is_object() && !p["settings"].empty()) {
         json full = toJson();
         full["settings"].merge_patch(p["settings"]);
+        // Des réglages préparés qui activent un mode d'économie (sans parler de qualité) quittent Excellence.
+        if (!p["settings"].contains("quality") && p["settings"].contains("localModes") &&
+            p["settings"]["localModes"].value("mode", std::string("standard")) != "standard")
+            full["settings"]["quality"] = kQualityBalanced;
         fromJson(full);
         for (auto& [k, v] : p["settings"].items()) what += (what.empty() ? "" : ", ") + k;
         what = "réglages (" + what + ")";
@@ -1822,7 +1840,7 @@ std::string Orchestrator::budgetNotes(bool brief) const {
             n += ".";
             if (settings.usagePause > 0 && settings.usagePause - quota5h_ < 0.10)
                 n += "\n**Marge faible** : il reste " + pct(std::max(0.0, settings.usagePause - quota5h_)) +
-                     " avant la pause automatique. Préfère des tâches courtes et des modèles économiques ; "
+                     " avant la pause automatique. Préfère des tâches courtes" + std::string(settings.excellence() ? "" : " et des modèles économiques") + " ; "
                      "l'orchestration reprendra seule après la réinitialisation de la fenêtre. Si rien d'utile ne tient "
                      "dans cette marge, réponds @@PAUSE (état + plan de reprise) plutôt qu'@@HUMAIN.";
         }
@@ -1831,7 +1849,9 @@ std::string Orchestrator::budgetNotes(bool brief) const {
                                     : "Budget : aucune limite fixée (dépensé : " + util::formatUsd(budgetSpentUsd()) + ").";
     }
     if (!brief)
-        n += "\nLe budget est un maximum : optimise dans tous les cas (le modèle le plus économique qui suffit à chaque tâche).";
+        n += std::string("\nLe budget est un maximum : optimise dans tous les cas (") +
+             (settings.excellence() ? "l'effort juste nécessaire" : "le modèle le plus économique qui suffit") +
+             " à chaque tâche).";
     if (brainSpentUsd > 0) {
         n += "\nToi (orchestrateur, " + (settings.brainModel.empty() ? std::string("modèle par défaut") : settings.brainModel) +
              ") : ≈ " + util::formatUsd(brainSpentUsd) + " d'équivalent API sur " + util::formatUsd(spentUsd) + " au total";
@@ -1839,16 +1859,23 @@ std::string Orchestrator::budgetNotes(bool brief) const {
         n += brief ? "." : ". Chacun de tes tours relit toute ta discussion : réponses brèves, pas de relectures inutiles.";
     }
     if (std::string oc = observedCostsNote(); !oc.empty()) n += "\n" + oc;
-    if (!lanesNote_.empty()) n += "\n" + lanesNote_;
+    if (!lanesNote_.empty() && !settings.excellence()) n += "\n" + lanesNote_;
+    if (settings.excellence()) {
+        const std::string top = effectiveModel("fable");
+        n += std::string("\nQualité Excellence : opus au minimum pour tous") +
+             (modelTier(top) == 4 && modelTier(effectiveModel("opus")) == 3 ? ", fable si nécessaire" : "") +
+             " · effort maximal : " + (settings.maxEffort.empty() ? std::string("aucun plafond") : settings.maxEffort) + ".";
+    }
     std::string models;
     for (auto& m : usableModels(settings.allowedModels, blockedModels)) models += (models.empty() ? "" : ", ") + m;
-    n += "\nModèles autorisés : " + (models.empty() ? std::string("tous") : models);
-    if (!blockedModels.empty()) {
+    if (!settings.excellence()) n += "\nModèles autorisés : " + (models.empty() ? std::string("tous") : models);
+    if (!settings.excellence() && !blockedModels.empty()) {
         std::string b;
         for (auto& m : blockedModels) b += (b.empty() ? "" : ", ") + m;
         n += " (hors abonnement de l'utilisateur, ne pas demander : " + b + ")";
     }
-    n += " · effort maximal : " + (settings.maxEffort.empty() ? std::string("aucun plafond") : settings.maxEffort) + ".";
+    if (!settings.excellence())
+        n += " · effort maximal : " + (settings.maxEffort.empty() ? std::string("aucun plafond") : settings.maxEffort) + ".";
     double tol = tolerance();
     if (f >= 0 && tol > 0 && !brief)
         n += "\nTolérance : la cible peut être dépassée de " + pct(tol) + " du budget pour terminer proprement ; ne bâcle "
@@ -1863,7 +1890,7 @@ std::string Orchestrator::budgetNotes(bool brief) const {
     } else if (f >= 0.75) {
         n += "\n\n**Phase finale** : environ " + pct(std::max(0.0, 1.0 - f)) + " du budget avant la cible. Réduis le "
              "périmètre plutôt que la qualité : termine proprement ce qui est commencé, ne délègue que l'essentiel, "
-             "préfère les modèles économiques, et prévois de conclure (@@TERMINE)" +
+             "" + std::string(settings.excellence() ? "baisse l'effort" : "préfère les modèles économiques") + ", et prévois de conclure (@@TERMINE)" +
              (tol > 0 ? std::string(" — une marge de ") + pct(tol) + " au-delà de la cible permet de finir sans te précipiter."
                       : std::string(" avant l'épuisement."));
     }
@@ -1913,6 +1940,51 @@ int64_t Orchestrator::cacheTtlSeconds(bool brain) const {
     if (settings.cacheTtlMinutes > 0) return (int64_t)settings.cacheTtlMinutes * 60;
     return subscription || (brain && settings.brainLongCache) ? 55 * 60 : 4 * 60;
 }
+
+namespace {
+
+// Consignes du cerveau en Excellence : mêmes consignes, où tout conseil de modèle plus modeste est remplacé. Un test
+// vérifie qu'aucune mention de ces modèles ne subsiste.
+std::string excellencePrompt(std::string p) {
+    const std::string section = "## Choisir le modèle et l'effort de chaque tâche\n";
+    const size_t from = p.find(section), to = p.find("## Économie de contexte");
+    if (from != std::string::npos && to != std::string::npos && to > from)
+        p.replace(from, to - from,
+                  section +
+                      "Qualité **Excellence** demandée par l'humain : chaque agent, super agent et toi-même tournez en Opus "
+                      "au minimum (ClaudeDesk relève tout modèle inférieur). Indique « | modele=… effort=… » à CHAQUE "
+                      "délégation :\n"
+                      "- opus par défaut ;\n"
+                      "- effort low ou medium pour le mécanique (renommage, documentation, mise en forme, vérification simple) "
+                      "et l'exécution d'un plan établi ;\n"
+                      "- effort high pour la conception, l'architecture et le débogage ;\n"
+                      "- fable (s'il figure parmi les modèles autorisés) ou effort xhigh seulement si nécessaire.\n"
+                      "La qualité passe avant l'économie ; le budget reste un plafond : ne lance que le travail utile.\n\n");
+    static const std::pair<const char*, const char*> kSwaps[] = {
+        {"(souvent haiku, effort low : ", "(effort low : "},
+        {"modele=sonnet apres=02", "modele=opus apres=02"},
+        {"@@CERVEAU modele=<sonnet|opus|…>", "@@CERVEAU modele=<opus|fable>"},
+        {"(synchroniser, committer, pousser, relayer des comptes rendus, attendre), passe sur sonnet ; reviens sur opus pour "
+         "concevoir, arbitrer ou diagnostiquer.",
+         "(synchroniser, committer, pousser, relayer des comptes rendus, attendre), baisse ton effort ; remonte-le pour "
+         "concevoir, arbitrer ou diagnostiquer."},
+        {"sur son modèle (sonnet par défaut) plutôt que sur le tien.", "à son effort plutôt qu'au tien."},
+        {"sonnet/medium suffit le plus souvent, opus si la mission", "opus/medium suffit le plus souvent, effort high si la mission"},
+        {"@@DELEGUER <nom exact de l'agent> | modele=<haiku|sonnet|opus|fable>", "@@DELEGUER <nom exact de l'agent> | modele=<opus|fable>"},
+        {"petites tâches mécaniques sur un agent déjà réglé sur haiku plutôt que de basculer un agent sonnet très chargé.\n"
+         "  Pour du code, organise l'équipe en conséquence : les tests d'abord (sonnet), puis l'implémentation par un agent\n"
+         "  réglé sur haiku.",
+         "petites tâches sur un agent déjà réglé au bon effort plutôt que de basculer un agent très chargé.\n"
+         "  Pour du code : les tests d'abord, puis l'implémentation."},
+        {"« @@DELEGUER 02 Mine | modele=haiku", "« @@DELEGUER 02 Mine | modele=opus"},
+        {"modele=sonnet branche=exp/tuiles", "modele=opus branche=exp/tuiles"},
+        {"à UN seul agent (haiku, effort low)", "à UN seul agent (effort low)"},
+    };
+    for (auto& [from_, to_] : kSwaps) util::replaceAll(p, from_, to_);
+    return p;
+}
+
+}  // namespace
 
 std::string Orchestrator::brainPrompt() const {
     std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
@@ -2052,7 +2124,7 @@ std::string Orchestrator::brainPrompt() const {
                   : std::string(" Pendant qu'elle tourne, ne confie à personne une tâche qui modifie ce qu'elle "
                                 "utilise."));
     p += localModesBrainRules(settings.localModes);
-    return p;
+    return settings.excellence() ? excellencePrompt(std::move(p)) : p;
 }
 
 std::string Orchestrator::economyReport(OrchestratorHost& h) const {
@@ -2780,8 +2852,11 @@ std::string Orchestrator::progressSection(int64_t now) const {
     if (!unchosen.empty())
         r += "**Rappel** : tu n'as pas choisi de modèle pour " + unchosen + " — le défaut des agents (" +
              (settings.defaultWorkerModel.empty() ? std::string("celui de leur conversation") : settings.defaultWorkerModel) +
-             ") a été appliqué. Indique « | modele=… effort=… » à CHAQUE délégation : haiku pour la mécanique et le code "
-             "vérifiable par des tests, sonnet pour les tests, les interfaces et le non vérifiable, opus pour le difficile (conception, débogage, sujets mal connus).\n\n";
+             ") a été appliqué. Indique « | modele=… effort=… » à CHAQUE délégation : " +
+             (settings.excellence()
+                  ? "opus, effort low ou medium pour le mécanique, high pour la conception et le débogage.\n\n"
+                  : "haiku pour la mécanique et le code vérifiable par des tests, sonnet pour les tests, les interfaces et "
+                    "le non vérifiable, opus pour le difficile (conception, débogage, sujets mal connus).\n\n");
     std::string running;
     for (auto& t : tasks) {
         if (t.done) continue;
@@ -3019,8 +3094,13 @@ bool Orchestrator::start(OrchestratorHost& h) {
 }
 
 bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
-    SendOptions opt{brainPermissionMode(), clampModel(settings.brainModel, usableModels(settings.allowedModels, blockedModels)),
-                    clampEffort(settings.brainEffort, settings.maxEffort), settings.leanAgents};
+    if (pauseIfNoQualityModel(h)) {  // le message est gardé : resume() le renverra
+        lastBrainMessage_ = msg;
+        brainTurnsAtSend_ = h.status(brainConvId).turns;
+        resumeState_ = OrchState::Thinking;
+        return true;
+    }
+    SendOptions opt{brainPermissionMode(), brainModelNow(), brainEffortNow(), settings.leanAgents};
     opt.brain = true;
     opt.noAttribution = settings.noAttribution;
     // Avant d'écrire au cerveau : s'il est trop chargé, ou froid (cache expiré pendant que l'équipe travaillait ou
@@ -3056,11 +3136,20 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
         text = "## Consigne de l'humain, préparée pour cette session\n" + preparedNote_ + "\n\n---\n\n" + text;
         preparedNote_.clear();
     }
+    // Qualité changée en cours d'orchestration : le cerveau l'apprend avec ce message.
+    if (st.turns > 0 && (qualityTold_.empty() ? std::string(kQualityBalanced) : qualityTold_) != settings.quality)
+        text += settings.excellence()
+                    ? "\n\n_(Qualité « Excellence » activée par l'humain : désormais opus au minimum pour toi et toute "
+                      "l'équipe, effort ajusté à chaque tâche. Les consignes précédentes de choix d'un modèle plus "
+                      "économique ne valent plus.)_"
+                    : "\n\n_(Qualité « Équilibré » rétablie par l'humain : reprends le choix du modèle le plus économique "
+                      "qui suffit à chaque tâche.)_";
+    qualityTold_ = settings.quality;
     brainTurnsAtSend_ = st.turns;
     brainCostAtSend_ = st.costUsd;
     lastBrainMessage_ = text;
     brainHumanNotified_ = false;
-    if (!h.send(brainConvId, text, opt)) {
+    if (!sendTo(h, brainConvId, text, opt)) {
         pauseFrom(OrchState::Thinking, "envoi impossible à l'orchestrateur (Claude Code introuvable ?)", &h);
         return false;
     }
@@ -3068,6 +3157,34 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     state = OrchState::Thinking;
     changed = true;
     return true;
+}
+
+std::string Orchestrator::brainModelNow() const {
+    return effectiveModel(settings.excellence() && !excellenceBrainModel.empty() ? excellenceBrainModel : settings.brainModel);
+}
+
+std::string Orchestrator::brainEffortNow() const {
+    return clampEffort(settings.excellence() && !excellenceBrainEffort.empty() ? excellenceBrainEffort : settings.brainEffort,
+                       settings.maxEffort);
+}
+
+bool Orchestrator::pauseIfNoQualityModel(OrchestratorHost& h) {
+    if (!settings.excellence() || !effectiveModel("opus").empty()) return false;
+    if (state != OrchState::Paused)
+        pauseFrom(state, "qualité Excellence impossible : Opus n'est pas utilisable avec votre abonnement. Rien n'est lancé "
+                         "sur un modèle inférieur ; repassez en « Équilibré » ou changez d'abonnement, puis reprenez",
+                  &h);
+    return true;
+}
+
+bool Orchestrator::sendTo(OrchestratorHost& h, const std::string& convId, const std::string& text, SendOptions opt) {
+    if (settings.excellence()) {
+        opt.model = effectiveModel(opt.model);
+        if (opt.model.empty()) return false;
+        opt.lane = "claude";
+        opt.claudeOnly = true;
+    }
+    return h.send(convId, text, opt);
 }
 
 bool Orchestrator::answerHuman(OrchestratorHost& h, const std::string& answer) {
@@ -3726,12 +3843,17 @@ void Orchestrator::applyBrainSwitch(OrchestratorHost& h, const Directives& d) {
         teamNotes_.push_back("@@CERVEAU ignoré : ton modèle est fixé par l'humain pour cette orchestration.");
         return;
     }
-    std::string m = d.brainModel.empty() ? settings.brainModel
-                                         : clampModel(d.brainModel, usableModels(settings.allowedModels, blockedModels));
-    std::string e = d.brainEffort.empty() ? settings.brainEffort : clampEffort(d.brainEffort, settings.maxEffort);
-    if (m == settings.brainModel && e == settings.brainEffort) return;
-    settings.brainModel = m;
-    settings.brainEffort = e;
+    const bool top = settings.excellence();
+    std::string& model = top ? excellenceBrainModel : settings.brainModel;
+    std::string& effort = top ? excellenceBrainEffort : settings.brainEffort;
+    const std::string current = top ? brainModelNow() : settings.brainModel;
+    const std::string currentEffort = top ? brainEffortNow() : settings.brainEffort;
+    std::string m = d.brainModel.empty() ? current : effectiveModel(d.brainModel);
+    std::string e = d.brainEffort.empty() ? currentEffort : clampEffort(d.brainEffort, settings.maxEffort);
+    if (m.empty() && top) return;  // rien d'utilisable : le prochain envoi met en pause
+    if (m == current && e == currentEffort) return;
+    model = m;
+    effort = e;
     changed = true;
     addLog(&h, "Orchestrateur : passe sur " + (m.empty() ? std::string("le modèle par défaut") : m) +
                    (e.empty() ? std::string() : " · " + e) +
@@ -4447,7 +4569,11 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         // Modèle / effort : demande du cerveau, sinon défauts, dans les limites autorisées.
         std::string wantModel = !t.model.empty() ? t.model : t.mission ? settings.superModel : settings.defaultWorkerModel;
         std::string wantEffort = !t.effort.empty() ? t.effort : t.mission ? settings.superEffort : settings.defaultWorkerEffort;
-        std::string model = clampModel(wantModel, usableModels(settings.allowedModels, blockedModels));
+        if (pauseIfNoQualityModel(h)) {
+            waitAll("Opus indisponible (qualité Excellence)");
+            return;
+        }
+        std::string model = effectiveModel(wantModel);
         std::string effort = clampEffort(wantEffort, settings.maxEffort);
         // Ultra low : Claude (opus, sonnet) donne les consignes, le local écrit ; le pilote étale la consommation de
         // Claude sur la fenêtre de 5 h. Une délégation ordinaire (hors escalade vérifiée, déjà dosée par routeUltra)
@@ -4479,7 +4605,9 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             st = h.status(id);
         }
         if (!t.model.empty() && model != t.model)
-            addLog(&h, t.agent + " : modèle « " + t.model + " » non autorisé, remplacé par « " + model + " ».");
+            addLog(&h, t.agent + " : modèle « " + t.model + " » " +
+                           (settings.excellence() ? "écarté (qualité Excellence)" : "non autorisé") + ", remplacé par « " +
+                           model + " ».");
         t.model = model;
         t.effort = effort;
         t.convId = id;
@@ -4535,7 +4663,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             t.effort = effort;
             opt = superSendOptions(t);
         }
-        if (!h.send(id, msg, opt)) {
+        if (!sendTo(h, id, msg, opt)) {
             t.done = t.failed = true;
             t.report = "Envoi impossible (Claude Code introuvable ?).";
             addLog(&h, t.agent + " : envoi impossible.", true);
@@ -4681,7 +4809,7 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
                                "` pour retrouver cet état, reproduis l'échec, corrige, puis vérifie.") +
                     "\nNe committe pas et ne change pas de branche : ClaudeDesk conclut le merge et refait l'intégration. "
                     "Termine par le compte rendu : **Fait**, **Vérifié**, **Fichiers**, **Reste / bloquant**.";
-                if (!h.send(t.convId, msg,
+                if (!sendTo(h, t.convId, msg,
                             SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane})) {
                     finishTask(true, "**Intégration : ÉCHEC** — correction impossible à envoyer à l'agent.");
                     break;
@@ -4786,7 +4914,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
                               "sans la relancer, en UNE commande qui attend elle-même (boucle sur son fichier de sortie, "
                               "avec un délai maximal), puis termine par le compte rendu demandé : **Fait**, **Vérifié**, "
                               "**Fichiers**, **Reste / bloquant**.";
-            if (h.send(t.convId, msg,
+            if (sendTo(h, t.convId, msg,
                        SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane})) {
                 t.turnsAtSend = st.turns;
                 addLog(&h, "↻ " + t.agent + " a rendu la main avant la fin de sa commande en arrière-plan : "
@@ -4816,7 +4944,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
                                   "rien changer d'autre, puis rends de nouveau ton compte rendu complet, au même format.";
                 SendOptions opt{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane};
                 opt.noAttribution = settings.noAttribution;
-                if (h.send(t.convId, msg, opt)) {
+                if (sendTo(h, t.convId, msg, opt)) {
                     t.turnsAtSend = st.turns;
                     addLog(&h, "✎ " + t.agent + " : traces de pilotage dans ses fichiers, renvoyé pour les retirer (" +
                                    std::to_string(t.traces.size()) + ").");
@@ -5059,7 +5187,7 @@ bool Orchestrator::retryEmptyReport(OrchestratorHost& h, OrchTask& t, const Part
               "finie, termine-la ; puis rends le compte rendu demandé : **Fait**, **Vérifié** (preuve), **Fichiers**, "
               "**Reste / bloquant**.";
     }
-    if (!h.send(t.convId, msg, opt)) return false;
+    if (!sendTo(h, t.convId, msg, opt)) return false;
     t.turnsAtSend = st.turns;
     addLog(&h, "↻ " + t.agent + " : compte rendu " + (empty ? "vide" : "sans aucune commande") + ", relancé" +
                    (st.freeAccount ? " sur Claude" : "") + " (sans passer par l'orchestrateur).");
@@ -5596,6 +5724,7 @@ json Orchestrator::toJson() const {
               {"reportMaxChars", s.reportMaxChars},
               {"maxCallsPerTask", s.maxCallsPerTask},
               {"taskContextLimit", s.taskContextLimit},
+              {"quality", s.quality},
               {"allowedModels", s.allowedModels},
               {"maxEffort", s.maxEffort},
               {"defaultWorkerModel", s.defaultWorkerModel},
@@ -5649,6 +5778,9 @@ json Orchestrator::toJson() const {
             {"pendingAgents", ja},
             {"teamNotes", teamNotes_},
             {"preparedNote", preparedNote_},
+            {"qualityTold", qualityTold_},
+            {"excellenceBrainModel", excellenceBrainModel},
+            {"excellenceBrainEffort", excellenceBrainEffort},
             {"localTaskTypes", localTaskTypes},
             {"localTaskDone", localTaskDone},
             {"brainTurnsAtSend", brainTurnsAtSend_},
@@ -5741,6 +5873,8 @@ void Orchestrator::fromJson(const json& j) {
         for (auto& m : s["allowedModels"])
             if (m.is_string()) st.allowedModels.push_back(m.get<std::string>());
     }
+    // Valeur absente, inconnue ou d'un autre type : équilibré.
+    st.quality = s.contains("quality") && s["quality"] == kQualityExcellence ? kQualityExcellence : kQualityBalanced;
     st.maxEffort = s.value("maxEffort", st.maxEffort);
     st.defaultWorkerModel = s.value("defaultWorkerModel", st.defaultWorkerModel);
     st.defaultWorkerEffort = s.value("defaultWorkerEffort", st.defaultWorkerEffort);
@@ -5760,6 +5894,7 @@ void Orchestrator::fromJson(const json& j) {
     st.contextFileWarnKb = s.value("contextFileWarnKb", st.contextFileWarnKb);
     st.retryEmptyReports = s.value("retryEmptyReports", st.retryEmptyReports);
     if (s.contains("localModes")) st.localModes.fromJson(s["localModes"]);
+    st.setQuality(st.quality);  // Excellence et mode d'économie ne coexistent pas
     if (s.contains("isolation")) st.isolation = isolationFromJson(s["isolation"]);
 
     state = stateFromKey(j.value("state", std::string("idle")));
@@ -5957,6 +6092,9 @@ void Orchestrator::fromJson(const json& j) {
     brainCostAtSend_ = j.value("brainCostAtSend", 0.0);
     lastBrainMessage_ = j.value("lastBrainMessage", std::string());
     preparedNote_ = j.value("preparedNote", std::string());
+    qualityTold_ = j.value("qualityTold", std::string());
+    excellenceBrainModel = j.value("excellenceBrainModel", std::string());
+    excellenceBrainEffort = j.value("excellenceBrainEffort", std::string());
     nudges_ = j.value("nudges", 0);
     finalRequested_ = j.value("finalRequested", false);
     usageWindow_ = j.value("usageWindow", std::string());
