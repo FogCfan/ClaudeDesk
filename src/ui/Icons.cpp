@@ -15,12 +15,7 @@ namespace ui {
 
 namespace {
 
-bool lightTheme() {
-    ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
-    return bg.x * 0.3f + bg.y * 0.59f + bg.z * 0.11f > 0.5f;
-}
-
-ImVec4 pick(ImVec4 dark, ImVec4 light) { return lightTheme() ? light : dark; }
+ImVec4 themed(Rgb c) { return ImVec4(c.r / 255.f, c.g / 255.f, c.b / 255.f, 1.0f); }
 
 ImU32 darker(ImU32 c, float k) {
     ImVec4 v = ImGui::ColorConvertU32ToFloat4(c);
@@ -36,31 +31,31 @@ ImVec4 iconColor(Icon icon) {
     switch (icon) {
         case Icon::Project: return palette().accent;
         case Icon::Folder:
-        case Icon::FolderOpen: return pick(ImVec4(0.86f, 0.71f, 0.42f, 1), ImVec4(0.78f, 0.58f, 0.18f, 1));
-        case Icon::Agent: return pick(ImVec4(0.38f, 0.80f, 0.66f, 1), ImVec4(0.10f, 0.58f, 0.46f, 1));
+        case Icon::FolderOpen: return themed(themeRgb().iconFolder);
+        case Icon::Agent: return themed(themeRgb().iconAgent);
         case Icon::Orchestrator: return palette().accent;
-        case Icon::Chat: return pick(ImVec4(0.52f, 0.66f, 0.96f, 1), ImVec4(0.22f, 0.42f, 0.86f, 1));
-        case Icon::WorkDir: return pick(ImVec4(0.62f, 0.62f, 0.68f, 1), ImVec4(0.42f, 0.42f, 0.48f, 1));
-        case Icon::File: return pick(ImVec4(0.70f, 0.70f, 0.72f, 1), ImVec4(0.45f, 0.45f, 0.48f, 1));
-        case Icon::FileCode: return pick(ImVec4(0.40f, 0.64f, 0.96f, 1), ImVec4(0.16f, 0.40f, 0.80f, 1));
-        case Icon::FileText: return pick(ImVec4(0.80f, 0.80f, 0.84f, 1), ImVec4(0.40f, 0.40f, 0.46f, 1));
-        case Icon::FileData: return pick(ImVec4(0.92f, 0.78f, 0.30f, 1), ImVec4(0.72f, 0.54f, 0.04f, 1));
-        case Icon::FileImage: return pick(ImVec4(0.72f, 0.52f, 0.92f, 1), ImVec4(0.52f, 0.28f, 0.76f, 1));
-        case Icon::FilePdf: return pick(ImVec4(0.92f, 0.42f, 0.40f, 1), ImVec4(0.78f, 0.20f, 0.18f, 1));
-        case Icon::FileAudio: return pick(ImVec4(0.38f, 0.80f, 0.72f, 1), ImVec4(0.08f, 0.55f, 0.50f, 1));
-        case Icon::FileVideo: return pick(ImVec4(0.72f, 0.52f, 0.92f, 1), ImVec4(0.52f, 0.28f, 0.76f, 1));
+        case Icon::Chat: return themed(themeRgb().iconChat);
+        case Icon::WorkDir: return themed(themeRgb().iconWorkDir);
+        case Icon::File: return themed(themeRgb().iconFile);
+        case Icon::FileCode: return themed(themeRgb().iconCode);
+        case Icon::FileText: return themed(themeRgb().iconText);
+        case Icon::FileData: return themed(themeRgb().iconData);
+        case Icon::FileImage: return themed(themeRgb().iconImage);
+        case Icon::FilePdf: return themed(themeRgb().iconPdf);
+        case Icon::FileAudio: return themed(themeRgb().iconAudio);
+        case Icon::FileVideo: return themed(themeRgb().iconImage);
         case Icon::Trash: return palette().dim;
         case Icon::History: return palette().dim;
         case Icon::Send:
         case Icon::Mic:
         case Icon::Stop: return ImGui::GetStyleColorVec4(ImGuiCol_Text);
         case Icon::KindAuto: return palette().accent;
-        case Icon::KindSoftware: return pick(ImVec4(0.40f, 0.64f, 0.96f, 1), ImVec4(0.16f, 0.40f, 0.80f, 1));
-        case Icon::KindConcept: return pick(ImVec4(0.96f, 0.80f, 0.30f, 1), ImVec4(0.78f, 0.56f, 0.02f, 1));
-        case Icon::KindData: return pick(ImVec4(0.38f, 0.80f, 0.66f, 1), ImVec4(0.10f, 0.58f, 0.46f, 1));
-        case Icon::KindDocument: return pick(ImVec4(0.92f, 0.52f, 0.46f, 1), ImVec4(0.74f, 0.26f, 0.20f, 1));
-        case Icon::KindHybrid: return pick(ImVec4(0.72f, 0.56f, 0.94f, 1), ImVec4(0.50f, 0.30f, 0.78f, 1));
-        case Icon::KindQuestion: return pick(ImVec4(0.52f, 0.66f, 0.96f, 1), ImVec4(0.22f, 0.42f, 0.86f, 1));
+        case Icon::KindSoftware: return themed(themeRgb().iconCode);
+        case Icon::KindConcept: return themed(themeRgb().iconConcept);
+        case Icon::KindData: return themed(themeRgb().iconAgent);
+        case Icon::KindDocument: return themed(themeRgb().iconDocument);
+        case Icon::KindHybrid: return themed(themeRgb().iconHybrid);
+        case Icon::KindQuestion: return themed(themeRgb().iconChat);
     }
     return palette().dim;
 }

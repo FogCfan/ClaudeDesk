@@ -79,10 +79,11 @@ void App::drawLocalModesChoice(bool settingsLink) {
     const char* labels[] = {"Standard", "Slow", "Ultra low"};
     ImGui::BeginDisabled(orch_->running());
     if (ui::segmented("##econ", &mode, labels, 3)) {
-        lm.mode = (claude::EconomyMode)mode;
+        orch_->settings.setEconomyMode((claude::EconomyMode)mode);
         orch_->changed = true;
     }
     ImGui::EndDisabled();
+    if (orch_->settings.excellence()) ui::sideNote("Qualité Excellence active : choisir Slow ou Ultra low la désactive.");
     if (lm.active() && settingsLink) {
         ImGui::SameLine();
         if (ui::chip("Réglages ▸")) {

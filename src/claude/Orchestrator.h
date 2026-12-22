@@ -212,6 +212,14 @@ std::string clampModel(const std::string& requested, const std::vector<std::stri
 // Modèles autorisés moins ceux que le compte ne peut pas utiliser (familles : « fable »…). Jamais vide : si rien ne
 // reste, la liste autorisée telle quelle.
 std::vector<std::string> usableModels(const std::vector<std::string>& allowed, const std::vector<std::string>& blocked);
+// Qualité d'une orchestration : « balanced » (défaut) ou « excellence » (Opus au minimum pour tous les participants).
+inline constexpr const char* kQualityBalanced = "balanced";
+inline constexpr const char* kQualityExcellence = "excellence";
+// Modèle effectif d'un participant, seul endroit où il se décide. Équilibré : clampModel sur les modèles utilisables.
+// Excellence : opus au minimum, même hors de la liste permise ; fable seulement s'il y figure et n'est pas bloqué.
+// "" = aucun modèle de ce niveau n'est utilisable : ne rien envoyer.
+std::string qualityModel(const std::string& requested, const std::string& quality, const std::vector<std::string>& allowed,
+                         const std::vector<std::string>& blocked);
 // Plafonne l'effort (low < medium < high < xhigh < max) ; inconnu -> "".
 std::string clampEffort(const std::string& requested, const std::string& maxEffort);
 
@@ -275,6 +283,8 @@ struct SendOptions {
     bool coordinator = false;
     std::vector<std::string> tools;       // outils autorisés (vide = tous)
     std::vector<std::string> allowRules;  // règles toujours permises (--allowedTools)
+    // Qualité « Excellence » : modèle Claude Opus ou Fable imposé (aucun autre fournisseur), sous-agents compris.
+    bool claudeOnly = false;
 };
 
 class OrchestratorHost {
@@ -431,6 +441,9 @@ struct OrchestratorSettings {
     double toleranceEnd = -1;
 
     // Modèles
+    // Qualité : indépendante du niveau de budget et des modèles permis (voir qualityModel). Incompatible avec les modes
+    // d'économie locaux : passer par setQuality / setEconomyMode.
+    std::string quality = kQualityBalanced;
     std::vector<std::string> allowedModels = {"haiku", "sonnet", "opus", "fable"};
     std::string maxEffort;             // plafond d'effort ("" = aucun)
     std::string defaultWorkerModel;    // si le cerveau n'en précise pas ("" = celui de la conversation)
@@ -516,6 +529,15 @@ struct OrchestratorSettings {
     // Modes d'économie (standard, slow, ultra_low) : voie locale, vérification, escalade, pilotage du quota.
     // « standard » (défaut) = comportement historique, rien ne change (docs/local-modes/01-plan.md).
     LocalModesSettings localModes;
+    bool excellence() const { return quality == kQualityExcellence; }
+    void setQuality(const std::string& q) {
+        quality = q == kQualityExcellence ? kQualityExcellence : kQualityBalanced;
+        if (excellence()) localModes.mode = EconomyMode::Standard;
+    }
+    void setEconomyMode(EconomyMode m) {
+        localModes.mode = m;
+        if (m != EconomyMode::Standard) quality = kQualityBalanced;
+    }
 };
 
 // Raison de repartir d'une conversation neuve avant d'envoyer un message ("" = inutile).
@@ -716,6 +738,15 @@ public:
     // Familles de modèles que le compte ne peut pas utiliser (ex. « fable » avec Pro), tenues à jour par l'hôte :
     // jamais confiées à un agent ni au cerveau (voir usableModels).
     std::vector<std::string> blockedModels;
+    // Modèle effectif selon les réglages (qualité, modèles permis, modèles bloqués) ; "" = rien d'utilisable.
+    std::string effectiveModel(const std::string& requested) const {
+        return qualityModel(requested, settings.quality, settings.allowedModels, blockedModels);
+    }
+    // Choix de l'orchestrateur sur lui-même (@@CERVEAU) en Excellence : gardés à part des réglages, pour que revenir en
+    // Équilibré les rende tels quels.
+    std::string excellenceBrainModel, excellenceBrainEffort;
+    std::string brainModelNow() const;   // modèle effectif du prochain message au cerveau
+    std::string brainEffortNow() const;
     std::string brainConvId;
     std::map<std::string, std::string> agentConv;  // agent -> conversation utilisée
     std::vector<OrchTask> tasks;                   // tâches en cours, en file, ou terminées pas encore traitées par le cerveau
@@ -943,6 +974,10 @@ private:
     std::string superProtocol(OrchestratorHost& h, const SuperAgentDef& def) const;
     std::string superReport(OrchestratorHost& h, OrchTask& m, bool partial);
     SendOptions superSendOptions(const OrchTask& m) const;
+    // Seul point d'envoi à une conversation : applique la qualité demandée (modèle, compte Claude).
+    bool sendTo(OrchestratorHost& h, const std::string& convId, const std::string& text, SendOptions opt);
+    // Excellence sans modèle utilisable : pause avec la raison. Vrai = rien ne doit partir.
+    bool pauseIfNoQualityModel(OrchestratorHost& h);
     // Tâche tirée d'une délégation (champs communs au cerveau et aux super agents).
     static OrchTask taskFrom(const Delegation& del, int cycle);
     std::vector<OrchTask> spawned_;  // sous-tâches créées pendant un parcours de `tasks`, ajoutées après lui
@@ -1023,6 +1058,7 @@ private:
     int64_t limitUntil_ = 0;   // limite d'usage atteinte (refus reçu) : pas de reprise avant cette date
     // Dernier état connu du quota (pour informer le cerveau)
     double quota5h_ = -1, quota7d_ = -1;
+    std::string qualityTold_;  // dernière qualité annoncée au cerveau
     std::string lanesNote_;  // comptes d'IA disponibles (OrchestratorHost::lanesNote), relevé avec le quota
     int64_t reset5h_ = 0, snapNow_ = 0;
     void snapshotQuota(OrchestratorHost& h);

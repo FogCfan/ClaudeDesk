@@ -97,7 +97,7 @@ OrchTask Orchestrator::taskFrom(const Delegation& del, int cycle) {
 SendOptions Orchestrator::superSendOptions(const OrchTask& m) const {
     SendOptions o;
     o.permissionMode = brainPermissionMode();
-    o.model = m.model;
+    o.model = effectiveModel(m.model);
     o.effort = m.effort;
     o.lean = settings.leanAgents;
     o.lane = m.lane;
@@ -120,7 +120,8 @@ std::string Orchestrator::superProtocol(OrchestratorHost& h, const SuperAgentDef
     std::string p = "## Ta sous-équipe\n" + team +
                     "\nTu ne diriges QU'ELLE : une tâche pour un autre agent est refusée (l'orchestrateur s'en charge).\n\n";
     p += "## Protocole (ClaudeDesk lit la fin de chacune de tes réponses)\n"
-         "@@DELEGUER <nom exact d'un membre> | modele=haiku|sonnet|opus effort=low|medium|high\n"
+         "@@DELEGUER <nom exact d'un membre> | modele=" +
+         std::string(settings.excellence() ? "opus" : "haiku|sonnet|opus") + " effort=low|medium|high\n"
          "<tâche autonome : contexte utile, fichiers concernés, critère de fin VÉRIFIABLE>\n"
          "@@FIN\n"
          "Plusieurs blocs = tâches en parallèle (" + std::to_string(std::max(1, settings.maxParallel)) +
@@ -140,8 +141,11 @@ std::string Orchestrator::superProtocol(OrchestratorHost& h, const SuperAgentDef
          "compte rendu montre un défaut, renvoie une correction ciblée au même membre plutôt que de tout refaire.\n"
          "- Vérifie avant de conclure : ce qui est annoncé fait doit être vérifié (tests, relecture, mesure), par le "
          "membre ou par un autre.\n"
-         "- Économie : haiku pour le mécanique et le code couvert par des tests, sonnet pour le courant, opus seulement "
-         "pour le difficile ; effort medium par défaut. Indique « | modele=… effort=… » à chaque délégation.\n"
+         + std::string(settings.excellence()
+             ? "- Qualité Excellence : opus pour tous ; effort low ou medium pour le mécanique, high pour la conception "
+               "et le débogage. Indique « | modele=… effort=… » à chaque délégation.\n"
+             : "- Économie : haiku pour le mécanique et le code couvert par des tests, sonnet pour le courant, opus seulement "
+               "pour le difficile ; effort medium par défaut. Indique « | modele=… effort=… » à chaque délégation.\n") +
          "- Au plus " + std::to_string(std::max(1, settings.superMaxRounds)) +
          " séries de comptes rendus pour cette mission : au-delà, tu devras conclure. Si la mission s'avère bien plus "
          "grosse que prévu, livre une étape propre et conclus : l'orchestrateur redécoupera.";
@@ -168,7 +172,7 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
     if (st.busy) return false;
     std::string msg = text;
     // Conversation trop chargée ou froide : il repart d'une conversation neuve, qui doit réapprendre sa mission.
-    if (std::string why = rotationReasonFor(st, m.convId, h.now(), m.model, m.effort); !why.empty()) {
+    if (std::string why = rotationReasonFor(st, m.convId, h.now(), effectiveModel(m.model), m.effort); !why.empty()) {
         std::string nid = h.rotate(m.agent, m.convId);
         if (nid.empty()) return false;  // récap en cours
         addLog(&h, "↻ " + m.agent + " (super agent) : contexte allégé (récap + nouvelle conversation) — " + why + ".");
@@ -181,7 +185,7 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
         msg += "\n\n**Remarques de ClaudeDesk**\n" + m.superNote;
         m.superNote.clear();
     }
-    if (!h.send(m.convId, msg, superSendOptions(m))) {
+    if (!sendTo(h, m.convId, msg, superSendOptions(m))) {
         endMission(h, m, "Envoi impossible au super agent (Claude Code introuvable ?).", true);
         return true;
     }

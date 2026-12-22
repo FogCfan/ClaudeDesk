@@ -166,6 +166,10 @@ bool App::folderConfidential(const ws::Folder* f) const {
     return p && p->confidential;
 }
 
+bool App::claudeOnlySession(const std::string& id) const {
+    return orch_ && orch_->settings.excellence() && isOrchConversation(id);
+}
+
 prov::RouteRequest App::routeRequestFor(const OpenConversation& oc) const {
     const auto& s = *oc.session;
     prov::RouteRequest r;
@@ -175,6 +179,7 @@ prov::RouteRequest App::routeRequestFor(const OpenConversation& oc) const {
     r.contextTokens = s.stats.contextTokens;
     ws::Folder* f = const_cast<App*>(this)->folderOf(oc);
     r.sensitive = folderConfidential(f);
+    if (claudeOnlySession(s.localId)) r.lane = "claude";
     return r;
 }
 
@@ -186,7 +191,23 @@ std::vector<claude::EnvOverride> App::sessionEnvironment(claude::ClaudeSession& 
     prov::RouteDecision d;
     auto it = sessionRoutes_.find(s.localId);
     const std::string& acc = s.config.account;
-    if (it != sessionRoutes_.end() && (acc.empty() || it->second.account == acc)) {
+    // Excellence : seuls les comptes Claude servent l'orchestration, même si un autre compte a été choisi à la main.
+    const bool top = claudeOnlySession(s.localId);
+    auto isClaude = [&](const std::string& id) {
+        if (id == prov::kDefaultClaudeAccount) return true;
+        const prov::Account* a = hub_.book().find(id);
+        return a && a->isClaude();
+    };
+    if (top && !(it != sessionRoutes_.end() && !it->second.viaGateway && isClaude(it->second.account) &&
+                 (acc.empty() || !isClaude(acc) || it->second.account == acc))) {
+        if (!acc.empty() && isClaude(acc)) d = hub_.decisionFor(acc);
+        else {
+            prov::RouteRequest r = oc ? routeRequestFor(*oc) : prov::RouteRequest{};
+            r.lane = "claude";
+            d = hub_.route(r, t);
+        }
+        sessionRoutes_[s.localId] = d;
+    } else if (it != sessionRoutes_.end() && (top || acc.empty() || it->second.account == acc)) {
         d = it->second;  // décision déjà prise (orchestrateur, ou démarrage précédent)
     } else if (acc.empty()) {
         prov::RouteRequest r = oc ? routeRequestFor(*oc) : prov::RouteRequest{};
@@ -209,6 +230,17 @@ std::vector<claude::EnvOverride> App::sessionEnvironment(claude::ClaudeSession& 
     if (apiBilling() && d.account == prov::kDefaultClaudeAccount && orch_ && orch_->settings.brainLongCache &&
         isOrchBrain(s.localId))
         env.push_back({"CLAUDE_CODE_PROMPT_CACHE_TTL", std::string("1h")});
+    // Excellence : les sous-agents lancés dans la session (Agent, équipes, workflows) suivent aussi. Variables
+    // officielles (documentation des sous-agents, CLI 2.1.257 et plus) ; FORCE passe devant le modèle demandé à
+    // l'appel et celui des définitions d'agents.
+    excellenceSessions_.erase(s.localId);
+    if (top) {
+        if (std::string m = orch_->effectiveModel("opus"); !m.empty()) {
+            env.push_back({"CLAUDE_CODE_SUBAGENT_MODEL", claude::cliModelArg(m)});
+            env.push_back({"CLAUDE_CODE_SUBAGENT_MODEL_FORCE", std::string("1")});
+            excellenceSessions_.insert(s.localId);
+        }
+    }
     return env;
 }
 
@@ -1313,17 +1345,25 @@ namespace app {
 // ===========================================================================================================
 
 void App::orchPrepareAccount(OpenConversation& oc, const std::string& lane, bool brain, const std::string& model,
-                             const std::vector<std::string>& avoid) {
+                             const std::vector<std::string>& avoid, bool claudeOnly) {
     auto& s = *oc.session;
-    if (!s.config.account.empty()) return;  // compte choisi à la main sur cette conversation : on le respecte
+    // Qualité changée : le processus en cours garde l'ancien environnement (sous-agents), il repart avec --resume.
+    if ((excellenceSessions_.count(s.localId) > 0) != claudeOnly && s.processRunning() &&
+        s.state != claude::SessionState::Busy)
+        s.stop();
+    // Compte choisi à la main sur cette conversation : on le respecte, sauf autre fournisseur en Excellence.
+    if (!s.config.account.empty()) {
+        const prov::Account* a = hub_.book().find(s.config.account);
+        if (!claudeOnly || s.config.account == prov::kDefaultClaudeAccount || (a && a->isClaude())) return;
+    }
     prov::RouteRequest r = routeRequestFor(oc);
     r.role = brain ? prov::Role::Brain : prov::Role::Agent;
     if (!model.empty()) r.model = model;
-    r.lane = lane;
+    r.lane = claudeOnly ? std::string("claude") : lane;
     const int64_t t = util::nowUnix();
     prov::RouteDecision d = hub_.route(r, t);
     // Compte constaté incapable de lancer des commandes, pour une tâche qui en demande : elle part sur Claude.
-    if ((lane.empty() || lane == "auto") && std::find(avoid.begin(), avoid.end(), d.account) != avoid.end()) {
+    if (!claudeOnly && (lane.empty() || lane == "auto") && std::find(avoid.begin(), avoid.end(), d.account) != avoid.end()) {
         r.lane = "claude";
         d = hub_.route(r, t);
         d.reason = "tâche à commandes : compte sans commandes écarté — " + d.reason;

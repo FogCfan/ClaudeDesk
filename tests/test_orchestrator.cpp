@@ -4028,3 +4028,166 @@ TEST_CASE("audit : réglages et état enregistrés") {
     CHECK(p.tasks[0].afterId == 3);
     CHECK(p.tasks[0].resources == std::vector<std::string>{"carte"});
 }
+
+// --- Qualité « Excellence » -----------------------------------------------------------------------------------------
+
+TEST_CASE("excellence : modèle effectif (relèvement, fable, opus bloqué)") {
+    const std::vector<std::string> all = {"haiku", "sonnet", "opus", "fable"}, eco = {"haiku", "sonnet"};
+    const std::string ex = kQualityExcellence;
+    for (const char* asked : {"", "haiku", "sonnet", "opus", "inconnu"}) CHECK(qualityModel(asked, ex, eco, {}) == "opus");
+    CHECK(qualityModel("claude-opus-5-6", ex, eco, {}) == "claude-opus-5-6");
+    CHECK(qualityModel("fable", ex, all, {}) == "fable");        // permis
+    CHECK(qualityModel("fable", ex, {}, {}) == "fable");         // liste vide = tous
+    CHECK(qualityModel("fable", ex, eco, {}) == "opus");         // non permis
+    CHECK(qualityModel("fable", ex, all, {"fable"}) == "opus");  // bloqué
+    CHECK(qualityModel("sonnet", ex, all, {"opus"}) == "fable");  // au-dessus, jamais en dessous
+    CHECK(qualityModel("opus", ex, eco, {"opus"}).empty());
+    CHECK(qualityModel("haiku", ex, all, {"opus", "fable"}).empty());
+}
+
+TEST_CASE("excellence : en équilibré, le choix du modèle est inchangé") {
+    const std::vector<std::vector<std::string>> lists = {{}, {"haiku"}, {"haiku", "sonnet"}, {"haiku", "sonnet", "opus", "fable"}};
+    for (auto& allowed : lists)
+        for (auto& blocked : lists)
+            for (const char* m : {"", "haiku", "sonnet", "opus", "fable", "autre"})
+                CHECK(qualityModel(m, kQualityBalanced, allowed, blocked) == clampModel(m, usableModels(allowed, blocked)));
+}
+
+TEST_CASE("excellence : réglage enregistré, valeur inconnue ignorée, indépendant du budget") {
+    Orchestrator o;
+    CHECK(o.settings.quality == kQualityBalanced);
+    o.settings.setQuality(kQualityExcellence);
+    Orchestrator p;
+    p.fromJson(o.toJson());
+    CHECK(p.settings.excellence());
+    for (const nlohmann::json& bad : {nlohmann::json("turbo"), nlohmann::json(3), nlohmann::json(nullptr)}) {
+        nlohmann::json j = o.toJson();
+        j["settings"]["quality"] = bad;
+        Orchestrator q;
+        q.fromJson(j);
+        CHECK(q.settings.quality == kQualityBalanced);
+    }
+    nlohmann::json j = o.toJson();
+    j["settings"].erase("quality");
+    Orchestrator q;
+    q.fromJson(j);
+    CHECK(q.settings.quality == kQualityBalanced);
+
+    for (BudgetPreset b : kBudgetPresets) {
+        OrchestratorSettings ref, s;
+        applyBudgetPreset(ref, b);
+        s.setQuality(kQualityExcellence);
+        applyBudgetPreset(s, b);
+        CHECK(s.excellence());
+        CHECK(budgetPresetMatches(s, b));
+        CHECK(s.allowedModels == ref.allowedModels);
+        s.setQuality(kQualityBalanced);
+        CHECK(s.brainModel == ref.brainModel);
+        CHECK(s.defaultWorkerModel == ref.defaultWorkerModel);
+    }
+}
+
+TEST_CASE("excellence : incompatible avec les modes d'économie") {
+    OrchestratorSettings s;
+    s.setEconomyMode(EconomyMode::UltraLow);
+    s.setQuality(kQualityExcellence);
+    CHECK(s.localModes.mode == EconomyMode::Standard);
+    s.setEconomyMode(EconomyMode::Slow);
+    CHECK(s.quality == kQualityBalanced);
+    s.setEconomyMode(EconomyMode::Standard);
+    CHECK(s.quality == kQualityBalanced);
+
+    Orchestrator o;
+    o.settings.setQuality(kQualityExcellence);
+    o.applyPrepared({{"settings", {{"localModes", {{"mode", "slow"}}}}}});
+    CHECK(o.settings.quality == kQualityBalanced);
+    CHECK(o.settings.localModes.mode == EconomyMode::Slow);
+}
+
+TEST_CASE("excellence : tous les envois en opus, compte Claude, effort du cerveau plafonné") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    applyBudgetPreset(o.settings, BudgetPreset::Low);  // haiku et sonnet seuls permis, effort <= medium
+    o.settings.setQuality(kQualityExcellence);
+    REQUIRE(o.start(h));
+    CHECK(h.convs["brain"].last.model == "opus");
+    CHECK(h.convs["brain"].last.claudeOnly);
+    h.answer("brain", "@@DELEGUER 01 | modele=haiku effort=max voie=gratuit\na\n@@FIN\n@@DELEGUER 02 | modele=fable effort=low\nb\n@@FIN\n"
+                      "@@CERVEAU modele=sonnet effort=low\nmécanique\n@@FIN");
+    o.tick(h);
+    const SendOptions& a = h.convs["conv:01 Modèle"].last;
+    CHECK(a.model == "opus");
+    CHECK(a.effort == "medium");
+    CHECK(a.lane == "claude");
+    CHECK(a.claudeOnly);
+    CHECK(h.convs["conv:02 Build"].last.model == "opus");  // fable non permis
+    CHECK(h.convs["conv:02 Build"].last.effort == "low");
+    CHECK(o.settings.brainModel == "sonnet");  // réglage intact : revenir en équilibré le retrouve
+    CHECK(o.settings.brainEffort == "medium");
+    CHECK(o.brainModelNow() == "opus");
+    CHECK(o.brainEffortNow() == "low");
+}
+
+TEST_CASE("excellence : opus bloqué, rien ne part et la raison est dite") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.allowedModels = {"haiku", "sonnet", "opus"};
+    o.settings.setQuality(kQualityExcellence);
+    o.blockedModels = {"opus"};
+    o.start(h);
+    CHECK(o.state == OrchState::Paused);
+    CHECK(o.pauseReason.find("Opus") != std::string::npos);
+    CHECK(h.convs["brain"].received.empty());
+    bool logged = false;
+    for (auto& e : o.log) logged = logged || e.text.find("Excellence") != std::string::npos;
+    CHECK(logged);
+
+    o.blockedModels.clear();
+    o.resume(h);
+    REQUIRE(h.convs["brain"].received.size() == 1);
+    CHECK(h.convs["brain"].last.model == "opus");
+
+    // Bloqué après la réponse du cerveau : la tâche attend, aucun agent ne reçoit rien.
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.blockedModels = {"opus"};
+    o.tick(h);
+    CHECK(o.state == OrchState::Paused);
+    CHECK(h.convs["conv:01 Modèle"].received.empty());
+}
+
+TEST_CASE("excellence : consignes du cerveau dans les deux modes, changement annoncé") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.agentGit = "push";
+    o.settings.allowSuperAgents = true;
+    REQUIRE(o.start(h));
+    const std::string balanced = h.brainPrompt;
+    CHECK(balanced.find("haiku, effort medium : implémenter") != std::string::npos);
+    CHECK(balanced.find("Excellence") == std::string::npos);
+
+    o.settings.setQuality(kQualityExcellence);
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "Fait.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("Qualité « Excellence » activée") != std::string::npos);
+    for (const std::string& text : {h.brainPrompt, h.convs["brain"].received[1]}) {
+        std::string low = util::toLower(text);
+        CHECK(low.find("haiku") == std::string::npos);
+        CHECK(low.find("sonnet") == std::string::npos);
+    }
+    CHECK(h.brainPrompt.find("opus par défaut") != std::string::npos);
+    CHECK(h.brainPrompt.find("## Économie de contexte") != std::string::npos);
+
+    o.settings.setQuality(kQualityBalanced);
+    h.answer("brain", "@@DELEGUER 01\nb\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "Fait.");
+    o.tick(h);
+    CHECK(h.convs["brain"].received.back().find("« Équilibré » rétablie") != std::string::npos);
+    CHECK(h.brainPrompt == balanced);  // revenir en équilibré rend les consignes à l'identique
+}

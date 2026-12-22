@@ -63,7 +63,8 @@ bool multiline(const char* id, std::string& s, float lines, const char* hint) {
 
 bool beginCard(const char* id) {
     return ImGui::BeginChild(id, ImVec2(0, 0),
-                             ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+                             ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding |
+                                 ImGuiChildFlags_NavFlattened);
 }
 
 void cardTitle(const char* title, ImFont* bold) {
@@ -452,7 +453,7 @@ bool App::drawKindCard(claude::ProjectKind k, bool selected, float w, float h) {
     const auto& info = claude::projectKindInfo(k);
     ImGui::PushID((int)k);
     ImVec2 p0 = ImGui::GetCursorScreenPos();
-    bool clicked = ImGui::InvisibleButton("##kind", ImVec2(w, h));
+    bool clicked = ui::cardButton("##kind", ImVec2(w, h));
     bool hov = ImGui::IsItemHovered();
     ImVec2 p1(p0.x + w, p0.y + h);
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -623,16 +624,16 @@ void App::drawDesignerPage() {
             ImGui::InputTextMultiline("##raw", &raw, ImVec2(-1, fs * 10), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
             ImGui::TreePop();
         }
-        if (ImGui::SmallButton("Réessayer")) designerRun(designerRefining_);
+        if (ui::smallButton("Réessayer")) designerRun(designerRefining_);
         ImGui::SameLine();
-        if (!designerPrompt_.empty() && ImGui::SmallButton("Voir l'échange")) openDesignerExchange();
+        if (!designerPrompt_.empty() && ui::smallButton("Voir l'échange")) openDesignerExchange();
         if (!designerPrompt_.empty()) ImGui::SameLine();
-        if (ImGui::SmallButton("Fermer")) designerError_.clear();
+        if (ui::smallButton("Fermer")) designerError_.clear();
         ImGui::EndChild();
     }
 
     ImGui::Spacing();
-    ImGui::BeginChild("##dsgbody", ImVec2(0, 0), ImGuiChildFlags_None);
+    ImGui::BeginChild("##dsgbody", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
     const float avail = ImGui::GetContentRegionAvail().x;
     const bool wide = avail > fs * 52;
     const bool subNow = !usage_.subscription.empty() || usage_.find("five_hour") != nullptr;
@@ -666,16 +667,15 @@ void App::drawDesignerPage() {
         if (kind == claude::ProjectKind::Question) {
             // Pas d'équipe : une conversation suffit
             float w = std::min(avail, fs * 46);
-            ImGui::BeginChild("##dsgquestion", ImVec2(w, 0));
+            ImGui::BeginChild("##dsgquestion", ImVec2(w, 0), ImGuiChildFlags_NavFlattened);
             cardTitle("Votre question", fontBold);
             multiline("##q", designerQuestion_, 5, kinfo.examples);
             ImGui::Spacing();
             bool canAsk = !util::trim(designerQuestion_).empty() && !claudeExe_.empty();
             ImGui::BeginDisabled(!canAsk);
-            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            ui::pushAccentButton();
             bool ask = ImGui::Button("Poser la question", ImVec2(std::min(fs * 14, ImGui::GetContentRegionAvail().x), fs * 2.2f));
-            ImGui::PopStyleColor(2);
+            ui::popAccentButton();
             ImGui::EndDisabled();
             if (canAsk && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter)) ask = true;
             if (ask && canAsk) {
@@ -692,7 +692,7 @@ void App::drawDesignerPage() {
         }
 
         float leftW = wide ? std::max(fs * 30, avail * 0.58f) : avail;
-        ImGui::BeginChild("##dsgdesc", ImVec2(leftW, 0));
+        ImGui::BeginChild("##dsgdesc", ImVec2(leftW, 0), ImGuiChildFlags_NavFlattened);
         cardTitle(code ? "Que voulez-vous construire ?" : "Décrivez votre projet", fontBold);
         dirtyIf(multiline("##desc", d.req.description, 7, kinfo.examples));
         ImGui::Spacing();
@@ -822,10 +822,9 @@ void App::drawDesignerPage() {
         ImGui::Spacing();
         bool canRun = !util::trim(d.req.description).empty() && !busy && folderState(d.req.folder) != 4;
         ImGui::BeginDisabled(!canRun);
-        ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+        ui::pushAccentButton();
         bool go = ImGui::Button("✦  Concevoir le projet", ImVec2(std::min(fs * 16, ImGui::GetContentRegionAvail().x), fs * 2.2f));
-        ImGui::PopStyleColor(2);
+        ui::popAccentButton();
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
@@ -842,7 +841,7 @@ void App::drawDesignerPage() {
 
         if (wide) {
             ImGui::SameLine();
-            ImGui::BeginChild("##dsghelp", ImVec2(0, 0));
+            ImGui::BeginChild("##dsghelp", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
             beginCard("##dsgwhat");
             cardTitle("Ce que le designer va produire", fontBold);
             ImGui::Spacing();
@@ -884,7 +883,7 @@ void App::drawDesignerPage() {
                 ImGui::Spacing();
                 beginCard("##dsgresume");
                 ImGui::Text("Conception en cours : %s (%d agents)", d.design.name.c_str(), (int)d.design.agents.size());
-                if (ImGui::SmallButton("Reprendre l'ajustement ›")) d.step = 2;
+                if (ui::smallButton("Reprendre l'ajustement ›")) d.step = 2;
                 ImGui::EndChild();
             }
             ImGui::EndChild();
@@ -894,7 +893,7 @@ void App::drawDesignerPage() {
     // ======================= 2. Clarifier =======================
     else if (d.step == 1) {
         float w = std::min(avail, fs * 46);
-        ImGui::BeginChild("##dsgq", ImVec2(w, 0));
+        ImGui::BeginChild("##dsgq", ImVec2(w, 0), ImGuiChildFlags_NavFlattened);
         cardTitle("Quelques précisions avant de concevoir", fontBold);
         dimWrapped("Ces réponses changent la conception. La réponse recommandée par Claude est présélectionnée.");
         ImGui::Spacing();
@@ -931,10 +930,9 @@ void App::drawDesignerPage() {
                           "Ex. : je veux pouvoir comparer deux entraînements côte à côte ; pas de service en ligne."));
         ImGui::EndChild();
         ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+        ui::pushAccentButton();
         bool go = ImGui::Button("✦  Concevoir avec ces réponses", ImVec2(0, fs * 2.2f));
-        ImGui::PopStyleColor(2);
+        ui::popAccentButton();
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter)) go = true;
         ImGui::SameLine();
         if (ImGui::Button("Laisser Claude trancher", ImVec2(0, fs * 2.2f))) {
@@ -956,8 +954,7 @@ void App::drawDesignerPage() {
         claude::DesignCheck check = claude::checkDesign(ds);
         // Barre d'action
         {
-            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            ui::pushAccentButton();
             ImGui::BeginDisabled(!check.errors.empty());
             if (ImGui::Button(d.targetProject.empty() ? "Continuer : créer le projet ›" : "Continuer : ajouter l'équipe ›")) {
                 if (util::trim(d.cwd).empty()) d.cwd = designerSuggestedCwd();
@@ -965,7 +962,7 @@ void App::drawDesignerPage() {
                 designerDirty_ = true;
             }
             ImGui::EndDisabled();
-            ImGui::PopStyleColor(2);
+            ui::popAccentButton();
             if (!check.errors.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("Corrigez d'abord les points en rouge.");
             ImGui::SameLine();
@@ -997,7 +994,7 @@ void App::drawDesignerPage() {
         ImGui::Spacing();
 
         float leftW = wide ? std::max(fs * 26, avail * 0.40f) : avail;
-        ImGui::BeginChild("##dsgleft", ImVec2(leftW, 0), wide ? ImGuiChildFlags_None : ImGuiChildFlags_AutoResizeY);
+        ImGui::BeginChild("##dsgleft", ImVec2(leftW, 0), wide ? ImGuiChildFlags_NavFlattened : ImGuiChildFlags_AutoResizeY);
         // Projet
         beginCard("##dsgproj");
         cardTitle("Projet", fontBold);
@@ -1080,7 +1077,7 @@ void App::drawDesignerPage() {
         }
         if (upAt > 0) std::swap(ds.milestones[(size_t)upAt], ds.milestones[(size_t)upAt - 1]), designerDirty_ = true;
         if (removeAt >= 0) ds.milestones.erase(ds.milestones.begin() + removeAt), designerDirty_ = true;
-        if (ImGui::SmallButton("+ Jalon")) ds.milestones.emplace_back(), designerDirty_ = true;
+        if (ui::smallButton("+ Jalon")) ds.milestones.emplace_back(), designerDirty_ = true;
         ImGui::Spacing();
         ImGui::TextUnformatted("Budget");
         {
@@ -1119,7 +1116,7 @@ void App::drawDesignerPage() {
 
         // Équipe
         if (wide) ImGui::SameLine();
-        ImGui::BeginChild("##dsgteam", ImVec2(0, 0));
+        ImGui::BeginChild("##dsgteam", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
         ImGui::PushFont(fontBold, 0.0f);
         ImGui::Text("Équipe — %d agents", (int)ds.agents.size());
         ImGui::PopFont();
@@ -1128,7 +1125,7 @@ void App::drawDesignerPage() {
                        "tâche. Le modèle conseillé guide l'orchestrateur, qui choisit le modèle de chaque tâche dans les\n"
                        "limites du budget. Navigateur : l'agent peut ouvrir et vérifier des pages web dans Chrome.");
         ImGui::SameLine();
-        if (ImGui::SmallButton("+ Ajouter un agent")) {
+        if (ui::smallButton("+ Ajouter un agent")) {
             claude::DesignAgent a;
             char num[8];
             std::snprintf(num, sizeof num, "%02d", (int)ds.agents.size() + 1);
@@ -1242,7 +1239,7 @@ void App::drawDesignerPage() {
         auto& ds = d.design;
         if (!d.createdProject.empty()) {
             float w = std::min(avail, fs * 40);
-            ImGui::BeginChild("##dsgdone", ImVec2(w, 0));
+            ImGui::BeginChild("##dsgdone", ImVec2(w, 0), ImGuiChildFlags_NavFlattened);
             beginCard("##done");
             ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.2f);
             ImGui::TextColored(pal.ok, "✓ Projet « %s » %s", util::pathToUtf8(util::pathFromUtf8(d.createdProject).filename()).c_str(),
@@ -1268,7 +1265,7 @@ void App::drawDesignerPage() {
         } else {
             claude::DesignCheck check = claude::checkDesign(ds);
             float leftW = wide ? std::max(fs * 28, avail * 0.48f) : avail;
-            ImGui::BeginChild("##dsgcreate", ImVec2(leftW, 0), wide ? ImGuiChildFlags_None : ImGuiChildFlags_AutoResizeY);
+            ImGui::BeginChild("##dsgcreate", ImVec2(leftW, 0), wide ? ImGuiChildFlags_NavFlattened : ImGuiChildFlags_AutoResizeY);
             beginCard("##where");
             const bool ccode = claude::projectKindFromId(ds.kind) == claude::ProjectKind::Software;
             cardTitle(ccode ? "Dossier de travail" : "Dossier du projet", fontBold);
@@ -1354,10 +1351,9 @@ void App::drawDesignerPage() {
             int st = folderState(d.cwd);
             bool canCreate = check.errors.empty() && st != 0 && st != 4 && !busy;
             ImGui::BeginDisabled(!canCreate);
-            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            ui::pushAccentButton();
             if (ImGui::Button(d.targetProject.empty() ? "✓  Créer le projet" : "✓  Ajouter l'équipe", ImVec2(std::min(fs * 14, ImGui::GetContentRegionAvail().x), fs * 2.2f))) designerCreate();
-            ImGui::PopStyleColor(2);
+            ui::popAccentButton();
             ImGui::EndDisabled();
             ImGui::SameLine();
             if (ImGui::Button("‹ Ajuster", ImVec2(0, fs * 2.2f))) d.step = 2;
@@ -1365,7 +1361,7 @@ void App::drawDesignerPage() {
 
             // Aperçu des fichiers
             if (wide) ImGui::SameLine();
-            ImGui::BeginChild("##dsgfiles", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::BeginChild("##dsgfiles", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
             cardTitle("Aperçu", fontBold);
             auto files = claude::scaffoldFiles(ds, true, true, true);
             files.insert(files.begin(), claude::ScaffoldFile{"Notes du projet (panneau Projets)", claude::projectNotes(ds)});
@@ -1456,7 +1452,7 @@ void App::drawDesignerExchange() {
     }
     ImGui::Separator();
 
-    ImGui::BeginChild("##exch", ImVec2(0, 0));
+    ImGui::BeginChild("##exch", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
     if (!designerPrompt_.empty() && ImGui::TreeNode("Demande envoyée à Claude")) {
         std::string p = designerPrompt_;
         ImGui::InputTextMultiline("##prompt", &p, ImVec2(-1, fs * 14), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
