@@ -288,6 +288,11 @@ au fond à chaque image, juste devant l'hôte du dockspace. Ne pas recréer de f
 - Configuration : sections (`configTab_`) 0 Modèle · 1 Mode · 2 Outils · 3 Instructions · 4 Avancé · 5 Général ·
 6 Performances · 7 Apparence ; liste à gauche si le panneau est large, sélecteur déroulant sinon. Les préférences
 s'enregistrent seules (`App::autosaveSettings`, comparaison de `Settings::dump()` toutes les 3 s).
+- Composants cliquables (Theme.h) : `ui::cardButton` (carte dessinée à la main, atteinte au clavier : jamais un
+  `InvisibleButton` nu), `ui::smallButton` / `ui::iconButton` (24 px au moins, au lieu de `SmallButton`),
+  `ui::pushAccentButton` (fond `accentFill`, texte `onAccent`). Une zone de mise en page (`BeginChild`) porte
+  `ImGuiChildFlags_NavFlattened`, sinon Tab n'y entre pas. Couleurs : `ui/ThemeColors.h`, contrastes vérifiés par
+  `tests/test_theme.cpp`.
 - Zones redimensionnables : `ui::splitter` (Theme.h ; glisser, double-clic = taille par défaut), tailles en fractions
 dans Settings (page Orchestrateur : `orchHeaderFrac`, `orchLeftFrac`, en-tête réductible `orchHeaderCollapsed`).
 L'éditeur d'une conversation ne dépasse jamais 35 % de la hauteur (fil toujours lisible, ConversationView.cpp).

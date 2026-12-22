@@ -2,6 +2,8 @@
 #include <string>
 #include <imgui.h>
 
+#include "ui/ThemeColors.h"
+
 namespace ui {
 
 struct Palette {
@@ -15,6 +17,9 @@ struct Palette {
     ImVec4 ok, warn, err;
     ImVec4 link;
     ImVec4 diffAdd, diffDel;
+    // Bouton principal : fond (plus soutenu que `accent`, pour que `onAccent` reste lisible) et texte.
+    ImVec4 accentFill, accentFillHover, onAccent;
+    ImVec4 focus;  // contour de l'élément atteint au clavier
 };
 
 enum class ThemeId { Dark = 0, Light = 1, Dusk = 2 };
@@ -22,6 +27,8 @@ enum class ThemeId { Dark = 0, Light = 1, Dusk = 2 };
 // `compact` : marges et espacements réduits (densité « compacte »).
 void applyTheme(ThemeId id, float scale, bool compact = false);
 const Palette& palette();
+// Les couleurs brutes du thème courant (icônes).
+const ThemeColors& themeRgb();
 
 inline ImU32 col(const ImVec4& c, float alphaMul = 1.0f) {
     return ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, c.w * alphaMul));
@@ -54,6 +61,18 @@ void ringGauge(float fraction, float diameter, const char* bigText, const char* 
                const char* animId = nullptr);
 // Mini anneau (barre de menu, listes) aligné sur la ligne de texte.
 void miniRing(float fraction, float size = 0, const char* animId = nullptr);
+// --- Éléments cliquables : hauteur minimale de 24 px (à la police de 17 px), proportionnelle à la police ---
+float minHitSize();
+// Bouton discret (remplace ImGui::SmallButton, haut d'une seule ligne de texte).
+bool smallButton(const char* label);
+// Bouton carré pour une icône ou un signe seul (« x »).
+bool iconButton(const char* label);
+// Couleurs du bouton principal (fond accent, texte lisible) ; à refermer par popAccentButton.
+void pushAccentButton();
+void popAccentButton();
+// Zone cliquable d'une carte dessinée à la main : atteinte par Tab et les flèches, activée par Entrée ou Espace, avec
+// un contour de focus en navigation clavier seulement. L'appelant dessine la carte ensuite, dans le rectangle donné.
+bool cardButton(const char* id, const ImVec2& size);
 // Puce plate, à la manière de la barre d'état de VS Code : texte seul, cadre au survol. Renvoie true au clic.
 bool chip(const char* label, const ImVec4* color = nullptr);
 // Poignée de séparation entre deux zones (à la manière des panneaux de VS Code). `horizontal` : barre horizontale

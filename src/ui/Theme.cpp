@@ -13,9 +13,13 @@ namespace ui {
 
 static Palette g_palette;
 
+static ThemeColors g_rgb = themeColors(0);
+
 const Palette& palette() { return g_palette; }
+const ThemeColors& themeRgb() { return g_rgb; }
 
 static ImVec4 rgb(int r, int g, int b, float a = 1.0f) { return ImVec4(r / 255.f, g / 255.f, b / 255.f, a); }
+static ImVec4 col4(Rgb c) { return rgb(c.r, c.g, c.b); }
 
 void applyTheme(ThemeId id, float scale, bool compact) {
     ImGuiStyle& s = ImGui::GetStyle();
@@ -33,7 +37,7 @@ void applyTheme(ThemeId id, float scale, bool compact) {
     s.ScrollbarRounding = 6;
     s.ScrollbarSize = 10;
     s.WindowPadding = compact ? ImVec2(8, 6) : ImVec2(10, 10);
-    s.FramePadding = compact ? ImVec2(6, 3) : ImVec2(8, 5);
+    s.FramePadding = compact ? ImVec2(6, 4) : ImVec2(8, 5);  // 4 : boutons d'au moins 24 px
     s.ItemSpacing = compact ? ImVec2(6, 4) : ImVec2(8, 7);
     s.ItemInnerSpacing = ImVec2(6, compact ? 4 : 5);
     s.IndentSpacing = compact ? 13 : 16;
@@ -47,20 +51,27 @@ void applyTheme(ThemeId id, float scale, bool compact) {
 
     ImVec4* c = s.Colors;
     Palette& p = g_palette;
+    const ThemeColors t = g_rgb = themeColors((int)id);
+    p.accent = col4(t.accent);
+    p.accentFill = col4(t.accentFill);
+    p.accentFillHover = col4(t.accentFillHover);
+    p.onAccent = col4(t.onAccent);
+    p.focus = col4(t.focus);
+    p.dim = col4(t.dim);
+    p.ok = col4(t.ok);
+    p.warn = col4(t.warn);
+    p.err = col4(t.err);
+    p.link = col4(t.link);
+    p.codeText = col4(t.codeText);
+    p.diffAdd = col4(t.diffAdd);
+    p.diffDel = col4(t.diffDel);
     if (id == ThemeId::Light) {
-        p.accent = rgb(201, 100, 66);
         p.accentSoft = rgb(201, 100, 66, 0.15f);
-        p.userBg = rgb(240, 234, 226);
-        p.cardBg = rgb(246, 244, 240);
-        p.codeBg = rgb(238, 236, 232);
-        p.codeText = rgb(70, 60, 120);
-        p.dim = rgb(120, 116, 110);
-        p.ok = rgb(40, 140, 70);
-        p.warn = rgb(200, 130, 20);
-        p.err = rgb(200, 50, 50);
-        p.link = rgb(30, 100, 200);
-        p.diffAdd = rgb(30, 130, 50);
-        p.diffDel = rgb(190, 50, 50);
+        p.userBg = col4(t.user);
+        p.cardBg = col4(t.card);
+        p.codeBg = col4(t.code);
+        c[ImGuiCol_Text] = col4(t.text);
+        c[ImGuiCol_TextDisabled] = col4(t.textDisabled);
         c[ImGuiCol_WindowBg] = rgb(250, 249, 246);
         c[ImGuiCol_ChildBg] = rgb(250, 249, 246, 0);
         c[ImGuiCol_PopupBg] = rgb(255, 255, 255);
@@ -90,7 +101,7 @@ void applyTheme(ThemeId id, float scale, bool compact) {
         c[ImGuiCol_SliderGrab] = p.accent;
         c[ImGuiCol_SliderGrabActive] = rgb(180, 85, 55);
         c[ImGuiCol_TextSelectedBg] = rgb(201, 100, 66, 0.30f);
-        c[ImGuiCol_NavCursor] = p.accent;
+        c[ImGuiCol_NavCursor] = p.focus;
         c[ImGuiCol_TextLink] = p.link;
         c[ImGuiCol_PlotHistogram] = p.accent;
         c[ImGuiCol_PlotLines] = p.accent;
@@ -98,22 +109,13 @@ void applyTheme(ThemeId id, float scale, bool compact) {
         c[ImGuiCol_DockingPreview] = rgb(201, 100, 66, 0.5f);
     } else {
         bool dusk = id == ThemeId::Dusk;
-        p.accent = rgb(217, 119, 87);
         p.accentSoft = rgb(217, 119, 87, 0.18f);
-        p.userBg = dusk ? rgb(52, 44, 62) : rgb(46, 42, 38);
-        p.cardBg = dusk ? rgb(36, 32, 46) : rgb(34, 33, 31);
-        p.codeBg = dusk ? rgb(24, 22, 32) : rgb(22, 22, 21);
-        p.codeText = rgb(214, 200, 255);
-        p.dim = rgb(150, 145, 138);
-        p.ok = rgb(110, 200, 120);
-        p.warn = rgb(235, 180, 70);
-        p.err = rgb(240, 100, 95);
-        p.link = rgb(120, 170, 255);
-        p.diffAdd = rgb(110, 200, 120);
-        p.diffDel = rgb(240, 110, 100);
-        ImVec4 bg = dusk ? rgb(28, 25, 36) : rgb(27, 26, 25);
-        ImVec4 bg2 = dusk ? rgb(34, 30, 44) : rgb(33, 32, 30);
-        c[ImGuiCol_Text] = rgb(206, 202, 196);  // gris clair, à la manière de VS Code (#CCCCCC), à peine chaud
+        p.userBg = col4(t.user);
+        p.cardBg = col4(t.card);
+        p.codeBg = col4(t.code);
+        ImVec4 bg = col4(t.bg);
+        ImVec4 bg2 = col4(t.popup);
+        c[ImGuiCol_Text] = col4(t.text);  // gris clair, à la manière de VS Code (#CCCCCC), à peine chaud
         c[ImGuiCol_TextDisabled] = p.dim;
         c[ImGuiCol_WindowBg] = bg;
         c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
@@ -155,7 +157,7 @@ void applyTheme(ThemeId id, float scale, bool compact) {
         c[ImGuiCol_PlotHistogram] = p.accent;
         c[ImGuiCol_PlotLines] = p.accent;
         c[ImGuiCol_TextSelectedBg] = rgb(217, 119, 87, 0.35f);
-        c[ImGuiCol_NavCursor] = p.accent;
+        c[ImGuiCol_NavCursor] = p.focus;
         c[ImGuiCol_TextLink] = p.link;
     }
     s.ScaleAllSizes(scale);
@@ -338,12 +340,48 @@ void miniRing(float f, float size, const char* animId) {
     }
 }
 
+float minHitSize() { return std::ceil(ImGui::GetFontSize() * 24.0f / 17.0f); }
+
+// Marge verticale qui porte une ligne de texte à la hauteur minimale.
+static float hitPaddingY() { return std::max(0.0f, std::ceil((minHitSize() - ImGui::GetFontSize()) * 0.5f)); }
+
+bool smallButton(const char* label) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, hitPaddingY()));
+    const bool r = ImGui::Button(label);
+    ImGui::PopStyleVar();
+    return r;
+}
+
+bool iconButton(const char* label) {
+    const float d = minHitSize();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+    const bool r = ImGui::Button(label, ImVec2(d, d));
+    ImGui::PopStyleVar();
+    return r;
+}
+
+void pushAccentButton() {
+    const Palette& p = palette();
+    ImGui::PushStyleColor(ImGuiCol_Button, p.accentFill);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accentFillHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, p.accentFillHover);
+    ImGui::PushStyleColor(ImGuiCol_Text, p.onAccent);
+}
+
+void popAccentButton() { ImGui::PopStyleColor(4); }
+
+bool cardButton(const char* id, const ImVec2& size) {
+    // EnableNav : sans lui, InvisibleButton est ignoré par Tab et les flèches. ImGui dessine alors le contour
+    // (ImGuiCol_NavCursor) quand la navigation clavier est active, et traduit Entrée / Espace en clic.
+    return ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+}
+
 bool chip(const char* label, const ImVec4* color) {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive));
     if (color) ImGui::PushStyleColor(ImGuiCol_Text, *color);
-    bool r = ImGui::Button(label);
+    bool r = smallButton(label);
     ImGui::PopStyleColor(color ? 4 : 3);
     return r;
 }
@@ -412,25 +450,20 @@ bool checkboxWrapped(const char* label, bool* v, const char* help) {
 }
 
 bool segmented(const char* id, int* value, const char* const* labels, int count) {
-    const Palette& p = palette();
     bool changed = false;
     ImGui::PushID(id);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, ImGui::GetStyle().ItemSpacing.y));
     for (int i = 0; i < count; ++i) {
         if (i > 0) sameLineIfFits(buttonWidth(labels[i]));
         bool sel = *value == i;
-        if (sel) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(p.accent.x, p.accent.y, p.accent.z, 0.85f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accent);
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-        }
+        if (sel) pushAccentButton();
         ImGui::PushID(i);
         if (ImGui::Button(labels[i]) && !sel) {
             *value = i;
             changed = true;
         }
         ImGui::PopID();
-        if (sel) ImGui::PopStyleColor(3);
+        if (sel) popAccentButton();
     }
     ImGui::PopStyleVar();
     ImGui::PopID();
