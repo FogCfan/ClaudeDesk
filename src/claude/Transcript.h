@@ -43,6 +43,8 @@ std::string toolSummary(const std::string& toolName, const nlohmann::json& input
 std::string toolLabel(const std::string& toolName);
 // Ce que Claude demande à faire, en une phrase (« modifier un fichier », « exécuter une commande »…).
 std::string toolAction(const std::string& toolName);
+// « l'autorisation de lire un fichier », « l'autorisation d'exécuter une commande » : élision selon la voyelle initiale.
+std::string toolAuthorization(const std::string& toolName);
 
 nlohmann::json entryToJson(const Entry& e);
 Entry entryFromJson(const nlohmann::json& j);

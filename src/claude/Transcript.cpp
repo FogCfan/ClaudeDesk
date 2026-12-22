@@ -46,6 +46,17 @@ std::string toolAction(const std::string& name) {
     return "utiliser « " + toolLabel(name) + " »";
 }
 
+std::string toolAuthorization(const std::string& name) {
+    const std::string action = toolAction(name);
+    // Première lettre (UTF-8 : les voyelles accentuées comptent aussi) : élision devant une voyelle.
+    static const char* const voyelles[] = {"a", "e", "i", "o", "u", "y", "A", "E", "I", "O", "U", "Y",
+                                           "é", "è", "ê", "à", "â", "î", "ô", "û", "ù", "ë", "ï", "ü"};
+    bool voyelle = false;
+    for (const char* v : voyelles)
+        if (util::startsWith(action, v)) voyelle = true;
+    return std::string(voyelle ? "l'autorisation d'" : "l'autorisation de ") + action;
+}
+
 std::string toolSummary(const std::string& name, const nlohmann::json& in) {
     auto shortPath = [](std::string p) {
         auto pos = p.find_last_of("/\\");

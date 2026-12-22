@@ -179,7 +179,7 @@ void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionReque
     ImGui::PushTextWrapPos(0.0f);
     std::string what = p.isQuestion ? "pose une question"
                        : plan       ? "propose un plan à valider"
-                                    : "demande l'autorisation de " + claude::toolAction(p.toolName);
+                                    : "demande " + claude::toolAuthorization(p.toolName);
     ImGui::TextColored(p.isQuestion ? pal.link : pal.warn, "%s %s", who.c_str(), what.c_str());
     ImGui::PopTextWrapPos();
     ImGui::PopFont();
@@ -325,7 +325,7 @@ void App::drawPermissionPanel(OpenConversation& oc) {
     } else {
         // --- Autorisation d'un outil ---
         ImGui::PushFont(fontBold, 0.0f);
-        ImGui::TextColored(pal.warn, "Claude demande l'autorisation de %s", claude::toolAction(p.toolName).c_str());
+        ImGui::TextColored(pal.warn, "Claude demande %s", claude::toolAuthorization(p.toolName).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Outil : %s", p.toolName.c_str());
         ImGui::PopFont();
         if (!p.description.empty() && p.description != p.toolName) {
