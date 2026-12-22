@@ -1,3 +1,4 @@
 *.sh text eol=lf
 *.command text eol=lf
 versions.bat text eol=crlf
+ClaudeDesk.bat text eol=crlf

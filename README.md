@@ -11,6 +11,36 @@ sur un objectif grâce à l'**orchestrateur** (page 3), dans un budget que vous 
 
 Windows (MSYS2 UCRT64) et macOS (Homebrew) ; ClaudeDesk est lui-même développé depuis ClaudeDesk.
 
+## Installer et mettre à jour
+
+Toujours le même geste : **double-cliquer sur un fichier** du dossier ClaudeDesk.
+
+| Votre ordinateur | Fichier à double-cliquer |
+|---|---|
+| Mac | `ClaudeDesk.command` |
+| Windows | `ClaudeDesk.bat` |
+
+**La première fois** (à faire une seule fois, au besoin avec quelqu'un qui vous aide) : installer les outils listés
+dans [Lancer](#lancer), puis [Claude Code](https://claude.com/claude-code), puis télécharger ClaudeDesk en tapant dans
+un terminal `git clone https://github.com/FogCfan/ClaudeDesk`. Aucun compte GitHub n'est nécessaire. Le premier
+double-clic prépare l'application : comptez quelques minutes.
+
+**Vous aviez déjà ClaudeDesk ?** Ouvrez un terminal dans son dossier et tapez **une dernière fois** `git pull` pour
+recevoir ce fichier à double-cliquer. Ensuite, plus besoin de terminal.
+
+**Les mises à jour** : quand une nouvelle version existe, une fenêtre « Nouvelle version disponible » la présente.
+
+- « Installer » : la nouvelle version est préparée et essayée avant de remplacer l'ancienne. Si ClaudeDesk est ouvert,
+  on vous demande d'abord de le fermer.
+- « Plus tard » : la version actuelle s'ouvre ; la question reviendra au prochain lancement.
+- Sans connexion à Internet, ou sans nouveauté, ClaudeDesk s'ouvre directement.
+
+**Si l'installation échoue**, la version précédente s'ouvre. Envoyez le fichier `build/lanceur/journal.log` (dans le
+dossier ClaudeDesk) à la personne qui vous aide. La question sera reposée au lancement suivant.
+
+Si vous modifiez vous-même les fichiers de ClaudeDesk (développeurs), aucune mise à jour n'est faite : votre travail
+n'est jamais touché.
+
 ## Lancer
 
 ```
