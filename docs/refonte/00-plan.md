@@ -12,7 +12,7 @@ versions **Debug** isolées. Document de coordination : l'orchestrateur le tient
 
 À la fin : **une seule** interface, choisie par l'humain, nourrie des meilleures idées de toutes les versions.
 
-## Trois versions en parallèle
+## Trois versions en parallèle, et des versions expérimentales
 
 | Version | Branche | Parti pris | Question à laquelle elle répond |
 |---|---|---|---|
@@ -20,12 +20,20 @@ versions **Debug** isolées. Document de coordination : l'orchestrateur le tient
 | B « Guidée » | `exp/ui-b` | Navigation et pages organisées par intention (discuter, déléguer, suivre, régler), une action principale par écran | Peut-on s'en servir sans rien apprendre ? |
 | C « Poste de pilotage » | `exp/ui-c` | Tableau de bord au centre, palette de commandes, clavier, plusieurs travaux suivis d'un coup d'œil | Quel est le plus efficace pour un habitué ? |
 
+| D « Fil unique » (expérimentale) | `exp/ui-d` | Ni cockpit ni pages : une seule colonne, ce qui attend en haut, un champ pour tout faire | Le cockpit et ses panneaux servent-ils encore ? |
+| E « Une chose à la fois » (expérimentale) | `exp/ui-e` | Un seul choix par écran, grands caractères, réponses numérotées, tout au clavier | Peut-on tout faire sans souris ni effort de mémoire ? |
+
 Les versions doivent être franchement différentes : trois variantes de couleur n'apprennent rien.
+
+**Versions expérimentales.** Elles vivent sur `exp/ui-d`, `exp/ui-e`…, une lettre par concept, en prototypes ciblés : 2 ou 3 écrans, le
+reste garde sa page actuelle. Mêmes règles que les autres : jamais fusionnées dans la base avant le choix final, base reprise au début
+de chaque tâche, contrat `--panel` respecté, fiches d'idées à leur code (`D-01`, `E-01`…). Concepts, classement et cahiers des charges :
+`03-concepts-experimentaux.md`.
 
 ## Ce qui va où
 - **Base commune** (`orch/integration`, tâches sans `branche=`) : ce dont toutes les versions ont besoin. Composants, jetons de style,
   moteur multi-orchestrations, corrections, outils. Aucun choix de goût.
-- **Versions** (`branche=exp/ui-a|b|c`) : disposition, navigation, apparence. Jamais fusionnées dans la base avant le choix final.
+- **Versions** (`branche=exp/ui-a|b|c`, puis `d`, `e`… pour les expérimentales) : disposition, navigation, apparence. Jamais fusionnées dans la base avant le choix final.
 - La base avance ? Chaque version la reprend au début de sa tâche suivante : `git merge orch/integration`.
 
 ## Étapes
@@ -85,6 +93,7 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Base au commit 46ac272.
 - En cours : étape 1 (inventaire, `inventaire.md`) et plan du moteur à plusieurs orchestrations.
 - Versions A, B et C : aucune commencée.
+- Versions expérimentales D et E : cahiers des charges écrits, prototypes non commencés.
 
 **Consignes de l'humain pendant son absence**
 - Aucune question. Aux étapes ✋, décider seul et noter ici la décision et sa raison.
@@ -98,7 +107,14 @@ Chaque agent tourne en Opus au minimum, avec un effort ajustable.
   inexact, puisque Fable reste permis.
 - Décision : réglage indépendant du niveau de budget, développé dans la base commune.
 
+**Versions expérimentales**
+- Accord de l'humain : des versions totalement expérimentales sont permises (sans cockpit, fenêtres nouvelles…) si elles servent
+  l'ergonomie et l'accessibilité.
+- Décision : commencer par deux prototypes seulement, D et E, pour ménager le quota. D a le moins de clics et se passe du cockpit ;
+  E place l'accessibilité d'abord et coûte le moins cher.
+
 #### Choix qui attendent l'humain
 - La version finale.
 - Les idées à garder, transférer ou abandonner.
 - Le nom « Excellence », à confirmer.
+- Quels autres concepts prototyper : F « Satellite », G « Cahier », H « Chronologie », I « Carte » (`03-concepts-experimentaux.md`).
