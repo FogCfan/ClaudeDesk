@@ -37,7 +37,8 @@ add_library(imgui_lib STATIC
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
     ${imgui_SOURCE_DIR}/misc/freetype/imgui_freetype.cpp)
 # Polices rendues par FreeType (plus nettes, emoji en couleur) ; stb_truetype reste disponible.
-target_compile_definitions(imgui_lib PUBLIC IMGUI_ENABLE_FREETYPE IMGUI_ENABLE_STB_TRUETYPE)
+target_compile_definitions(imgui_lib PUBLIC IMGUI_ENABLE_FREETYPE IMGUI_ENABLE_STB_TRUETYPE
+    IMGUI_USE_WCHAR32)  # sans lui, tout caractère au-delà de U+FFFF (emoji) s'affiche « � »
 target_include_directories(imgui_lib PUBLIC
     ${imgui_SOURCE_DIR}/misc/freetype
     ${imgui_SOURCE_DIR}
@@ -240,7 +241,11 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_providers.cpp
         tests/test_gateway_e2e.cpp
         tests/test_oneshot_fallback.cpp
-        tests/test_theme.cpp)
+        tests/test_theme.cpp
+        tests/test_glyphs.cpp)
+    # test_glyphs lit les textes de src/ et les polices fournies.
+    target_compile_definitions(desk_tests PRIVATE CLAUDEDESK_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(desk_tests PRIVATE Freetype::Freetype)
     target_include_directories(desk_tests PRIVATE ${doctest_SOURCE_DIR})
     target_link_libraries(desk_tests PRIVATE desk_core)
     desk_warnings(desk_tests)

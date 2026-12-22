@@ -13,6 +13,7 @@
 #include <imgui_freetype.h>
 
 #include "claude/CommandLine.h"
+#include "ui/FontFallbacks.h"
 #include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/AppIconData.h"
@@ -774,7 +775,16 @@ FontSet App::loadFonts() {
             cfg.RasterizerMultiply = settings_.fontWeight;
             if ((f = io.Fonts->AddFontFromFileTTF(c.path, settings_.fontSize, &cfg))) break;
         }
-        if (!f) return io.Fonts->AddFontDefault();
+        if (!f) f = io.Fonts->AddFontDefault();
+        // Secours fournis d'abord : icônes et signes ont le même dessin sur toutes les machines.
+        for (const char* file : ui::kBundledFallbackFonts) {
+            const std::string path = bundledFont(file);
+            if (!exists(path.c_str())) continue;
+            ImFontConfig merge;
+            merge.MergeMode = true;
+            io.Fonts->AddFontFromFileTTF(path.c_str(), settings_.fontSize, &merge);
+        }
+        for (const ui::GlyphRemap& r : ui::kGlyphRemaps) f->AddRemapChar((ImWchar)r.from, (ImWchar)r.to);
         for (const FontFile& fb : kFallbacks) {
             if (!exists(fb.path)) continue;
             ImFontConfig merge;

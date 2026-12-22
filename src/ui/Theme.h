@@ -73,6 +73,11 @@ void popAccentButton();
 // Zone cliquable d'une carte dessinée à la main : atteinte par Tab et les flèches, activée par Entrée ou Espace, avec
 // un contour de focus en navigation clavier seulement. L'appelant dessine la carte ensuite, dans le rectangle donné.
 bool cardButton(const char* id, const ImVec2& size);
+// Bloc dépliable : une ligne « titre · résumé » (cliquable sur toute la largeur et au clavier, résumé raccourci si la
+// place manque, entier en infobulle), puis le contenu une fois ouvert. Fermé au départ ; `forceOpen` l'ouvre à sa
+// première apparition (captures `--panel`). Si true : dessiner le contenu, puis appeler endDisclosure.
+bool beginDisclosure(const char* id, const char* title, const char* summary = nullptr, bool forceOpen = false);
+void endDisclosure();
 // Puce plate, à la manière de la barre d'état de VS Code : texte seul, cadre au survol. Renvoie true au clic.
 bool chip(const char* label, const ImVec4* color = nullptr);
 // Poignée de séparation entre deux zones (à la manière des panneaux de VS Code). `horizontal` : barre horizontale

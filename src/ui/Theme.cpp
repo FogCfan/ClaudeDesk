@@ -376,6 +376,77 @@ bool cardButton(const char* id, const ImVec2& size) {
     return ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
 }
 
+// Texte coupé à `width` pixels, terminé par « … » ; vide si même « … » ne tient pas.
+static std::string fitText(const char* text, float width) {
+    std::string s = text;
+    if (ImGui::CalcTextSize(s.c_str()).x <= width) return s;
+    while (!s.empty()) {
+        while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back();  // octets de suite UTF-8
+        if (!s.empty()) s.pop_back();
+        const std::string cut = s + "\xE2\x80\xA6";
+        if (ImGui::CalcTextSize(cut.c_str()).x <= width) return cut;
+    }
+    return {};
+}
+
+bool beginDisclosure(const char* id, const char* title, const char* summary, bool forceOpen) {
+    ImGui::PushID(id);
+    ImGuiStorage* store = ImGui::GetStateStorage();
+    const ImGuiID openKey = ImGui::GetID("open"), forcedKey = ImGui::GetID("forced");
+    if (forceOpen && !store->GetBool(forcedKey)) {
+        store->SetBool(openKey, true);
+        store->SetBool(forcedKey, true);
+    }
+    bool open = store->GetBool(openKey);
+
+    const float font = ImGui::GetFontSize(), pad = ImGui::GetStyle().FramePadding.x;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ImVec2 size(std::max(1.0f, ImGui::GetContentRegionAvail().x), minHitSize());
+    if (cardButton("header", size)) store->SetBool(openKey, open = !open);
+    const bool hovered = ImGui::IsItemHovered();
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (hovered)  // survol neutre
+        dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y),
+                          ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_FrameBgActive : ImGuiCol_FrameBgHovered),
+                          ImGui::GetStyle().FrameRounding);
+    // Triangle : vers la droite (fermé) ou vers le bas (ouvert).
+    const ImVec2 c(p.x + pad + font * 0.35f, p.y + size.y * 0.5f);
+    const float r = font * 0.26f;
+    if (open)
+        dl->AddTriangleFilled(ImVec2(c.x - r, c.y - r * 0.6f), ImVec2(c.x + r, c.y - r * 0.6f), ImVec2(c.x, c.y + r * 0.8f),
+                              col(g_palette.dim));
+    else
+        dl->AddTriangleFilled(ImVec2(c.x - r * 0.6f, c.y - r), ImVec2(c.x + r * 0.8f, c.y), ImVec2(c.x - r * 0.6f, c.y + r),
+                              col(g_palette.dim));
+
+    const float y = p.y + (size.y - font) * 0.5f, right = p.x + size.x - pad;
+    float x = p.x + pad * 2 + font * 0.7f;
+    const std::string shownTitle = fitText(title, right - x);
+    dl->AddText(ImVec2(x, y), ImGui::GetColorU32(ImGuiCol_Text), shownTitle.c_str());
+    x += ImGui::CalcTextSize(shownTitle.c_str()).x;
+    bool cut = shownTitle != title;
+    if (summary && *summary) {
+        const std::string full = std::string("  \xC2\xB7  ") + summary;
+        const std::string shown = fitText(full.c_str(), right - x);
+        dl->AddText(ImVec2(x, y), col(g_palette.dim), shown.c_str());
+        cut = cut || shown != full;
+    }
+    if (cut && hovered) ImGui::SetTooltip("%s%s%s", title, summary && *summary ? "\n" : "", summary ? summary : "");
+
+    if (!open) {
+        ImGui::PopID();
+        return false;
+    }
+    ImGui::Indent(pad * 2 + font * 0.7f);
+    return true;
+}
+
+void endDisclosure() {
+    ImGui::Unindent(ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetFontSize() * 0.7f);
+    ImGui::PopID();
+}
+
 bool chip(const char* label, const ImVec4* color) {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));

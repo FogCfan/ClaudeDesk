@@ -430,6 +430,8 @@ sources modifiées pour Windows depuis macOS (sans édition de liens).
 
 ## assets, cmake — polices et icône
 
+- Caractères (`ui/FontFallbacks.h`) : DejaVu Sans et Noto Emoji (sous-ensembles) fusionnées avant les secours système, `IMGUI_USE_WCHAR32` pour les emoji ; `tests/test_glyphs.cpp` échoue si un texte de `src/` n'a pas de dessin (ajouter un remplacement à `kGlyphRemaps`).
+- Bloc dépliable : `ui::beginDisclosure` / `endDisclosure` (Theme.h), ligne « titre · résumé », état gardé par ImGui, `forceOpen` pour `--panel`.
 - `assets/fonts` — polices fournies (IBM Plex Sans, Noto Sans, Inter, JetBrains Mono ; licence SIL OFL), copiées
 dans `fonts/` à côté de l'exe ; `Settings::uiFont` ("plex"/"noto"/"inter"/"system"), `monoFont`, `fontWeight`
 (RasterizerMultiply, 1,15). Style de VS Code (polices v3) : Segoe UI ("system") par défaut sous Windows, 17 px
