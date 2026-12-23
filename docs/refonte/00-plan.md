@@ -116,7 +116,8 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Écrans coupés à droite : 372 coupés et 34 défauts avant ; 2 coupés et 1 défaut après (`565cc94`, `721f162`, `a36b915`). Balayage partiel écrit à part, dans `_captures/balayage-partiel/` (`a36b915`).
 - Outil de balayage de tous les écrans à quatre tailles, avec détection de ce qui est coupé à droite (`ad3e0e7`, `46b1c71`).
 - Liste des tâches terminées : titre et commit de ce qui a été livré (`db2f51a`).
-- Titre de commit tiré du message proposé ; coupure entre deux mots corrigée (`1d450e8`).
+- Titre de commit tiré du message proposé ; un titre trop long est raccourci entre deux mots, jamais au milieu d'un mot (`1d450e8`).
+- Petit texte des cartes : plus de lettres effacées ; arbre des projets juste après un changement de police (`f34f8fe`).
 - Page Outils en fenêtre étroite : raccourcissement de texte sans blocage (`89b209a`).
 
 **En cours**

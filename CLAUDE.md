@@ -33,6 +33,7 @@ cmake --build --preset debug      # (cmake --preset debug la première fois)
 ctest --preset debug              # ou build/debug/desk_tests.exe
 ```
 `debug.bat build` fait les deux. Toujours compiler + tester après une modification.
+Contenus coupés ou écrans figés, toutes tailles : `python3 outils/balayage_ecrans.py` (environ 12 min ; `--ecrans` pour un balayage partiel).
 Orchestration de bout en bout sans quota (macOS) : `python3 docs/refonte/banc-multi/banc.py` (faux `claude`).
 
 **macOS** : presets `mac-debug` / `mac-release`, script `./mac.sh [release] [build]`. `Process_posix.cpp` et les branches
@@ -67,7 +68,7 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
 - Composants communs (`ui/Theme.h`) : `usageBar` (barre fine, valeur À CÔTÉ — jamais par-dessus le remplissage),
   `ringGauge`, `miniRing`, `meterRow`, `levelColor`, `sliderInt`/`sliderFloat` (valeur à droite), `chip` (bouton plat, cadre au survol : actions secondaires),
   `segmented` (choix exclusifs en boutons, à la place des boutons radio), `checkboxWrapped` (libellé qui passe à la
-  ligne au lieu d'être coupé), `shortPath`, `helpMarker` (petit « ? » cerclé) ; cartes de choix
+  ligne au lieu d'être coupé), `shortPath`, `helpMarker` (petit « ? » cerclé) ; `ui::fitText` (`Theme.h`, implémenté dans `ui/FitText.h` : raccourcit un texte à une largeur) ; `ui/NarrowFit.h` (libellés raccourcis avec infobulle pour les volets étroits : `fitButton`, `fitChip`, `fitTreeNode`, `fieldLabel`) ; cartes de choix
   `SelectCard`/`drawSelectCard` (ConfigPanel.cpp, modèles et modes). Densité « compacte » : `Settings::compactUi`.
 - Rien ne doit déborder d'un panneau étroit : mesurer la place (`ui::sameLineIfFits`, `fitItemWidth`), raccourcir
   (`truncateUtf8` ajoute déjà « … »), ou passer à la ligne. Hauteurs variables mesurées (ex. `oc.quickBarHeight`).
@@ -85,6 +86,7 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
 - Pages plein écran et barre de titre intégrée : lire leur section de `docs/architecture.md` avant d'y toucher.
 - ⚠ Ne jamais `remove_all` un dossier qui contient une jonction : retirer le lien d'abord (`fs::remove`).
 - ⚠ Les vignettes web (`src/ui/ShellThumb.cpp`) sont rendues SANS réseau : ne pas lever ce blocage.
+- ImGui : toute taille de police passée à `AddText` ou `CalcTextSizeA` passe par `ui::fontPx` (taille entière) ; une taille fractionnaire efface des lettres fines dans le rendu logiciel des captures.
 
 ## Git
 Dépôt public `FogCfan/ClaudeDesk`, branche `main`. `gh.exe` : `"/c/Program Files/GitHub CLI/gh.exe"`
