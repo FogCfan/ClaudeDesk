@@ -960,6 +960,11 @@ private:
     bool launchResumeDone_ = false;
     bool quietExit_ = false;        // instance cachée réveillée : on ne démarre pas
     std::string optClose_;          // test : --close interrompre|fond|sauver
+    // test : --scenario <f.json> (Scenario.cpp)
+    void tickScenario();
+    std::string optScenario_;
+    int scenarioStep_ = 0;
+    double scenarioSince_ = -1;
     std::string optDataDir_, optWorkspace_, optSend_, optScreenshot_, optCwd_;
     std::string optTitle_;                 // --titre : nom de cette instance dans le titre (outils/versions.py)
     std::string optEconomy_, optHorizon_;  // --mode slow|ultra_low, --horizon 4h (orchestration de démonstration)

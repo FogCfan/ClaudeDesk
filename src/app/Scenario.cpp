@@ -1,0 +1,128 @@
+// Essai sans souris : « --scenario <fichier.json> » joue une liste d'étapes, l'une après l'autre, par les mêmes
+// fonctions que les boutons (orchLaunch, orchAnswer). Chaque résultat est écrit dans <fichier>.journal (une ligne
+// JSON par étape). Réservé à une instance isolée (--data-dir et --workspace obligatoires).
+//   {"attendre":"<projet>", "jusqua":"question"|"termine"|"travail"|"actif"|"pause"}
+//   {"pause":<secondes>}
+//   {"lancer":"<projet>", "objectif":"…", "budget":{"part":0.35,"plafond":0.8,"cycles":7,"parallele":2}}
+//   {"repondre":"<projet>", "texte":"…"}
+//   {"reprendre":"<projet>"}           sans effet si elle travaille déjà
+//   {"fin":true}                       quitte l'application
+#include <fstream>
+
+#include <nlohmann/json.hpp>
+
+#include "app/App.h"
+#include "app/DashModel.h"
+#include "util/Paths.h"
+#include "util/Strings.h"
+#include "workspace/Workspace.h"
+
+namespace app {
+
+using nlohmann::json;
+
+void App::tickScenario() {
+    if (optScenario_.empty()) return;
+    const std::string journal = optScenario_ + ".journal";
+    auto note = [&](json line) {
+        line["etape"] = scenarioStep_;
+        std::ofstream(util::pathFromUtf8(journal), std::ios::app) << line.dump() << "\n";
+    };
+    auto stop = [&](const std::string& why) {
+        note({{"erreur", why}});
+        optScenario_.clear();
+        running_ = false;
+    };
+    if (optDataDir_.empty() || optWorkspace_.empty()) return stop("--data-dir et --workspace obligatoires");
+
+    std::string txt;
+    if (!util::readFile(util::pathFromUtf8(optScenario_), txt)) return stop("scénario illisible");
+    const json steps = json::parse(txt, nullptr, false);
+    if (!steps.is_array()) return stop("scénario : un tableau d'étapes est attendu");
+    if (scenarioStep_ >= (int)steps.size()) return;
+    const json& s = steps[scenarioStep_];
+    if (!s.is_object()) return stop("étape illisible");
+    if (scenarioSince_ < 0) scenarioSince_ = now_;
+
+    auto idOf = [&](const std::string& name) {
+        for (auto& p : workspace_.projects())
+            if (p->name == name) return util::pathToUtf8(p->path);
+        return std::string();
+    };
+    auto summaries = [&] {
+        json all = json::array();
+        for (const OrchSummary& o : orchList())
+            all.push_back({{"projet", o.name}, {"etat", (int)o.state}, {"actif", o.active}, {"affiche", o.shown},
+                           {"travail", o.working}, {"questions", o.questions}, {"cycle", o.cycle}, {"pause", o.pauseReason}});
+        return all;
+    };
+    auto next = [&] { ++scenarioStep_, scenarioSince_ = -1; };
+
+    if (s.contains("pause")) {
+        if (now_ - scenarioSince_ >= s.value("pause", 0.0)) next();
+        return;
+    }
+    if (s.contains("fin")) {
+        note({{"fin", true}, {"orchestrations", summaries()}});
+        next();
+        running_ = false;
+        return;
+    }
+    if (s.contains("attendre")) {
+        const std::string name = s.value("attendre", std::string()), until = s.value("jusqua", std::string("termine"));
+        const std::string id = idOf(name);
+        for (const OrchSummary& o : orchList()) {
+            if (o.id != id) continue;
+            const bool met = until == "question"  ? o.questions > 0
+                             : until == "travail" ? o.working > 0
+                             : until == "actif"   ? o.active
+                             : until == "pause"   ? o.state == claude::OrchState::Paused
+                                                  : o.state == claude::OrchState::Finished;
+            if (met) {
+                note({{"attendre", name}, {"jusqua", until}, {"ok", true}, {"orchestrations", summaries()}});
+                return next();
+            }
+        }
+        if (now_ - scenarioSince_ > 90) stop("attente dépassée : " + name + " " + until + " " + summaries().dump());
+        return;
+    }
+    if (s.contains("lancer")) {
+        const std::string name = s.value("lancer", std::string()), id = idOf(name);
+        DelegateDraft draft;
+        const DelegateDraft* budget = nullptr;
+        if (s.contains("budget") && orchLoad(id)) {
+            const json& b = s["budget"];
+            claude::OrchestratorSettings set = orch_->settings;
+            set.sessionShare = b.value("part", set.sessionShare);
+            set.usagePause = b.value("plafond", set.usagePause);
+            set.maxCycles = b.value("cycles", set.maxCycles);
+            set.maxParallel = b.value("parallele", set.maxParallel);
+            draft.custom = true;
+            draft.budget = set;
+            budget = &draft;
+        }
+        const OrchVerdict v = orchLaunch(id, s.value("objectif", std::string()), budget);
+        note({{"lancer", name}, {"ok", v.ok}, {"raison", v.reason}, {"orchestrations", summaries()}});
+        return next();
+    }
+    if (s.contains("repondre")) {
+        const std::string name = s.value("repondre", std::string()), id = idOf(name);
+        claude::Orchestrator* o = orchEngine(id);
+        const OrchVerdict v = o ? orchAnswer(id, o->questionSeq, s.value("texte", std::string()))
+                                : OrchVerdict{false, "orchestration non chargée", {}};
+        // Cerveau encore occupé : on retente à l'image suivante.
+        if (!v.ok && o && now_ - scenarioSince_ < 30) return;
+        note({{"repondre", name}, {"ok", v.ok}, {"raison", v.reason}});
+        return next();
+    }
+    if (s.contains("reprendre")) {
+        const std::string name = s.value("reprendre", std::string()), id = idOf(name);
+        claude::Orchestrator* o = orchEngine(id);
+        const OrchVerdict v = o && o->running() ? OrchVerdict{true, "déjà au travail", {}} : orchResume(id);
+        note({{"reprendre", name}, {"ok", v.ok}, {"raison", v.reason}, {"orchestrations", summaries()}});
+        return next();
+    }
+    stop("étape inconnue : " + s.dump());
+}
+
+}  // namespace app

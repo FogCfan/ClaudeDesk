@@ -282,6 +282,9 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
 
 - **Directives** en fin de réponse du cerveau : `@@DELEGUER <agent>` (une tâche, avec modèle et effort),
   `@@HUMAIN` (une question pour vous), `@@ATTENDRE` (attendre les agents encore au travail), `@@TERMINE` (bilan).
+- **Plusieurs orchestrations à la fois**, une par projet : le sélecteur de la page donne l'état de chacune,
+  « Arrêter » agit sur celle affichée. Places d'agents et session de 5 h sont partagées ; deux projets sur le même
+  dépôt ne travaillent pas ensemble (lancement refusé, raison affichée).
 - **Au fil de l'eau** : le cerveau n'attend pas toute l'équipe. Dès qu'un agent termine alors que d'autres
   travaillent encore (et qu'une place est libre), il reçoit un **compte rendu intermédiaire** et peut relancer
   aussitôt les agents libres ; une tâche confiée à un agent occupé part après la sienne. L'équipe continue
@@ -313,6 +316,7 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
   | Élevé | 100 % | 60 $ | + Fable | 3 |
   | Max abonnement | sans limite (sessions enchaînées) | 200 $ | tous | 4 |
 
+  Un cinquième choix, **Personnalisé**, se règle avec des barres et des curseurs.
   La part se renouvelle à chaque session de 5 h ; seule la consommation faite pendant que l'équipe travaille
   est comptée. Option **résultat dans le budget** : phase finale à 75 % (« réduis le périmètre plutôt que la
   qualité »), tolérance de +15 % pour finir proprement, puis conclusion obligatoire. Plafonds du compte (5 h et
@@ -347,7 +351,8 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
   contexte de chaque agent), réglages, journal, et la discussion du cerveau à droite, rendue en cartes
   (tâches confiées, questions, bilan) — vous pouvez lui écrire directement. Onglet « Bilan ✓ » à la fin.
 - **Persistance** : `<projet>/_orchestrateur.json`, rechargé au démarrage ; une orchestration interrompue par
-  la fermeture reste en pause jusqu'à *Reprendre* (les tâches interrompues sont renvoyées).
+  la fermeture reste en pause jusqu'à *Reprendre* (les tâches interrompues sont renvoyées) ; fermée avec
+  « sauvegarder », elle repart seule au lancement suivant.
 - **Modes d'économie (slow / ultra low)** : une partie de l'implémentation est confiée à un modèle **local**
   (llama.cpp sur 127.0.0.1), par tâches typées vérifiées (tests figés, build sans avertissement, tests cachés),
   avec escalade vers Claude ; en ultra low, un pilote dose les escalades selon une courbe de consommation du
@@ -453,5 +458,7 @@ Options de lancement (tests, instance isolée) : `--data-dir`, `--workspace`, `-
 `--panel orchestrator[:reglages|:budget|:modeles|:execution|:discussion]`, `--orchestrate "objectif"` (lance
 l'orchestrateur sur le premier projet à thèmes), `--screenshot capture.bmp --after 3 [--nowait]` (la fenêtre
 détachée est capturée dans `capture_dash.bmp`).
+`--scenario <f.json>` joue des étapes d'orchestration sans souris ; `python3 docs/refonte/banc-multi/banc.py`
+(macOS) les enchaîne avec un faux `claude`, sans quota.
 
 Tests unitaires : `cmake --build --preset debug` puis `build/debug/desk_tests.exe` (ou `ctest --preset debug`).

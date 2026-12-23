@@ -433,6 +433,18 @@ dans Settings (page Orchestrateur : `orchLeftFrac`).
 L'éditeur d'une conversation ne dépasse jamais 35 % de la hauteur (fil toujours lisible, ConversationView.cpp).
 - Panneaux : un seul × (sur l'onglet) — drapeaux `NoWindowMenuButton | NoCloseButton` sur le dockspace.
 
+### Essai de bout en bout (`docs/refonte/banc-multi/`, `src/app/Scenario.cpp`)
+- `python3 docs/refonte/banc-multi/banc.py [a…g]` : application `mac-debug` réelle, `faux_claude.py` désigné par
+  `claudeExe`, dépôts, projets, données et `HOME` temporaires. Scénarios : deux à la fois, question pendant que l'autre
+  finit, même dépôt refusé, « sauvegarder » puis relance, « laisser finir », arrêt forcé puis relance, budget
+  « Personnalisé ». `--capture <f.png>` : les deux au travail. Le verdict est lu dans les fichiers produits.
+- ⚠ Le banc refuse de démarrer si `claudeExe` n'est pas le faux ou si un dossier n'est pas temporaire, et s'arrête si
+  un autre `claude` apparaît parmi les processus de l'instance.
+- `--scenario <f.json>` : étapes `lancer`, `attendre`, `repondre`, `reprendre`, `pause`, `fin`, par les fonctions
+  d'`OrchControl.cpp` ; résultats dans `<f.json>.journal`. Exige `--data-dir` et `--workspace`.
+- « Laisser finir » : les tâches parties se terminent, celles en file ne partent pas, chaque orchestration reste en
+  pause et ne repart pas seule.
+
 ## Modes d'économie slow / ultra low (modèle local)
 
 **Modes d'économie slow / ultra low** (branche `feature/local-modes`, docs `docs/local-modes/` : 00 architecture,

@@ -33,6 +33,7 @@ cmake --build --preset debug      # (cmake --preset debug la première fois)
 ctest --preset debug              # ou build/debug/desk_tests.exe
 ```
 `debug.bat build` fait les deux. Toujours compiler + tester après une modification.
+Orchestration de bout en bout sans quota (macOS) : `python3 docs/refonte/banc-multi/banc.py` (faux `claude`).
 
 **macOS** : presets `mac-debug` / `mac-release`, script `./mac.sh [release] [build]`. `Process_posix.cpp` et les branches
 `#else` de `_WIN32` ne sont PAS compilés sous Windows : les relire, puis `python3 outils/verif_windows.py` depuis macOS.

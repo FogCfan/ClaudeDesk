@@ -699,6 +699,11 @@ const std::vector<GuideSection>& guideSections() {
          "conversation ordinaire.\n"
          "- Le **tableau de bord** l'affiche en tête, avec son équipe : de quoi suivre le projet d'un coup d'œil pendant "
          "que vous faites autre chose. Les autres conversations sont listées en dessous.\n\n"
+         "### Plusieurs projets à la fois\n"
+         "Chaque projet a son orchestration, et plusieurs peuvent travailler en même temps : le sélecteur de projet, en "
+         "haut de la page, donne l'état de chacune (les questions en premier) et « Arrêter » agit sur celle affichée. "
+         "Elles se partagent les places d'agents et la session de 5 h de votre abonnement. Deux projets sur le même "
+         "dépôt ne travaillent pas ensemble : le second est refusé, avec la raison.\n\n"
          "### Quand c'est utile\n"
          "- un projet dont le **plan** est écrit (ex. `docs/PLAN.md`) et qui se découpe en étapes vérifiables ;\n"
          "- des agents aux périmètres **séparés** (chacun ses fichiers) : le parallélisme ne crée pas de conflits ;\n"
@@ -711,7 +716,8 @@ const std::vector<GuideSection>& guideSections() {
          "Le budget est la contrainte principale d'une orchestration. La page *Réglages* propose quatre niveaux : "
          "**Bas budget**, **Budget moyen**, **Budget élevé** et **Max abonnement**. Chacun règle d'un coup la dépense "
          "autorisée, les modèles permis, l'effort maximal, le nombre d'agents en parallèle et le nombre de cycles. "
-         "*Réglages › Objectif et budget* permet ensuite d'ajuster chaque paramètre (l'orchestration devient « personnalisée »).\n\n"
+         "**Personnalisé** vous laisse régler le budget avec des barres et des curseurs ; modifier un réglage de détail "
+         "fait aussi passer l'orchestration en personnalisé.\n\n"
          "### Abonnement ou API\n"
          "- **Abonnement** (Pro, Max…) : le budget est une **part de ce qui reste dans la session de 5 h en cours** "
          "(avant le plafond) : un quart pour *Bas budget*, la moitié pour *Budget moyen*, tout le restant pour *Budget "
@@ -754,7 +760,8 @@ const std::vector<GuideSection>& guideSections() {
          "### Pièges\n"
          "- fermer l'onglet d'un agent en plein travail compte comme un échec de sa tâche ;\n"
          "- l'état est enregistré dans `_orchestrateur.json` à la racine du projet : après une fermeture de "
-         "ClaudeDesk, l'orchestration est en pause, *Reprendre* renvoie ce qui était en cours."},
+         "ClaudeDesk, l'orchestration est en pause, *Reprendre* renvoie ce qui était en cours. Si vous choisissez "
+         "de **sauvegarder** en fermant, elle repart seule au lancement suivant."},
         {"Comprendre et bien utiliser", "Le Designer : de l'idée à l'équipe",
          "## Le Designer : de l'idée à l'équipe\n\n"
          "### Le problème\n"

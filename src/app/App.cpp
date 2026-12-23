@@ -62,6 +62,7 @@ int App::run(int argc, char** argv) {
     //   --screenshot <f.bmp>      capture la fenêtre puis quitte…
     //   --after <secondes>        …après ce délai (défaut 3 s ; avec --send : après la réponse)
     //   --size <L>x<H>            taille de la fenêtre (tests de mise en page étroite)
+    //   --scenario <f.json>       essai sans souris : étapes d'orchestration (voir Scenario.cpp)
     //   --max-wait <s>            attente maximale du travail avant la capture (défaut 120 s)
     //   --mode slow|ultra_low, --target <pct>, --horizon 4h, --budget low|medium|high|max : orchestration
     //                             (avec --orchestrate ; --target = plafond visé ET plafond de la fenêtre de 5 h)
@@ -80,6 +81,7 @@ int App::run(int argc, char** argv) {
         else if (a == "--nowait") optNoWait_ = true;
         else if (a == "--orchestrate") optOrchestrate_ = next();
         else if (a == "--close") optClose_ = next();
+        else if (a == "--scenario") optScenario_ = next();
         else if (a == "--design") optDesign_ = next();
         else if (a == "--mode") optEconomy_ = next();
         else if (a == "--target") optTarget_ = std::atof(next().c_str());
@@ -518,6 +520,7 @@ int App::run(int argc, char** argv) {
         if (dash_ && dash_->closeRequested) closeDashboardWindow();
         tickBackground();
         tickCloseOption();
+        tickScenario();
         if (fontReloadPending_) {
             applyFontLoader(true);
             fontReloadPending_ = false;
