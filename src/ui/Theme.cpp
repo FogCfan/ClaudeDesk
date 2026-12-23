@@ -210,7 +210,7 @@ void helpMarker(const char* text) {
     ImVec4 cl = hov ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : palette().dim;
     cl.w *= hov ? 1.0f : 0.7f;
     dl->AddCircle(c, d * 0.5f, col(cl), 20, 1.2f);
-    float qs = d * 0.82f;
+    float qs = fontPx(d * 0.82f);
     ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(qs, FLT_MAX, 0, "?");
     dl->AddText(ImGui::GetFont(), qs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col(cl), "?");
     if (ImGui::BeginItemTooltip()) {
@@ -389,14 +389,14 @@ void ringGauge(float f, float d, const char* bigText, const char* caption, ImFon
         dl->PathStroke(col(levelColor(shown)), 0, th);
     }
     ImFont* font = bigFont ? bigFont : ImGui::GetFont();
-    float bs = d * 0.26f;
+    float bs = fontPx(d * 0.26f);
     if (bigText && *bigText) {
         ImVec2 ts = font->CalcTextSizeA(bs, FLT_MAX, 0, bigText);
         float y = caption && *caption ? c.y - ts.y * 0.62f : c.y - ts.y * 0.5f;
         dl->AddText(font, bs, ImVec2(c.x - ts.x * 0.5f, y), col(ImGui::GetStyleColorVec4(ImGuiCol_Text)), bigText);
     }
     if (caption && *caption) {
-        float cs = std::max(ImGui::GetFontSize() * 0.75f, d * 0.10f);
+        float cs = fontPx(std::max(ImGui::GetFontSize() * 0.75f, d * 0.10f));
         ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(cs, FLT_MAX, 0, caption);
         dl->AddText(ImGui::GetFont(), cs, ImVec2(c.x - ts.x * 0.5f, c.y + bs * 0.42f), col(palette().dim), caption);
     }

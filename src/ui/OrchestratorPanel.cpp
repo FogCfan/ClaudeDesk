@@ -1468,7 +1468,7 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
 
     // --- Valeurs centrées dans leur segment (seulement si elles y tiennent) ---
     ImFont* font = fontBold ? fontBold : ImGui::GetFont();
-    const float fsz = std::min(height * 0.72f, ImGui::GetFontSize());
+    const float fsz = ui::fontPx(std::min(height * 0.72f, ImGui::GetFontSize()));
     const float ty = p0.y + (height - fsz) * 0.5f;
     auto textW = [&](const std::string& t) { return font->CalcTextSizeA(fsz, FLT_MAX, 0, t.c_str()).x; };
     auto centered = [&](double a, double b, const std::string& t, ImU32 c) {
@@ -1487,7 +1487,7 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
 
     // --- Règle sous la barre : fin du budget, plafond ---
     {
-        const float rfs = ImGui::GetFontSize() * 0.8f;
+        const float rfs = ui::fontPx(ImGui::GetFontSize() * 0.8f);
         ImFont* rf = fontUi ? fontUi : ImGui::GetFont();
         float y = p1.y + 2;
         struct Mark {
@@ -2551,7 +2551,7 @@ void App::drawOrchestratorSettings() {
                 float ch = 0;
                 for (int i = 0; i < 5; ++i) {
                     const std::string sum = summaryOf(i);
-                    float th = fontUi->CalcTextSizeA(ImGui::GetFontSize() * 0.92f, FLT_MAX, cw - pad.x * 3, sum.c_str()).y;
+                    float th = fontUi->CalcTextSizeA(ui::fontPx(ImGui::GetFontSize() * 0.92f), FLT_MAX, cw - pad.x * 3, sum.c_str()).y;
                     ch = std::max(ch, th);
                 }
                 ch += ImGui::GetTextLineHeightWithSpacing() * 1.15f + pad.y * 5;
@@ -2575,7 +2575,7 @@ void App::drawOrchestratorSettings() {
                     dl->AddText(fontBold, ImGui::GetFontSize(), tp, ui::col(active ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)),
                                 title.c_str());
                     const std::string sum = summaryOf(i);
-                    dl->AddText(fontUi, ImGui::GetFontSize() * 0.92f, ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f),
+                    dl->AddText(fontUi, ui::fontPx(ImGui::GetFontSize() * 0.92f), ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f),
                                 ui::col(pal.dim), sum.c_str(), nullptr, cw - pad.x * 3);
                     if (hov)
                         ImGui::SetTooltip("%s\n%s", sum.c_str(), i < 4 ? "Cliquez pour appliquer ce niveau."

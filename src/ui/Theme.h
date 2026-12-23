@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <imgui.h>
@@ -27,6 +28,11 @@ enum class ThemeId { Dark = 0, Light = 1, Dusk = 2 };
 
 // `compact` : marges et espacements réduits (densité « compacte »).
 void applyTheme(ThemeId id, float scale, bool compact = false);
+// Taille à donner à `AddText` et `CalcTextSizeA`. ImGui ne prépare les lettres qu'aux tailles entières : une taille
+// fractionnaire les étire, et des traits fins disparaissent sans filtrage (rendu logiciel). Mesurer et dessiner avec
+// la même valeur. `PushFont` arrondit déjà de lui-même.
+inline float fontPx(float size) { return std::floor(size + 0.5f); }
+
 const Palette& palette();
 // Les couleurs brutes du thème courant (icônes).
 const ThemeColors& themeRgb();

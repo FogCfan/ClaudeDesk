@@ -447,7 +447,7 @@ float App::kindCardHeight(float width) {
     float textW = width - fs * 2.6f - pad.x * 3;
     float h = 0;
     for (claude::ProjectKind k : claude::allProjectKinds())
-        h = std::max(h, fontUi->CalcTextSizeA(fs * 0.9f, FLT_MAX, textW, claude::projectKindInfo(k).tagline).y);
+        h = std::max(h, fontUi->CalcTextSizeA(ui::fontPx(fs * 0.9f), FLT_MAX, textW, claude::projectKindInfo(k).tagline).y);
     return h + ImGui::GetTextLineHeightWithSpacing() * 1.2f + pad.y * 4;
 }
 
@@ -472,7 +472,7 @@ bool App::drawKindCard(claude::ProjectKind k, bool selected, float w, float h) {
     float tx = p0.x + pad.x * 1.6f + is + fs * 0.7f;
     dl->AddText(fontBold, fs, ImVec2(tx, p0.y + pad.y * 2), ui::col(selected ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)),
                 info.label);
-    dl->AddText(fontUi, fs * 0.9f, ImVec2(tx, p0.y + pad.y * 2 + ImGui::GetTextLineHeightWithSpacing() * 1.1f), ui::col(pal.dim),
+    dl->AddText(fontUi, ui::fontPx(fs * 0.9f), ImVec2(tx, p0.y + pad.y * 2 + ImGui::GetTextLineHeightWithSpacing() * 1.1f), ui::col(pal.dim),
                 info.tagline, nullptr, p1.x - tx - pad.x * 1.5f);
     if (hov) ImGui::SetTooltip("À la fin : %s", info.deliverable);
     ImGui::PopID();

@@ -51,6 +51,8 @@ Icon fileIcon(const std::string& fileName);
 void drawIcon(ImDrawList* dl, Icon icon, ImVec2 pos, float size, ImU32 col = 0, float activity = 0);
 // Icône posée comme un élément ImGui (taille de la police), à enchaîner avec SameLine().
 void icon(Icon icon, ImU32 col = 0, float activity = 0);
+// Espaces qui réservent la place de l'icône dans le libellé d'un nœud (police courante) : pour mesurer ce libellé.
+std::string iconTreePad();
 // Nœud d'arbre précédé d'une icône (même signature que TreeNodeEx). Le libellé est décalé pour lui laisser la place.
 bool iconTreeNode(const char* strId, ImGuiTreeNodeFlags flags, Icon icon, const char* label, ImU32 col = 0,
                   float activity = 0);

@@ -139,7 +139,7 @@ void excerptIn(ImDrawList* dl, const ui::PreviewText& t, ImFont* body, ImFont* b
             if (b.type == ui::MdBlock::Bullet) s = "• " + s;
             else if (b.type == ui::MdBlock::Numbered) s = b.number + " " + s;
             ImFont* f = head ? bold : body;
-            const float size = head && b.level <= 2 ? fs * 1.15f : fs;
+            const float size = ui::fontPx(head && b.level <= 2 ? fs * 1.15f : fs);
             dl->AddText(f, size, ImVec2(p0.x, y), b.type == ui::MdBlock::Quote || b.type == ui::MdBlock::Code ? dim : text, s.c_str(),
                         nullptr, p1.x - p0.x);
             y += f->CalcTextSizeA(size, FLT_MAX, p1.x - p0.x, s.c_str()).y + fs * 0.25f;

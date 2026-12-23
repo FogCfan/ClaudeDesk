@@ -110,9 +110,9 @@ bool drawSelectCard(const SelectCard& c, float w, ImFont* bold, ImFont* uiFont) 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float tx0 = pad + fs * 1.35f + (c.stripe.w > 0 ? 3 : 0);
     const float wrapW = std::max(fs * 4, w - tx0 - pad);
-    const float textH = c.text.empty() ? 0.0f : uiFont->CalcTextSizeA(fs * 0.92f, FLT_MAX, wrapW, c.text.c_str()).y;
+    const float textH = c.text.empty() ? 0.0f : uiFont->CalcTextSizeA(ui::fontPx(fs * 0.92f), FLT_MAX, wrapW, c.text.c_str()).y;
     // Jauges côte à côte si elles tiennent, sinon une par ligne (panneau étroit).
-    const float ms = fs * 0.85f, meterDots = fs * 0.16f * 2.7f * 4;
+    const float ms = ui::fontPx(fs * 0.85f), meterDots = fs * 0.16f * 2.7f * 4;
     float metersW = 0;
     for (auto& m : c.meters)
         if (m.label) metersW += uiFont->CalcTextSizeA(ms, FLT_MAX, 0, m.label).x + fs * 0.4f + meterDots + fs * 0.9f;
@@ -120,7 +120,7 @@ bool drawSelectCard(const SelectCard& c, float w, ImFont* bold, ImFont* uiFont) 
     const float meterH = hasMeters ? lh * 1.05f * (stacked ? 2.0f : 1.0f) : 0.0f;
     const float titleW = std::max(fs * 4, w - tx0 - pad);
     const ImVec2 titleSz = bold->CalcTextSizeA(fs, FLT_MAX, titleW, c.title.c_str());
-    const float badgeW = c.badge ? uiFont->CalcTextSizeA(fs * 0.85f, FLT_MAX, 0, c.badge).x + fs * 0.7f : 0.0f;
+    const float badgeW = c.badge ? uiFont->CalcTextSizeA(ui::fontPx(fs * 0.85f), FLT_MAX, 0, c.badge).x + fs * 0.7f : 0.0f;
     const bool badgeBelow = c.badge && titleSz.x + fs * 0.4f + badgeW > titleW;
     const float headH = std::max(lh, titleSz.y) + (badgeBelow ? lh * 1.05f : 0.0f);
     const float h = pad * 2 + headH + (textH > 0 ? textH + lh * 0.05f : 0.0f) + meterH;
@@ -143,7 +143,7 @@ bool drawSelectCard(const SelectCard& c, float w, ImFont* bold, ImFont* uiFont) 
     ImVec4 titleCol = c.muted && !c.selected ? pal.dim : c.selected ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text);
     dl->AddText(bold, fs, ImVec2(tx, p0.y + pad), ui::col(titleCol), c.title.c_str(), nullptr, titleW);
     if (c.badge) {
-        float bs = fs * 0.85f;
+        float bs = ui::fontPx(fs * 0.85f);
         float bw = uiFont->CalcTextSizeA(bs, FLT_MAX, 0, c.badge).x + fs * 0.7f;
         const float by = p0.y + pad + (badgeBelow ? headH - lh : 0.0f);
         const float bx = badgeBelow ? tx : p1.x - pad - bw;
@@ -154,7 +154,7 @@ bool drawSelectCard(const SelectCard& c, float w, ImFont* bold, ImFont* uiFont) 
     }
     float y = p0.y + pad + headH + lh * 0.05f;
     if (textH > 0) {
-        dl->AddText(uiFont, fs * 0.92f, ImVec2(tx, y), ui::col(pal.dim), c.text.c_str(), nullptr, wrapW);
+        dl->AddText(uiFont, ui::fontPx(fs * 0.92f), ImVec2(tx, y), ui::col(pal.dim), c.text.c_str(), nullptr, wrapW);
         y += textH + lh * 0.05f;
     }
     if (hasMeters) {
@@ -440,7 +440,7 @@ void App::drawEnergyPresets() {
     for (int m : modes)
         titleExtra = std::max(titleExtra, fontBold->CalcTextSizeA(fs, FLT_MAX, cw - pad.x * 3, cardTitleText(m).c_str()).y - fs);
     for (int m : modes) {
-        ImVec2 t = fontUi->CalcTextSizeA(fs * 0.92f, FLT_MAX, cw - pad.x * 3, energyModeSummary(m));
+        ImVec2 t = fontUi->CalcTextSizeA(ui::fontPx(fs * 0.92f), FLT_MAX, cw - pad.x * 3, energyModeSummary(m));
         ch = std::max(ch, t.y);
     }
     ch += ImGui::GetTextLineHeightWithSpacing() * 1.25f + pad.y * 4 + titleExtra;
@@ -463,7 +463,7 @@ void App::drawEnergyPresets() {
         const std::string title = cardTitleText(m);
         dl->AddText(fontBold, fs, tp, ui::col(active ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)), title.c_str(),
                     nullptr, cw - pad.x * 3);
-        dl->AddText(fontUi, fs * 0.92f, ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f + titleExtra), ui::col(pal.dim),
+        dl->AddText(fontUi, ui::fontPx(fs * 0.92f), ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f + titleExtra), ui::col(pal.dim),
                     energyModeSummary(m), nullptr, cw - pad.x * 3);
         if (clicked) setEnergyMode(m);
         ImGui::PopID();

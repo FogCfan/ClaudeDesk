@@ -98,8 +98,7 @@ float badgeW(const std::string& t) { return textW(t) + 12; }  // marge intérieu
 
 // Place du libellé d'une ligne d'arbre : après la flèche et l'icône (voir ui::iconTreeNode), moins `tail`.
 float treeLabelRoom(float tail) {
-    const float pad = std::ceil(ImGui::GetFontSize() * 1.3f / std::max(1.0f, textW(" "))) * textW(" ");
-    return ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() - pad - tail;
+    return ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() - textW(ui::iconTreePad()) - tail;
 }
 
 // Nom raccourci par « … » s'il le faut (le nom complet est dans l'infobulle de la ligne) ; `suffix` reste entier.

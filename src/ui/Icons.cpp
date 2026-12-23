@@ -237,7 +237,7 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 p, float s, ImU32 col, float act
             dl->AddRectFilled(P(0.04f, 0.08f), P(0.96f, 0.72f), col, s * 0.18f);
             dl->AddTriangleFilled(P(0.22f, 0.68f), P(0.46f, 0.68f), P(0.16f, 0.94f), col);
             ImFont* f = ImGui::GetFont();
-            float fsz = s * 0.62f;
+            float fsz = fontPx(s * 0.62f);
             ImVec2 ts = f->CalcTextSizeA(fsz, FLT_MAX, 0, "?");
             dl->AddText(f, fsz, ImVec2(p.x + (s - ts.x) * 0.5f, p.y + s * 0.40f - ts.y * 0.5f), cut, "?");
             break;
@@ -324,16 +324,15 @@ void icon(Icon ic, ImU32 col, float activity) {
     drawIcon(ImGui::GetWindowDrawList(), ic, ImVec2(p.x, p.y + dy), s, col, activity);
 }
 
+std::string iconTreePad() {
+    // Recalculé à chaque appel : la largeur de l'espace change avec la police, même à taille égale.
+    const float sp = std::max(1.0f, ImGui::CalcTextSize(" ").x);
+    return std::string((size_t)std::ceil(ImGui::GetFontSize() * 1.3f / sp), ' ');
+}
+
 bool iconTreeNode(const char* strId, ImGuiTreeNodeFlags flags, Icon ic, const char* label, ImU32 col, float activity) {
     const float s = ImGui::GetFontSize();
-    // Espaces réservés à l'icône (calculés pour la police courante)
-    static float cachedSize = -1;
-    static std::string pad;
-    if (cachedSize != s) {
-        float sp = std::max(1.0f, ImGui::CalcTextSize(" ").x);
-        pad.assign((size_t)std::ceil(s * 1.3f / sp), ' ');
-        cachedSize = s;
-    }
+    const std::string pad = iconTreePad();
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     bool open = ImGui::TreeNodeEx(strId, flags, "%s%s", pad.c_str(), label);
     const ImGuiStyle& st = ImGui::GetStyle();

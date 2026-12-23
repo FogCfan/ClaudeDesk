@@ -400,7 +400,7 @@ void App::drawQuitDialog() {
         const float pad = em * 0.6f, w2 = ImGui::GetContentRegionAvail().x;
         const float wrapW = w2 - pad * 2 - 4;
         ImFont* uf = fontUi ? fontUi : ImGui::GetFont();
-        const float th = uf->CalcTextSizeA(em * 0.92f, FLT_MAX, wrapW, text).y;
+        const float th = uf->CalcTextSizeA(ui::fontPx(em * 0.92f), FLT_MAX, wrapW, text).y;
         const float h = pad * 2 + ImGui::GetTextLineHeight() + em * 0.15f + th;
         ImVec2 p0 = ImGui::GetCursorScreenPos();
         bool clicked = ImGui::InvisibleButton(id, ImVec2(w2, h));
@@ -412,7 +412,7 @@ void App::drawQuitDialog() {
         dl->AddRect(p0, p1, ui::col(hov ? stripe : ImGui::GetStyleColorVec4(ImGuiCol_Border)), rnd, 0, hov ? 1.5f : 1.0f);
         dl->AddRectFilled(p0, ImVec2(p0.x + 3, p1.y), ui::col(stripe), rnd, ImDrawFlags_RoundCornersLeft);
         dl->AddText(fontBold ? fontBold : uf, em, ImVec2(p0.x + pad + 4, p0.y + pad), ui::col(ImGui::GetStyleColorVec4(ImGuiCol_Text)), title);
-        dl->AddText(uf, em * 0.92f, ImVec2(p0.x + pad + 4, p0.y + pad + ImGui::GetTextLineHeight() + em * 0.15f), ui::col(pal.dim),
+        dl->AddText(uf, ui::fontPx(em * 0.92f), ImVec2(p0.x + pad + 4, p0.y + pad + ImGui::GetTextLineHeight() + em * 0.15f), ui::col(pal.dim),
                     text, nullptr, wrapW);
         ImGui::Dummy(ImVec2(0, em * 0.15f));
         return clicked;
