@@ -2,6 +2,8 @@
 // Une conversation pilotée : processus `claude -p` en stream-json bidirectionnel.
 // Gère le protocole (messages, streaming, permissions, commandes de contrôle),
 // le transcript affiché et les statistiques d'usage.
+#include <set>
+#include <utility>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -15,6 +17,8 @@
 #include "claude/SessionConfig.h"
 #include "claude/Transcript.h"
 #include "claude/UsageTracker.h"
+
+#include "claude/Friction.h"
 
 namespace claude {
 
@@ -142,12 +146,22 @@ public:
 
     // Traite une ligne JSON du CLI (public pour les tests).
     void handleLine(const std::string& line, double now = 0);
+    // Outils et commandes refusés depuis le dernier appel.
+    std::vector<ToolRefusal> takeRefusals() { return std::exchange(refusals_, {}); }
 
     // --- Persistance (format ClaudeDesk) ---
     nlohmann::json toJson() const;
     void fromJson(const nlohmann::json& j);
 
 private:
+    // Un refus par appel d'outil (le flux puis le message final le signalent) ; questions et sortie du plan exclues.
+    const std::string& permissionModeNow() const {
+        return activePermissionMode.empty() ? config.permissionMode : activePermissionMode;
+    }
+    void noteRefusal(const std::string& toolUseId, const std::string& tool, const std::string& reason,
+                     const nlohmann::json& input);
+    std::vector<ToolRefusal> refusals_;
+    std::set<std::string> refusedIds_;
     bool startProcess();
     void writeJson(const nlohmann::json& j);
     void sendControl(const std::string& subtype, nlohmann::json extra = nlohmann::json::object());

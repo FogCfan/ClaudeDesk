@@ -218,6 +218,9 @@ void ClaudeSession::respondPermission(const std::string& requestId, bool allow, 
         if (alwaysAllow && it->suggestions.is_array() && !it->suggestions.empty())
             resp["updatedPermissions"] = it->suggestions;
     } else {
+        if (!it->isQuestion)
+            noteRefusal(it->toolUseId.empty() ? it->requestId : it->toolUseId, it->toolName, "refus de l'utilisateur",
+                        it->input);
         resp = {{"behavior", "deny"}, {"message", denyMessage.empty() ? "L'utilisateur a refusé cette action." : denyMessage}};
     }
     writeJson({{"type", "control_response"},
@@ -464,6 +467,16 @@ void ClaudeSession::handleControlRequest(const json& j) {
                {"response", {{"subtype", "error"}, {"request_id", id}, {"error", "Non pris en charge par ClaudeDesk : " + sub}}}});
 }
 
+void ClaudeSession::noteRefusal(const std::string& toolUseId, const std::string& tool, const std::string& reason,
+                                const json& input) {
+    if (tool == "AskUserQuestion" || tool == "ExitPlanMode") return;
+    if (!toolUseId.empty() && !refusedIds_.insert(toolUseId).second) return;
+    std::string detail;
+    for (const char* k : {"command", "file_path", "notebook_path", "path", "url", "pattern"})
+        if (detail = jstr(input, k); !detail.empty()) break;
+    if (refusals_.size() < 50) refusals_.push_back({tool, reason, commandExcerpt(detail)});
+}
+
 Entry* ClaudeSession::findTool(const std::string& toolUseId) {
     for (auto it = entries.rbegin(); it != entries.rend(); ++it)
         if (it->kind == EntryKind::ToolUse && it->toolUseId == toolUseId) return &*it;
@@ -565,6 +578,9 @@ void ClaudeSession::handleUser(const json& msg, const std::string& parent) {
                 tool->toolResult = flattenContent(b.contains("content") ? b["content"] : json());
                 tool->toolError = b.value("is_error", false);
                 tool->toolDone = true;
+                if (tool->toolError)
+                    if (std::string why = refusalReason(tool->toolResult, permissionModeNow()); !why.empty())
+                        noteRefusal(tool->toolUseId, tool->toolName, why, json::parse(tool->toolInput, nullptr, false));
                 // Images rendues par l'outil (capture d'écran, graphique MCP…) : gardées pour l'aperçu. Pas celles de Read :
                 // le fichier existe déjà.
                 if (!mediaDir.empty() && tool->toolName != "Read" && b.contains("content") && b["content"].is_array())
@@ -622,6 +638,16 @@ void ClaudeSession::handleResult(const json& j, double now) {
             int64_t cw = mu.value("contextWindow", (int64_t)0);
             if (model == stats.lastModel || stats.contextWindow == 0) stats.contextWindow = cw;
         }
+    }
+    // Liste des refus du tour : rattrape ceux que le flux n'a pas montrés (sous-agent, formule inconnue).
+    if (auto it = j.find("permission_denials"); it != j.end() && it->is_array()) {
+        const std::string mode = permissionModeNow();
+        const char* why = mode == "auto"                          ? "mode automatique"
+                          : mode == "plan" || mode == "dontAsk"   ? "lecture seule"
+                                                                  : "autorisation non accordée";
+        for (auto& d : *it)
+            if (d.is_object())
+                noteRefusal(jstr(d, "tool_use_id"), jstr(d, "tool_name"), why, d.value("tool_input", json::object()));
     }
     std::string sub = jstr(j, "subtype");
     bool isError = j.value("is_error", false) || (sub != "success" && !sub.empty());

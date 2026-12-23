@@ -1561,6 +1561,9 @@ void App::wireSession(claude::ClaudeSession& s) {
         if (!sess.accountPlan.empty()) usage_.subscription = sess.accountPlan;
         if (accountTurnFinished(sess)) recordApiSpend(sess.lastTurnCostUsd);
         sess.lastTurnCostUsd = 0;
+        const std::vector<claude::ToolRefusal> refusals = sess.takeRefusals();
+        if (claude::OrchRun* run = orchRunOf(sess.localId))
+            run->engine.noteRefusals(sess.localId, refusals, util::nowUnix());
         for (auto& oc : open_)
             if (oc->session.get() == &sess) {
                 claude::freezeTurnArtifacts(sess.entries, artifactContext(*oc));  // résultats du tour, avant d'enregistrer

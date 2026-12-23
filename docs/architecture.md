@@ -86,19 +86,30 @@ super agents (`src/claude/SuperAgents.cpp`, `OrchestratorSettings::superAgents` 
 
 `src/claude/Friction.{h,cpp}` (2026-12-23) : ce qui gêne l'orchestration, sans appel à un modèle. Une ligne JSON par
 événement dans `_frictions.jsonl`, à côté de `_orchestrateur.json` : `date` (secondes Unix), `type`, `acteur` (« cerveau »
-ou nom de l'agent), `cible` (directive concernée), `raison` (formule courte et stable, sur laquelle on regroupe),
+ou nom de l'agent), `cible` (directive ou outil concerné), `raison` (formule courte et stable, sur laquelle on regroupe),
 `extrait` (une ligne, 160 caractères au plus). 256 Ko au plus : les plus anciennes lignes partent.
 
 - Types : `directive` (refusée, ignorée, sans effet ou remplacée), `sans_directive`, `compte_rendu` (vide ou relancé),
   `conflit` et `verification` (renvoyés à l'agent, ou abandon), `contexte` (conversation trop chargée remplacée),
-  `worktree` (préparation en échec).
-- Moteur : `Orchestrator::friction` est le seul point d'écriture (`refuseDirective` = note au cerveau + friction).
+  `worktree` (préparation en échec), `outil_refuse` (outil ou commande refusé à un agent ou au cerveau).
+- Moteur : `Orchestrator::friction` écrit les frictions du moteur (`refuseDirective` = note au cerveau + friction).
   `frictionFile` est posé par `OrchRuns` ; vide, ou dossier absent : rien n'est écrit. Un échec d'écriture est ignoré.
 - Lecture : `readFrictions` (lignes abîmées ignorées), `summarizeFrictions` (par type et acteur sur une période) ;
   `outils/audit_orchestrateur.py` affiche le nombre par type et les trois raisons les plus fréquentes.
-- Pas encore noté : les outils et commandes refusés à un agent ou au cerveau. Le `result` du flux porte
-  `permission_denials`, mais `ClaudeSession` ne le lit pas : il faudrait l'y cumuler, l'exposer dans
-  `ParticipantStatus` (rempli par l'hôte), puis noter la différence à la fin de chaque tour.
+- Refus d'outils (2026-12-23) : `ClaudeSession` les relève à trois endroits, un seul par appel d'outil (`tool_use_id`) :
+  réponse « deny » de l'application (`respondPermission`), résultat d'outil en erreur qui COMMENCE par une formule de
+  refus du CLI (`refusalReason`), liste `permission_denials` du `result` (rattrapage). `App` les prend à la fin du tour
+  (`takeRefusals`) et les passe à `Orchestrator::noteRefusals`, qui ignore les conversations étrangères.
+  - `raison` : « règle du projet », « mode automatique », « lecture seule », « refus de l'utilisateur »,
+    « autorisation non accordée » (aucune des précédentes).
+  - Un échec ordinaire (code de sortie, fichier absent, « Permission denied » du système) n'est pas un refus ; une
+    question (`AskUserQuestion`) ou un plan (`ExitPlanMode`) renvoyé non plus.
+  - ⚠ Les formules du CLI ne sont pas un contrat : une formule inconnue n'est rattrapée que par `permission_denials`,
+    avec une raison déduite du mode de permission.
+  - `extrait` (`commandExcerpt`) : 8 mots et 100 caractères au plus, jetons, clés et mots de passe reconnus remplacés
+    par « *** ». Heuristique : un mot de passe passé sans nom ni option reconnaissable reste visible.
+  - Un tour qui ne finit jamais (processus tué) reporte ses refus au tour suivant de la même conversation ; ils sont
+    perdus si elle n'en a plus.
 
 ### Git des agents, push, dépôt distant
 

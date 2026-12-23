@@ -1129,6 +1129,32 @@ TEST_CASE("frictions : le moteur note les directives refusées, les réponses sa
     std::filesystem::remove_all(dir, ec);
 }
 
+TEST_CASE("frictions : les outils refusés sont notés au nom de l'agent ou du cerveau") {
+    const auto dir = std::filesystem::temp_directory_path() / ("cd_friction_r_" + util::newUuid().substr(0, 8));
+    std::filesystem::create_directories(dir);
+    FakeHost h;
+    Orchestrator o;
+    o.frictionFile = dir / kFrictionFile;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\nA.\n@@FIN");
+    o.tick(h);
+    o.noteRefusals("conv:01 Modèle", {{"Bash", "règle du projet", "git push origin main"}}, 50);
+    o.noteRefusals("brain", {{"Edit", "lecture seule", "/tmp/a.cpp"}}, 60);
+    o.noteRefusals("inconnue", {{"Bash", "règle du projet", "ls"}}, 70);
+    const auto list = readFrictions(o.frictionFile);
+    REQUIRE(list.size() == 2);
+    CHECK(list[0].type == "outil_refuse");
+    CHECK(list[0].actor == "01 Modèle");
+    CHECK(list[0].target == "Bash");
+    CHECK(list[0].reason == "règle du projet");
+    CHECK(list[0].excerpt == "git push origin main");
+    CHECK(list[0].time == 50);
+    CHECK(list[1].actor == "cerveau");
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 TEST_CASE("orchestrateur : segments d'affichage et messages de ClaudeDesk") {
     auto segs = splitDirectiveSegments("Analyse.\n\n@@DELEGUER 02 Build | modele=sonnet\nInstalle.\n@@FIN\n"
                                        "Puis :\n@@HUMAIN\nQuel UART ?\n- [ ] UART2\n@@FIN\n@@TERMINE\nFini.");

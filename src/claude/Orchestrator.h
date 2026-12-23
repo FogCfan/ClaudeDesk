@@ -32,6 +32,8 @@
 #include "claude/Worktrees.h"
 #include "claude/Transcript.h"
 
+#include "claude/Friction.h"
+
 namespace claude {
 
 class LocalLane;
@@ -801,6 +803,8 @@ struct QaEntry {
 class Orchestrator {
 public:
     OrchestratorSettings settings;
+    // Outils refusés dans une de ses conversations (cerveau ou agent) : notés au journal des frictions.
+    void noteRefusals(const std::string& convId, const std::vector<ToolRefusal>& list, int64_t now);
     // Journal des frictions (claude/Friction.h) du projet ; vide : rien n'est noté. Non enregistré avec l'état.
     std::filesystem::path frictionFile;
     OrchState state = OrchState::Idle;
@@ -1165,7 +1169,7 @@ private:
     const OrchTask* dependency(const OrchTask& t) const;
     bool chainedFollowUp(const OrchTask& done) const;  // une suite conditionnelle part grâce à cette tâche
     void addLog(OrchestratorHost* h, const std::string& text, bool important = false);
-    // Seul point d'écriture du journal des frictions.
+    // Point d'écriture des frictions du moteur (les refus d'outils passent par noteRefusals).
     void friction(OrchestratorHost& h, const char* type, const std::string& actor, const std::string& target,
                   const std::string& reason, const std::string& excerpt);
     // Directive refusée, ignorée ou sans effet : dit au cerveau au prochain compte rendu, et notée.

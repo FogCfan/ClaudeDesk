@@ -3779,6 +3779,17 @@ void Orchestrator::friction(OrchestratorHost& h, const char* type, const std::st
     if (!frictionFile.empty()) appendFriction(frictionFile, {h.now(), type, actor, target, reason, excerpt});
 }
 
+void Orchestrator::noteRefusals(const std::string& convId, const std::vector<ToolRefusal>& list, int64_t now) {
+    if (frictionFile.empty() || convId.empty()) return;
+    std::string actor = convId == brainConvId ? "cerveau" : "";
+    for (auto& t : tasks)
+        if (actor.empty() && t.convId == convId) actor = t.agent;
+    for (auto& [agent, id] : agentConv)
+        if (actor.empty() && id == convId) actor = agent;
+    if (actor.empty()) return;
+    for (auto& r : list) appendFriction(frictionFile, {now, "outil_refuse", actor, r.tool, r.reason, r.excerpt});
+}
+
 void Orchestrator::refuseDirective(OrchestratorHost& h, const char* directive, const char* reason, const std::string& note) {
     teamNotes_.push_back(note);
     friction(h, "directive", "cerveau", directive, reason, note);

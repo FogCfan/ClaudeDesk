@@ -17,12 +17,24 @@ constexpr size_t kFrictionTextChars = 160;  // raison et extrait, en caractères
 
 struct Friction {
     int64_t time = 0;     // secondes Unix
-    std::string type;     // directive, sans_directive, compte_rendu, conflit, verification, contexte, worktree
+    std::string type;     // directive, sans_directive, compte_rendu, conflit, verification, contexte, worktree, outil_refuse
     std::string actor;    // « cerveau » ou nom de l'agent
     std::string target;   // directive ou outil concerné ("" si aucun)
     std::string reason;   // formule courte et stable : les résumés regroupent dessus
     std::string excerpt;  // détail, sur une ligne
 };
+
+// Outil ou commande refusé à une conversation (type « outil_refuse »).
+struct ToolRefusal {
+    std::string tool;     // « Bash », « Write »…
+    std::string reason;   // « règle du projet », « mode automatique », « lecture seule », « refus de l'utilisateur »…
+    std::string excerpt;  // début de la commande ou chemin, secrets masqués
+};
+
+// Motif d'un résultat d'outil en erreur quand il commence par une formule de refus du CLI ; "" sinon (échec ordinaire).
+std::string refusalReason(std::string_view resultText, std::string_view permissionMode);
+// Premiers mots d'une commande, ce qui ressemble à un jeton, une clé ou un mot de passe remplacé par « *** ».
+std::string commandExcerpt(const std::string& command);
 
 // Ligne JSON (sans saut de ligne) ; raison et extrait ramenés à une ligne de kFrictionTextChars caractères au plus.
 std::string frictionLine(const Friction& f);
