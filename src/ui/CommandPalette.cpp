@@ -306,7 +306,7 @@ void App::buildPaletteItems() {
             orchSettingsSearch_ = label;
         });
         it.detail = std::string("Orchestrateur › ") + groupName(e.group);
-        it.keywords = e.help;
+        it.keywords = orchpage::searchText(e);
         if (!orch_) it.blocked = "Ouvrez d'abord un projet sur la page Orchestrateur.";
     }
 

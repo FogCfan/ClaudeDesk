@@ -27,7 +27,9 @@ const Entry& entry(std::string_view id);
 
 // Minuscules sans accents (français), apostrophes typographiques ramenées à « ' ».
 std::string fold(std::string_view s);
-// Identifiants des réglages dont le libellé ou l'aide contient chaque mot, et ceux dont ils dépendent. Vide : aucun.
+// Texte lu par les recherches : libellé, aide et anciens mots (« worktree », « quota »…).
+std::string searchText(const Entry& e);
+// Identifiants des réglages dont ce texte contient chaque mot, et ceux dont ils dépendent. Vide : aucun.
 std::set<std::string> search(std::string_view query);
 
 // Résumé d'une ligne : ce qui s'écarte des valeurs par défaut, « tout est au défaut » sinon.

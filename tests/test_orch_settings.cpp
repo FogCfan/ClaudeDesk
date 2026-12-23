@@ -16,6 +16,13 @@ TEST_CASE("réglages : recherche sans accents ni majuscules, libellé et infobul
     // Le réglage dont il dépend vient avec lui.
     CHECK(page::search("jonction").count("worktree"));
     CHECK(page::search("zzz introuvable").empty());
+    // Les mots remplacés dans les textes trouvent toujours leur réglage.
+    for (const auto& [mot, id] : {std::pair{"cerveau", "reserve"}, {"worktree", "setup"}, {"quota", "budgetMode"},
+                                  {"effort", "maxEffort"}, {"super agent", "superAgents"}, {"cycle", "maxCycles"},
+                                  {"récap", "rotateCold"}, {"plafond", "usagePause"}, {"tolérance", "tolerance"}}) {
+        CAPTURE(mot);
+        CHECK(page::search(mot).count(id));
+    }
     CHECK(page::search("  ").empty());
 }
 
@@ -42,7 +49,7 @@ TEST_CASE("réglages : le résumé ne dit que les écarts") {
     s.maxParallel = 5;
     s.maxCycles = 0;
     CHECK(page::summary(s, llm, page::Sub::Team) == "5 en parallèle");
-    CHECK(page::summary(s, llm, page::Group::Exec) == "5 en parallèle, cycles illimités");
+    CHECK(page::summary(s, llm, page::Group::Exec) == "5 en parallèle, étapes illimitées");
     CHECK(page::summary(s, llm, page::Group::Models) == "tout est au défaut");
     s.sessionShare = 0.25;
     CHECK(page::summary(s, llm, page::Group::Goal) == "part 25 %");

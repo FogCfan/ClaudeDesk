@@ -15,33 +15,33 @@ const std::vector<Entry>& entries() {
          ""},
         {"level", Group::Goal, Sub::None, "Niveau de budget",
          "Le budget est la contrainte principale d'une orchestration : chaque niveau règle d'un coup\n"
-         "la dépense autorisée, les modèles permis, l'effort maximal, le nombre d'agents en parallèle\n"
-         "et le nombre de cycles. L'orchestrateur est prévenu à 75 % du budget et doit conclure\n"
+         "la dépense autorisée, les modèles permis, la réflexion maximale, le nombre d'agents en parallèle\n"
+         "et le nombre d'étapes. L'orchestrateur est prévenu à 75 % du budget et doit conclure\n"
          "quand il est épuisé. Les réglages avancés permettent d'ajuster chaque paramètre.",
          ""},
         {"budgetMode", Group::Goal, Sub::None, "Type de budget",
-         "Abonnement : part du quota. API : dollars.",
+         "Abonnement : part du forfait. API : dollars.",
          ""},
-        {"share", Group::Goal, Sub::None, "Part de ce qui reste dans la session, allouée à l'orchestration",
-         "Quota, sans limite, repères, relancer le budget.",
+        {"share", Group::Goal, Sub::None, "Part du reste de la limite de 5 h, pour l'orchestration",
+         "Forfait, sans limite, repères, relancer le budget.",
          ""},
-        {"usagePause", Group::Goal, Sub::None, "Plafond de la fenêtre de 5 h",
+        {"usagePause", Group::Goal, Sub::None, "Pause sur la limite de 5 h",
          "Au-delà, l'orchestration se met en pause et reprend seule à la réinitialisation\n"
-         "de la fenêtre : vous gardez de la marge pour travailler à côté.",
+         "de cette limite : vous gardez de la marge pour travailler à côté.",
          ""},
-        {"weeklyPause", Group::Goal, Sub::None, "Plafond hebdomadaire",
-         "Quota de la semaine : au-delà, pause.",
+        {"weeklyPause", Group::Goal, Sub::None, "Pause sur la semaine",
+         "Forfait de la semaine : au-delà, pause.",
          ""},
         {"maxCost", Group::Goal, Sub::None, "Budget en $",
          "Dollars, clé API, coût cumulé ; 0 = illimité.",
          ""},
-        {"tolerance", Group::Goal, Sub::None, "Dépassement toléré",
+        {"tolerance", Group::Goal, Sub::None, "Marge de dépassement",
          "Marge au-delà de la cible, pour que l'orchestrateur ne bâcle pas la fin :\n"
          "- en approchant de la cible, il sait qu'il peut finir sans se précipiter (il réduit\n"
          "  le périmètre plutôt que la qualité) ;\n"
          "- une fois la cible atteinte, il termine proprement ce qui est en cours, sans lancer\n"
          "  de nouveau chantier ;\n"
-         "- l'arrêt ferme n'intervient qu'à cible + tolérance.",
+         "- l'arrêt ferme n'intervient qu'à cible + marge.",
          ""},
         {"strict", Group::Goal, Sub::None, "Obtenir un résultat dans ce budget",
          "Activé : à 75 % du budget, l'orchestrateur passe en « phase finale » (l'essentiel,\n"
@@ -51,26 +51,26 @@ const std::vector<Entry>& entries() {
          "Désactivé : l'orchestration se met simplement en pause à la limite.",
          ""},
         {"quality", Group::Models, Sub::None, "Qualité : Équilibré ou Excellence",
-         "Excellence : Opus au minimum pour tous, effort ajusté à chaque tâche.\nConsomme le quota nettement plus vite.",
+         "Excellence : Opus au minimum pour tous, réflexion ajustée à chaque tâche.\nConsomme le forfait nettement plus vite.",
          ""},
         {"allowedModels", Group::Models, Sub::None, "Modèles autorisés",
          "Haiku, Sonnet, Opus, Fable.",
          ""},
-        {"maxEffort", Group::Models, Sub::None, "Effort maximal",
-         "Plafond d'effort de réflexion.",
+        {"maxEffort", Group::Models, Sub::None, "Réflexion maximale",
+         "Limite de la réflexion avant d'agir (terme technique : effort).",
          ""},
-        {"workerModel", Group::Models, Sub::None, "Modèle et effort des agents",
+        {"workerModel", Group::Models, Sub::None, "Modèle et réflexion des agents",
          "Si le chef de projet ne précise rien.",
          ""},
-        {"brain", Group::Models, Sub::None, "Modèle et effort du chef de projet",
+        {"brain", Group::Models, Sub::None, "Modèle et réflexion du chef de projet",
          "L'orchestrateur relit toute sa discussion à chaque tour. Opus se justifie pour un projet\n"
          "flou ou une architecture à trancher ; une fois le plan et les contrats posés, Sonnet\n"
-         "suffit souvent pour déléguer et contrôler, pour bien moins de quota.",
+         "suffit souvent pour confier les tâches et contrôler, pour bien moins de forfait.",
          ""},
         {"selfModel", Group::Models, Sub::None, "Il change lui-même de modèle selon la phase",
          "L'orchestrateur peut se mettre sur Sonnet pour les phases mécaniques (synchroniser,\n"
          "committer, pousser, relayer) et revenir sur Opus pour concevoir ou diagnostiquer\n"
-         "(directive @@CERVEAU), dans les modèles autorisés. Chaque changement est noté au journal.\n\n"
+         "(consigne @@CERVEAU), dans les modèles autorisés. Chaque changement est noté au journal.\n\n"
          "Audit d'AIDGE : sur Opus du début à la fin, l'orchestrateur pesait ~25 % du coût total.",
          ""},
         {"maxParallel", Group::Exec, Sub::Team, "Agents en parallèle",
@@ -84,7 +84,7 @@ const std::vector<Entry>& entries() {
          "Accepté, l'agent devient un nouveau thème du projet, sa fiche dans les notes.",
          ""},
         {"maxAgents", Group::Exec, Sub::Team, "Agents au plus",
-         "0 = sans plafond.",
+         "0 = sans limite.",
          "newAgents"},
         {"interrupts", Group::Exec, Sub::Team, "L'orchestrateur peut interrompre un agent",
          "Activé : l'orchestrateur peut arrêter la tâche d'un agent (@@INTERROMPRE) quand elle est\n"
@@ -95,13 +95,13 @@ const std::vector<Entry>& entries() {
         {"browserAgents", Group::Exec, Sub::Team, "Agents équipés du navigateur",
          "Claude in Chrome : ouvrir une page, cliquer, console, capture.",
          ""},
-        {"superAgents", Group::Exec, Sub::Team, "Super agents",
+        {"superAgents", Group::Exec, Sub::Team, "Chefs d'équipe",
          "Choisissez un agent dont le rôle est de coordonner (sa fiche dans les notes de son\n"
          "thème), puis cochez sa sous-équipe. Il ne garde pas de fichiers à lui : ses tâches\n"
-         "passent à sa sous-équipe. Sans sous-équipe, il reste un agent ordinaire.",
+         "passent à sa sous-équipe. Sans sous-équipe, il reste un agent ordinaire.\n(terme technique : super agent)",
          ""},
-        {"superRounds", Group::Exec, Sub::Team, "Super agents : séries de comptes rendus, modèle par défaut",
-         "Au-delà, le super agent doit conclure sa mission (garde-fou contre une boucle sans\n"
+        {"superRounds", Group::Exec, Sub::Team, "Chefs d'équipe : séries de comptes rendus, modèle par défaut",
+         "Au-delà, le chef d'équipe doit conclure sa mission (garde-fou contre une boucle sans\n"
          "fin entre lui et sa sous-équipe). L'orchestrateur peut lui confier la suite.",
          "superAgents"},
         {"jobs", Group::Exec, Sub::Follow, "Tâches de fond (commandes longues)",
@@ -122,7 +122,7 @@ const std::vector<Entry>& entries() {
          "peut l'ouvrir pour juger — même en lecture seule : Claude lit les images avec Read.\n"
          "Coût : environ 1,5 k jetons par image regardée.",
          ""},
-        {"maxCycles", Group::Exec, Sub::Follow, "Cycles maximum",
+        {"maxCycles", Group::Exec, Sub::Follow, "Étapes maximum",
          "0 = illimité.",
          ""},
         {"retry", Group::Exec, Sub::Follow, "Relancer d'office un compte rendu vide",
@@ -149,7 +149,7 @@ const std::vector<Entry>& entries() {
          ""},
         {"readOnly", Group::Exec, Sub::Rights, "Orchestrateur en lecture seule (Read, Glob, Grep)",
          "L'orchestrateur est le modèle le plus cher et son contexte vit toute l'orchestration :\n"
-         "en lecture seule, il ne lance ni tests ni build lui-même et délègue les vérifications à un\n"
+         "en lecture seule, il ne lance ni tests ni build lui-même et confie les vérifications à un\n"
          "agent économique. Il garde quelques commandes de consultation (git status, git log,\n"
          "git diff --stat, gh run list/view) pour voir lui-même l'état du dépôt et de la CI ; toute\n"
          "autre commande est refusée (mode « Ne pas demander »). S'applique à son prochain message.",
@@ -158,8 +158,8 @@ const std::vector<Entry>& entries() {
          "Edit et Write limités au dossier docs/ : cocher un jalon du plan, préciser une fiche\n"
          "d'agent, corriger un contrat, noter une mesure de référence, sans tâche d'agent (qui\n"
          "relirait CLAUDE.md, sa fiche et les contrats). Le code, les tests et le build restent\n"
-         "délégués ; tout autre chemin est refusé.\n\n"
-         "Sans effet avec l'isolation des agents (worktrees) : ses modifications non commitées\n"
+         "confiés aux agents ; tout autre chemin est refusé.\n\n"
+         "Sans effet quand chaque agent a sa copie de travail : ses modifications non commitées\n"
          "empêcheraient d'avancer votre branche.",
          "readOnly"},
         {"extraDirs", Group::Exec, Sub::Rights, "Dossiers qu'il peut lire en plus du projet",
@@ -167,32 +167,32 @@ const std::vector<Entry>& entries() {
          "y sont refusés à l'orchestrateur (audit d'AIDGE : il n'avait pas pu relire le README du\n"
          "nouveau dépôt qu'il venait de faire créer). S'applique à son prochain message.",
          ""},
-        {"worktree", Group::Exec, Sub::Isolation, "Un worktree git par agent",
-         "Chaque agent travaille dans sa propre copie du dépôt (worktree git, à côté du dépôt :\n"
-         "<dépôt>.agents/<agent>), sur sa branche : il ne voit pas le travail inachevé des autres et\n"
+        {"worktree", Group::Exec, Sub::Isolation, "Une copie de travail par agent",
+         "Chaque agent travaille dans sa propre copie du dépôt, à côté de celui-ci\n"
+         "(<dépôt>.agents/<agent>), sur sa branche : il ne voit pas le travail inachevé des autres et\n"
          "son build lui est propre. À la fin de chaque tâche, ClaudeDesk committe son travail, le\n"
          "fusionne dans orch/integration et lance la vérification (build + tests) ; un conflit ou des\n"
          "tests rouges sont renvoyés à l'agent. Votre branche avance seule quand votre arbre est propre.\n"
-         "Projets git seulement. S'applique aux tâches suivantes.",
+         "Projets git seulement. S'applique aux tâches suivantes.\n(terme technique : worktree)",
          ""},
         {"verify", Group::Exec, Sub::Isolation, "Vérification après fusion",
-         "Commande lancée dans le worktree d'intégration après chaque fusion (shell ; code 0 =\n"
+         "Commande lancée dans la copie de fusion après chaque fusion (shell ; code 0 =\n"
          "réussite), ex. « npm test » ou « python -m pytest -q ». Vide : un projet CMake est\n"
-         "configuré, compilé et testé (ctest) ; le cerveau peut ne lancer que les tests de la tâche\n"
-         "(tests=… dans la délégation). Sans commande ni CMake, la fusion est acceptée « non vérifiée ».",
+         "configuré, compilé et testé (ctest) ; l'orchestrateur peut ne lancer que les tests de la tâche\n"
+         "(tests=… dans la tâche confiée). Sans commande ni CMake, la fusion est acceptée « non vérifiée ».",
          "worktree"},
-        {"setup", Group::Exec, Sub::Isolation, "Préparation d'un worktree neuf",
-         "Commande lancée une fois dans chaque worktree neuf (agents et intégration), juste\n"
+        {"setup", Group::Exec, Sub::Isolation, "Préparation d'une copie neuve",
+         "Commande lancée une fois dans chaque copie de travail neuve (agents et fusion), juste\n"
          "après sa création (shell ; code 0 attendu), pour ce que git ne recrée pas : environnement\n"
          "Python, liens vers des données ou des modèles non versionnés, réglages locaux (ex. « python\n"
          "scripts/dev/preparer_worktree.py »). En échec, la tâche n'est pas envoyée et l'erreur est\n"
          "remontée.",
          "worktree"},
         {"shared", Group::Exec, Sub::Isolation, "Dossiers partagés",
-         "Dossiers non versionnés communs au projet et aux worktrees des agents (un lien dans\n"
-         "chaque worktree, une jonction sous Windows) : captures, documents générés… se lisent\n"
+         "Dossiers non versionnés communs au projet et aux copies des agents (un lien dans\n"
+         "chaque copie, une jonction sous Windows) : captures, documents générés… se lisent\n"
          "alors à la racine du projet, par vous comme par l'orchestrateur. Exclus de git.\n"
-         "Pris en compte à la préparation suivante de chaque worktree.",
+         "Pris en compte à la préparation suivante de chaque copie.",
          "worktree"},
         {"fixRounds", Group::Exec, Sub::Isolation, "Corrections renvoyées à l'agent",
          "Conflit ou tests rouges.",
@@ -206,7 +206,7 @@ const std::vector<Entry>& entries() {
          "Dépôt distant.",
          "worktree"},
         {"workerMode", Group::Exec, Sub::Approvals, "Mode des agents",
-         "Permissions des agents.",
+         "Ce que les agents font sans demander (terme technique : mode de permission).",
          ""},
         {"approvals", Group::Exec, Sub::Approvals, "Demandes des agents",
          "Quand un agent demande une autorisation (ce que son mode n'a pas décidé seul : un fichier\n"
@@ -237,7 +237,7 @@ const std::vector<Entry>& entries() {
          "Défaut : Commit, et la publication vous est proposée (choix ci-dessous).",
          ""},
         {"publish", Group::Exec, Sub::Git, "Publication",
-         "À la fin d'un objectif, l'orchestrateur propose de publier (directive @@POUSSER). ClaudeDesk\n"
+         "À la fin d'un objectif, l'orchestrateur propose de publier (consigne @@POUSSER). ClaudeDesk\n"
          "contrôle ce qui partirait (clés, fichiers .env), puis envoie lui-même, jamais forcé.\n"
          "Me demander : rien ne part sans votre accord. Sans me demander : envoi direct, sauf avertissement.\n"
          "Ne jamais publier : rien ne part.",
@@ -251,10 +251,10 @@ const std::vector<Entry>& entries() {
          "Nom du dépôt GitHub créé.",
          "createRemote"},
         {"clean", Group::Exec, Sub::Git, "Aucune trace du pilotage dans le produit",
-         "Les agents datent par date ou version (jamais par cycle) et écrivent des messages de commit\n"
-         "neutres au format conventionnel ; les commits de l'intégration ne portent plus le nom de\n"
+         "Les agents datent par date ou version (jamais par étape) et écrivent des messages de commit\n"
+         "neutres au format conventionnel ; les commits de fusion ne portent plus le nom de\n"
          "l'agent. ClaudeDesk relit ce que chaque tâche a ajouté : une mention d'agent numéroté, de\n"
-         "cycle, de ClaudeDesk ou d'une branche orch/ est renvoyée une fois à l'agent, puis signalée\n"
+         "numéro d'étape, de ClaudeDesk ou d'une branche orch/ est renvoyée une fois à l'agent, puis signalée\n"
          "à l'orchestrateur si elle reste.\n\n"
          "Audit d'AIDGE : 757 traces à effacer à la fin, en 7 tâches de nettoyage.",
          ""},
@@ -276,7 +276,7 @@ const std::vector<Entry>& entries() {
          "Serveur local, jetons.",
          ""},
         {"llmThinking", Group::Economy, Sub::Local, "Réflexion par requête",
-         "Sans plafond, Qwen remplit son contexte de réflexion (mesuré dans le benchmark) : 8 000 jetons\nlaissent la place d'écrire le code.",
+         "Sans limite, Qwen remplit son contexte de réflexion (mesuré dans le benchmark) : 8 000 jetons\nlaissent la place d'écrire le code.",
          ""},
         {"frozen", Group::Economy, Sub::Local, "Chemins figés",
          "Séparés par des virgules. Aucun exécutant ne peut les modifier : leurs empreintes SHA-256 sont\ncomparées avant et après chaque tentative, toute modification est un rejet.",
@@ -305,7 +305,7 @@ const std::vector<Entry>& entries() {
         {"slowReviewer", Group::Economy, Sub::Local, "Relecture (Slow)",
          "Mode Slow.",
          "economy"},
-        {"target", Group::Economy, Sub::Local, "Plafond visé",
+        {"target", Group::Economy, Sub::Local, "Usage visé",
          "Mode Ultra low, pilotage du forfait.",
          "economy"},
         {"horizon", Group::Economy, Sub::Local, "Horizon",
@@ -314,7 +314,7 @@ const std::vector<Entry>& entries() {
         {"margin", Group::Economy, Sub::Local, "Marge de sécurité",
          "Mode Ultra low, pilotage du forfait.",
          "economy"},
-        {"reserve", Group::Economy, Sub::Local, "Réserve du cerveau",
+        {"reserve", Group::Economy, Sub::Local, "Réserve de l'orchestrateur",
          "Mode Ultra low, pilotage du forfait.",
          "economy"},
         {"weeklyGuard", Group::Economy, Sub::Local, "Garde hebdomadaire",
@@ -323,39 +323,39 @@ const std::vector<Entry>& entries() {
         {"ultraReviewer", Group::Economy, Sub::Local, "Relecture (Ultra low)",
          "Mode Ultra low. Escalade vers Claude.",
          "economy"},
-        {"rotation", Group::Economy, Sub::Context, "Alléger régulièrement le contexte (récap + nouvelle conversation)",
+        {"rotation", Group::Economy, Sub::Context, "Alléger régulièrement le contexte (résumé + nouvelle conversation)",
          "Comme dans le reste de ClaudeDesk : plutôt que de laisser une conversation grossir (chaque tour\n"
-         "relit tout son contexte, ce qui consomme du quota), ClaudeDesk en fait le récap, ouvre une\n"
+         "relit tout son contexte, ce qui consomme du forfait), ClaudeDesk la résume, ouvre une\n"
          "conversation neuve dans le même dossier et y injecte la mémoire du projet (notes, synthèse,\n"
-         "récaps). Vaut pour les agents et pour l'orchestrateur.",
+         "résumés). Vaut pour les agents et pour l'orchestrateur.",
          ""},
-        {"recap", Group::Economy, Sub::Context, "Récaps de l'équipe en fin de phase",
-         "Quand l'orchestrateur conclut (@@TERMINE) ou se met en pause jusqu'à la session suivante\n"
-         "(sa pause ou celle du budget), ClaudeDesk fait le récap des conversations de l'équipe (modèle\n"
-         "des récaps, 3 à la fois), sans les fermer. La mémoire du projet suit le travail fait, et à la\n"
-         "reprise, cache expiré, une conversation trop lourde repart aussitôt de ce récap au lieu de\n"
-         "l'attendre. Pas lors d'une pause sur le plafond du compte, pour préserver le quota.",
+        {"recap", Group::Economy, Sub::Context, "Résumés de l'équipe en fin de phase",
+         "Quand l'orchestrateur conclut (@@TERMINE) ou se met en pause jusqu'à la prochaine limite de 5 h\n"
+         "(sa pause ou celle du budget), ClaudeDesk résume les conversations de l'équipe (modèle\n"
+         "des résumés, 3 à la fois), sans les fermer. La mémoire du projet suit le travail fait, et à la\n"
+         "reprise, cache expiré, une conversation trop lourde repart aussitôt de ce résumé au lieu de\n"
+         "l'attendre. Pas lors d'une pause sur la limite du compte, pour préserver le forfait.",
          ""},
         {"rotateAt", Group::Economy, Sub::Context, "Seuil de contexte",
-         "Au-delà, la prochaine tâche part dans une conversation neuve (avec le récap).\n"
+         "Au-delà, la prochaine tâche part dans une conversation neuve (avec le résumé).\n"
          "Chaque appel d'outil relit tout le contexte : 100 k plutôt que 300 k, c'est ~3× moins\n"
          "de jetons relus à chaque appel. Le contexte fixe de départ d'un agent est d'environ 35 k.",
          "rotation"},
         {"rotateTasks", Group::Economy, Sub::Context, "Ou après N tâches par conversation",
          "Rotation des conversations.",
          "rotation"},
-        {"rotateCold", Group::Economy, Sub::Context, "Repartir du récap quand le cache a expiré",
-         "Le cache de prompt expire (≈ 1 h sous abonnement, 5 min en API). Reprendre une grosse\n"
+        {"rotateCold", Group::Economy, Sub::Context, "Repartir du résumé quand le cache a expiré",
+         "Le cache de Claude expire (≈ 1 h sous abonnement, 5 min en API). Reprendre une grosse\n"
          "conversation froide réécrit TOUT son contexte au prix fort (≈ 2× le prix normal) : après une\n"
-         "pause ou une longue attente, mieux vaut repartir d'une conversation neuve avec le récap.",
+         "pause ou une longue attente, mieux vaut repartir d'une conversation neuve avec le résumé.",
          "rotation"},
         {"longCache", Group::Economy, Sub::Context, "Clé API : cache d'1 h pour l'orchestrateur",
          "En clé API, le cache ne dure que 5 min. L'orchestrateur attend ses agents plus longtemps que\n"
-         "ça : sans cette option, presque chaque compte rendu le relance depuis un récap. Avec, son cache\n"
+         "ça : sans cette option, presque chaque compte rendu le relance depuis un résumé. Avec, son cache\n"
          "tient 1 h (écriture 2× au lieu de 1,25× le prix d'entrée, relecture toujours à 0,1×).\n"
          "Pris en compte au prochain démarrage de sa conversation. Sans effet sous abonnement (déjà 1 h).",
          "rotation"},
-        {"rotateSwitch", Group::Economy, Sub::Context, "Repartir du récap avant un changement de modèle ou d'effort",
+        {"rotateSwitch", Group::Economy, Sub::Context, "Repartir du résumé avant de changer de modèle ou de réflexion",
          "Le cache est propre à chaque modèle : passer une conversation de 160 k de Sonnet à Haiku\n"
          "relit les 160 k sans cache — la « petite tâche Haiku » coûte alors plus cher que sur Sonnet.",
          "rotation"},
@@ -399,6 +399,45 @@ std::string fold(std::string_view s) {
     return out;
 }
 
+std::string searchText(const Entry& e) {
+    // Mots remplacés dans les textes (2026-12-23) : les taper doit toujours trouver le réglage.
+    static const std::pair<std::string_view, const char*> former[] = {
+        {"level", "effort cycle"},
+        {"budgetMode", "quota"},
+        {"share", "quota session"},
+        {"usagePause", "plafond fenêtre"},
+        {"weeklyPause", "quota plafond"},
+        {"tolerance", "tolérance toléré"},
+        {"quality", "quota effort"},
+        {"maxEffort", "effort plafond"},
+        {"workerModel", "effort"},
+        {"brain", "quota effort déléguer"},
+        {"selfModel", "directive"},
+        {"superRounds", "super agent"},
+        {"maxCycles", "cycle"},
+        {"editDocs", "worktree délégués"},
+        {"worktree", "worktree"},
+        {"verify", "cerveau worktree intégration délégation"},
+        {"setup", "intégration"},
+        {"shared", "worktree"},
+        {"workerMode", "permission"},
+        {"publish", "directive"},
+        {"clean", "cycle intégration"},
+        {"target", "plafond"},
+        {"reserve", "cerveau"},
+        {"rotation", "quota récap"},
+        {"recap", "quota plafond récap session"},
+        {"rotateAt", "récap"},
+        {"rotateCold", "récap"},
+        {"longCache", "récap"},
+        {"rotateSwitch", "effort récap"},
+    };
+    std::string text = std::string(e.label) + " " + e.help;
+    for (const auto& [id, words] : former)
+        if (id == e.id) text += std::string(" ") + words;
+    return text;
+}
+
 std::set<std::string> search(std::string_view query) {
     std::vector<std::string> words;
     for (auto& w : util::split(fold(query), ' '))
@@ -406,7 +445,7 @@ std::set<std::string> search(std::string_view query) {
     std::set<std::string> found;
     if (words.empty()) return found;
     for (const Entry& e : entries()) {
-        const std::string text = fold(std::string(e.label) + " " + e.help);
+        const std::string text = fold(searchText(e));
         if (std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; }))
             for (const Entry* p = &e; *p->id; p = &entry(p->parent)) found.insert(p->id);
     }
@@ -460,15 +499,15 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
         case Sub::None:
             if (g == Group::Goal) {
                 add(!util::trim(s.objective).empty(), "objectif : " + util::firstLine(s.objective, 40));
-                add(s.budgetMode != d.budgetMode, s.budgetMode == "api" ? "budget en dollars" : "budget en part du quota");
+                add(s.budgetMode != d.budgetMode, s.budgetMode == "api" ? "budget en dollars" : "budget en part du forfait");
                 add(subscription && differs(s.sessionShare, d.sessionShare),
                     s.sessionShare <= 0 ? std::string("sans limite de part") : "part " + percent(s.sessionShare));
                 add(s.budgetEnd >= 0 || s.toleranceEnd >= 0, "repères posés à la main");
-                add(differs(s.usagePause, d.usagePause), "plafond 5 h " + percent(s.usagePause));
-                add(differs(s.weeklyPause, d.weeklyPause), "plafond semaine " + percent(s.weeklyPause));
+                add(differs(s.usagePause, d.usagePause), "pause 5 h à " + percent(s.usagePause));
+                add(differs(s.weeklyPause, d.weeklyPause), "pause semaine à " + percent(s.weeklyPause));
                 add(!subscription && differs(s.maxCostUsd, d.maxCostUsd),
                     s.maxCostUsd <= 0 ? std::string("dollars illimités") : util::formatUsd(s.maxCostUsd));
-                add(differs(s.budgetTolerance, d.budgetTolerance), "dépassement +" + percent(s.budgetTolerance));
+                add(differs(s.budgetTolerance, d.budgetTolerance), "marge +" + percent(s.budgetTolerance));
                 toggle(s.strictBudget, d.strictBudget, "résultat garanti", "pause à la limite");
             } else if (g == Group::Models) {
                 add(s.quality != d.quality, "Excellence");
@@ -478,11 +517,11 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
                     for (auto& m : s.allowedModels) names.push_back(modelName(m));
                     p.push_back(join(names, " + ") + " seuls");
                 }
-                add(s.maxEffort != d.maxEffort, "effort au plus " + effortName(s.maxEffort));
+                add(s.maxEffort != d.maxEffort, "réflexion au plus " + effortName(s.maxEffort));
                 add(s.defaultWorkerModel != d.defaultWorkerModel, "agents " + modelName(s.defaultWorkerModel));
-                add(s.defaultWorkerEffort != d.defaultWorkerEffort, "effort des agents " + effortName(s.defaultWorkerEffort));
+                add(s.defaultWorkerEffort != d.defaultWorkerEffort, "réflexion des agents " + effortName(s.defaultWorkerEffort));
                 add(s.brainModel != d.brainModel, "chef de projet " + modelName(s.brainModel));
-                add(s.brainEffort != d.brainEffort, "effort du chef " + effortName(s.brainEffort));
+                add(s.brainEffort != d.brainEffort, "réflexion du chef " + effortName(s.brainEffort));
                 toggle(s.brainSelfModel, d.brainSelfModel, "modèle selon la phase", "modèle fixe");
             }
             break;
@@ -490,17 +529,17 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
             add(s.maxParallel != d.maxParallel, std::to_string(s.maxParallel) + " en parallèle");
             toggle(s.allowNewAgents, d.allowNewAgents, "nouveaux agents", "pas de nouvel agent");
             add(s.maxAgents != d.maxAgents,
-                s.maxAgents == 0 ? std::string("agents sans plafond") : std::to_string(s.maxAgents) + " agents au plus");
+                s.maxAgents == 0 ? std::string("agents sans limite") : std::to_string(s.maxAgents) + " agents au plus");
             toggle(s.brainInterrupts, d.brainInterrupts, "interruptions", "sans interruption");
             add(!s.browserAgents.empty(), std::to_string(s.browserAgents.size()) + " avec navigateur");
-            add(!s.superAgents.empty(), "super agents : " + std::to_string(s.superAgents.size()));
-            toggle(s.allowSuperAgents, d.allowSuperAgents, "super agents proposés", "aucun super agent proposé");
+            add(!s.superAgents.empty(), "chefs d'équipe : " + std::to_string(s.superAgents.size()));
+            toggle(s.allowSuperAgents, d.allowSuperAgents, "chefs d'équipe proposés", "aucun chef d'équipe proposé");
             add(s.superMaxRounds != d.superMaxRounds, std::to_string(s.superMaxRounds) + " séries par mission");
-            add(s.superModel != d.superModel, "super agents " + modelName(s.superModel));
+            add(s.superModel != d.superModel, "chefs d'équipe " + modelName(s.superModel));
             break;
         case Sub::Follow:
             add(s.maxCycles != d.maxCycles,
-                s.maxCycles == 0 ? std::string("cycles illimités") : std::to_string(s.maxCycles) + " cycles");
+                s.maxCycles == 0 ? std::string("étapes illimitées") : std::to_string(s.maxCycles) + " étapes");
             toggle(s.backgroundJobs, d.backgroundJobs, "tâches de fond", "sans tâche de fond");
             add(s.jobTimeoutHours != d.jobTimeoutHours, "délai " + std::to_string(s.jobTimeoutHours) + " h");
             toggle(s.rollingReports, d.rollingReports, "comptes rendus au fil de l'eau", "comptes rendus groupés");
@@ -519,7 +558,7 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
         case Sub::Isolation: {
             const auto& a = s.isolation;
             const auto& b = d.isolation;
-            toggle(a.enabled, b.enabled, "un worktree par agent", "sans worktree");
+            toggle(a.enabled, b.enabled, "une copie par agent", "sans copie séparée");
             add(a.verifyCommand != b.verifyCommand, "vérification propre");
             add(a.setupCommand != b.setupCommand, "préparation");
             add(a.sharedDirs != b.sharedDirs, "dossiers partagés modifiés");
@@ -573,13 +612,13 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
         }
         case Sub::Context:
             toggle(s.contextRotation, d.contextRotation, "rotation", "sans rotation");
-            toggle(s.recapOnPhaseEnd, d.recapOnPhaseEnd, "récaps de phase", "sans récap de phase");
+            toggle(s.recapOnPhaseEnd, d.recapOnPhaseEnd, "résumés de phase", "sans résumé de phase");
             add(s.rotateAtTokens != d.rotateAtTokens, "seuil " + tokens(s.rotateAtTokens));
             add(s.rotateAfterTasks != d.rotateAfterTasks, "après " + std::to_string(s.rotateAfterTasks) + " tâches");
-            toggle(s.rotateWhenCold, d.rotateWhenCold, "récap à froid", "pas de récap à froid");
+            toggle(s.rotateWhenCold, d.rotateWhenCold, "résumé à froid", "pas de résumé à froid");
             add(s.coldRotateTokens != d.coldRotateTokens, "à froid dès " + tokens(s.coldRotateTokens));
             toggle(s.brainLongCache, d.brainLongCache, "cache 1 h", "cache 5 min");
-            toggle(s.rotateOnSwitch, d.rotateOnSwitch, "récap au changement de modèle", "sans récap au changement");
+            toggle(s.rotateOnSwitch, d.rotateOnSwitch, "résumé au changement de modèle", "sans résumé au changement");
             add(s.switchRotateTokens != d.switchRotateTokens, "changement dès " + tokens(s.switchRotateTokens));
             toggle(s.leanAgents, d.leanAgents, "conversations allégées", "conversations complètes");
             break;

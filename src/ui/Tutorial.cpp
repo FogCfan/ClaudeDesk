@@ -45,11 +45,11 @@ const std::vector<TourStep>& tourSteps() {
          "#none", 0},
         {"La barre de menus",
          "- **Fichier** : nouvelle conversation, nouveau projet, import des sessions du terminal, export.\n"
-         "- **Session** : interrompre Claude, compacter le contexte, générer un récap.\n"
-         "- **Configuration** : modèle, effort, mode de permission, outils, instructions.\n"
+         "- **Session** : interrompre Claude, résumer le début, résumer la conversation.\n"
+         "- **Configuration** : modèle, réflexion, mode d'autorisation, outils, instructions.\n"
          "- **Affichage** : panneaux, thème, taille du texte, pages.\n"
          "- **Aide** : ce guide, la visite, le projet exemple, les raccourcis (F1).\n\n"
-         "À droite : les **pages** (Cockpit / Tableau de bord) et votre usage de la fenêtre de 5 h.",
+         "À droite : les **pages** (Cockpit / Tableau de bord) et votre usage de la limite de 5 h.",
          "#menubar", 0},
         {"Le panneau Projets : projets › thèmes › conversations",
          "Toutes vos conversations sont **enregistrées et rangées** ici, comme des fichiers dans des dossiers :\n\n"
@@ -59,13 +59,13 @@ const std::vector<TourStep>& tourSteps() {
          "- *Fichiers du dossier de travail* montre le code du projet, comme l'explorateur de VS Code.\n\n"
          "Le menu **…** du panneau a la légende des icônes. "
          "Double-clic pour rouvrir, glisser-déposer pour ranger, clic droit pour tout le reste "
-         "(renommer, statut, récap, déplacer…).",
+         "(renommer, statut, résumé, déplacer…).",
          "Projets", 0},
         {"L'inspecteur",
          "Il affiche les détails de ce que vous sélectionnez dans l'arbre :\n\n"
          "- pour un **dossier** : ses **notes** (que Claude recevra automatiquement) et sa **synthèse** ;\n"
-         "- pour une **conversation** : son **récap** et les boutons **Reprendre** (même session Claude, "
-         "historique complet) ou **↻ Repartir du récap** (nouvelle session légère qui reçoit le récap ; aussi dans le menu **…** de chaque conversation).",
+         "- pour une **conversation** : son **résumé** et les boutons **Reprendre** (même session Claude, "
+         "historique complet) ou **↻ Repartir du résumé** (nouvelle session légère qui reçoit le résumé ; aussi dans le menu **…** de chaque conversation).",
          "Inspecteur", 0},
         {"Le fil de la conversation",
          "Chaque conversation ouverte a son onglet (plusieurs peuvent tourner **en parallèle**).\n\n"
@@ -81,8 +81,8 @@ const std::vector<TourStep>& tourSteps() {
          "- tapez **/** pour les commandes (`/compact`, `/context`, vos skills…) ;\n"
          "- **Ctrl+↑** rappelle vos messages précédents ;\n"
          "- **glissez une image** dans la fenêtre pour la joindre.\n\n"
-         "Au-dessus : le **modèle**, l'**effort** de réflexion et le **mode** de permission, modifiables à tout "
-         "moment, ainsi que le remplissage du **contexte**.",
+         "Au-dessus : le **modèle**, la **réflexion** et le **mode** d'autorisation, modifiables à tout "
+         "moment, ainsi que le remplissage du **contexte** (la mémoire de travail de la discussion).",
          "#editor", 0},
         {"Les autorisations",
          "Quand Claude veut modifier un fichier ou lancer une commande, un **panneau orange** apparaît juste "
@@ -94,12 +94,12 @@ const std::vector<TourStep>& tourSteps() {
          "Conversations", 0},
         {"Usage en direct",
          "L'équivalent de la commande `/usage`, mis à jour à chaque réponse :\n\n"
-         "- la **fenêtre de 5 h** et la **semaine** de votre forfait, avec l'heure de réinitialisation ;\n"
+         "- la **limite de 5 h** et la **semaine** de votre forfait, avec l'heure de réinitialisation ;\n"
          "- pour la conversation active : jetons, coût équivalent API, **remplissage du contexte**, "
          "et la **liste de tâches** de Claude quand il en tient une.",
          "Usage", 0},
         {"La configuration",
-         "Des sections, choisies en tête du panneau. Pour la conversation : **Modèle** (et effort), **Mode**, "
+         "Des sections, choisies en tête du panneau. Pour la conversation : **Modèle** (et réflexion), **Mode**, "
          "**Outils** (demander / toujours / jamais, règles précises comme `Bash(git *)`), **Instructions** (consignes "
          "permanentes, avec modèles réutilisables) et **Avancé**. Pour l'application : **Général**, **Apparence** "
          "(thème, police, densité) et **Performances** (énergie, fluidité).\n\n"
@@ -121,20 +121,20 @@ const std::vector<TourStep>& tourSteps() {
          "**une conversation géante** (lente, chère, confuse), soit par **tout réexpliquer** à chaque fois.\n\n"
          "Les projets règlent ça comme une équipe le fait avec des comptes rendus :\n\n"
          "1. **Ranger** chaque conversation dans un projet et un thème ;\n"
-         "2. **Résumer** en fin de conversation (*Récap*, Ctrl+Maj+R) : objectif, décisions, fichiers, reste à faire ;\n"
+         "2. **Résumer** en fin de conversation (*Résumé*, Ctrl+Maj+R) : objectif, décisions, fichiers, reste à faire ;\n"
          "3. **Réinjecter** : chaque nouvelle conversation d'un thème démarre en connaissant les notes, synthèses et "
-         "récaps de ce thème.\n\n"
+         "résumés de ce thème.\n\n"
          "Utile pour un projet qui **dure** et qui a **plusieurs facettes** ; inutile pour une question ponctuelle "
          "(rangez-la dans *Divers*). Le guide (section *Comprendre et bien utiliser*) détaille quand et comment "
          "s'en servir.",
          "Projets", 0},
         {"La barre d'état",
-         "En permanence : l'état de la conversation active (prête, en cours, durée du tour), le modèle, l'effort, "
-         "le mode, le contexte utilisé et le coût. Les tâches de fond (récaps…) y apparaissent aussi.",
+         "En permanence : l'état de la conversation active (prête, en cours, durée du tour), le modèle, la réflexion, "
+         "le mode, le contexte utilisé et le coût. Les tâches de fond (résumés…) y apparaissent aussi.",
          "#statusbar", 0},
         {"À vous de jouer !",
          "Le meilleur moyen d'apprendre : le **projet exemple**. Il crée une petite calculatrice C++ volontairement "
-         "imparfaite, rangée en thèmes, avec des conversations déjà enregistrées (récaps, outils, tâches…).\n\n"
+         "imparfaite, rangée en thèmes, avec des conversations déjà enregistrées (résumés, outils, tâches…).\n\n"
          "Suggestions :\n"
          "- ouvrez *Code › Parseur › Division par zéro* et répondez « Applique le correctif » ;\n"
          "- testez le **mode Plan** sur l'idée de l'opérateur puissance ;\n"
@@ -367,13 +367,13 @@ const std::vector<GuideSection>& guideSections() {
          "### Ce que ClaudeDesk ajoute au terminal\n"
          "- un **vrai éditeur** (souris, copier-coller, historique) et un rendu lisible des réponses et des actions ;\n"
          "- l'**usage en direct** de votre forfait et du contexte ;\n"
-         "- la **configuration en un clic** (modèle, effort, mode, outils, instructions) ;\n"
+         "- la **configuration en un clic** (modèle, réflexion, mode, outils, instructions) ;\n"
          "- une **mémoire de travail organisée** : les *projets* ;\n"
          "- le **suivi de plusieurs conversations en parallèle** : le *tableau de bord*.\n\n"
          "### Comment lire ce guide\n"
          "La partie **Mode d'emploi** explique *comment* faire : elle se lit en dix minutes.\n\n"
          "La partie **Comprendre et bien utiliser** explique *pourquoi* et *quand* se servir des fonctionnalités qui "
-         "ne sont pas évidentes : les projets, les récaps, le travail en parallèle, le mode Plan… Aucune n'est "
+         "ne sont pas évidentes : les projets, les résumés, le travail en parallèle, le mode Plan… Aucune n'est "
          "obligatoire : on peut très bien utiliser ClaudeDesk comme un terminal confortable. Mais chacune répond à un "
          "**problème précis** qui finit toujours par arriver sur un vrai projet ; savoir le reconnaître, c'est ce qui "
          "permet de travailler avec Claude sur des semaines plutôt que sur une seule conversation.\n\n"
@@ -389,7 +389,7 @@ const std::vector<GuideSection>& guideSections() {
          "2. **Sélectionnez un thème** dans l'arbre, puis **Ctrl+N** : une conversation s'ouvre, rangée dans ce thème.\n"
          "3. **Écrivez** votre demande et appuyez sur **Entrée**. Claude répond en direct.\n"
          "4. Quand Claude veut **modifier un fichier** ou **lancer une commande**, autorisez-le (Alt+A) ou refusez (Alt+R).\n"
-         "5. À la fin, menu **…** › **Générer le récap** : la conversation est résumée et servira de mémoire aux suivantes "
+         "5. À la fin, menu **…** › **Générer le résumé** : la conversation est résumée et servira de mémoire aux suivantes "
          "(voir *Les projets : pourquoi ?*).\n\n"
          "Tout est enregistré automatiquement : fermez l'application quand vous voulez, vos onglets seront rouverts.\n\n"
          "> Pas encore de code sous la main ? Le **projet exemple** est fait pour ça."},
@@ -399,10 +399,10 @@ const std::vector<GuideSection>& guideSections() {
          "### Page 1 — Cockpit (Ctrl+1)\n"
          "| Zone | Rôle |\n|---|---|\n"
          "| Projets (gauche) | vos projets, thèmes et conversations enregistrées |\n"
-         "| Inspecteur (gauche, bas) | notes, synthèse, récap de la sélection |\n"
+         "| Inspecteur (gauche, bas) | notes, synthèse, résumé de la sélection |\n"
          "| Conversations (centre) | le fil, l'éditeur, les autorisations ; un onglet par conversation |\n"
          "| Usage (droite) | limites du forfait, contexte, coût, tâches de Claude |\n"
-         "| Configuration (droite, bas) | modèle, effort, mode, outils, instructions, apparence, performances |\n"
+         "| Configuration (droite, bas) | modèle, réflexion, mode, outils, instructions, apparence, performances |\n"
          "| Barre d'état (bas) | état de la conversation active |\n\n"
          "Tous les panneaux se **déplacent et s'ancrent** à la souris (glissez leur onglet). "
          "Usage, Inspecteur et Configuration s'ouvrent depuis le menu *Affichage* ; "
@@ -451,31 +451,31 @@ const std::vector<GuideSection>& guideSections() {
          "| Auto | Claude juge seul ce qui est sûr |\n"
          "| **Plan** | lecture seule : Claude explore et propose un plan, que vous validez avant toute modification |\n"
          "| Ne pas demander | tout ce qui demanderait est refusé |\n"
-         "| Sans permissions | **dangereux** : tout est permis |\n\n"
+         "| Sans autorisations | **dangereux** : tout est permis |\n\n"
          "Claude peut aussi vous **poser des questions à choix** : répondez directement dans le panneau.\n\n"
          "> Quel mode choisir, et quand ? Voir *Doser l'autonomie et la réflexion*."},
-        {"Mode d'emploi", "Modèle, effort et configuration",
-         "## Modèle, effort et configuration\n\n"
+        {"Mode d'emploi", "Modèle, réflexion et configuration",
+         "## Modèle, réflexion et configuration\n\n"
          "- **Modèle** : Opus (le plus capable), Sonnet (équilibré), Haiku (rapide et économe)… "
          "Il change **à chaud**, même au milieu d'une conversation.\n"
-         "- **Effort** : de *Faible* à *Maximum*, la quantité de réflexion avant d'agir.\n"
+         "- **Réflexion** : de *Faible* à *Maximum*, combien Claude réfléchit avant d'agir (terme technique : effort).\n"
          "- **Outils** : rendez un outil indisponible, toujours autorisé ou interdit ; ajoutez des règles fines "
          "comme `Bash(git *)` (toutes les commandes git) ou `Edit(src/**)`.\n"
          "- **Instructions** : ajoutez des consignes permanentes ; enregistrez-les comme **modèles** réutilisables.\n"
-         "- **Avancé** : dossiers supplémentaires accessibles, budget maximal, options libres.\n"
+         "- **Avancé** : dossiers supplémentaires accessibles, limite de dépense, options libres.\n"
          "- **Apparence** : thème, police, taille et densité. **Performances** : énergie, fluidité, carte graphique.\n\n"
          "Les réglages s'appliquent à la **conversation active**. *Enregistrer comme défaut* les utilise pour les "
-         "suivantes. Changer l'effort, les outils ou le prompt **relance la session en arrière-plan** : l'historique "
+         "suivantes. Changer la réflexion, les outils ou le message système **relance la session en arrière-plan** : l'historique "
          "est conservé."},
         {"Mode d'emploi", "Usage et limites",
          "## Usage et limites\n\n"
          "Le panneau **Usage** est l'équivalent de `/usage`, en direct :\n\n"
-         "- **Session (fenêtre 5 h)** et **Semaine** : pourcentage de votre forfait consommé et heure de "
+         "- **Limite de 5 h** et **Semaine** : pourcentage de votre forfait consommé et heure de "
          "réinitialisation. Vert < 50 %, orange < 80 %, rouge au-delà.\n"
-         "- La mesure arrive avec chaque réponse de Claude ; *Actualiser* lance /usage (gratuit, sans quota consommé).\n"
+         "- La mesure arrive avec chaque réponse de Claude ; *Actualiser* lance /usage (gratuit, ne consomme pas de forfait).\n"
          "- **Fenêtre de contexte** : la mémoire de travail de la conversation. Quand elle se remplit, tapez "
-         "`/compact` ou repartez d'un récap.\n"
-         "- Le **coût** affiché est l'équivalent au tarif de l'API : avec un abonnement, c'est le quota qui est "
+         "`/compact` ou repartez d'un résumé.\n"
+         "- Le **coût** affiché est l'équivalent au tarif de l'API : avec un abonnement, c'est le forfait qui est "
          "consommé, pas de l'argent.\n\n"
          "> Pourquoi le contexte compte autant : voir *Les projets : pourquoi ?*"},
         {"Mode d'emploi", "Reprendre et importer",
@@ -489,7 +489,7 @@ const std::vector<GuideSection>& guideSections() {
          "  - **Projet ClaudeDesk** : l'archive faite par *Fichier › Exporter un projet* sur un autre ordinateur.\n"
          "- Vous pouvez aussi **glisser l'archive** sur la fenêtre : ClaudeDesk la reconnaît.\n"
          "- À l'inverse, *Session › Reprendre dans le terminal* copie la commande `claude --resume …`.\n"
-         "- *Exporter* produit un fichier Markdown de la conversation (avec son récap)."},
+         "- *Exporter* produit un fichier Markdown de la conversation (avec son résumé)."},
         {"Mode d'emploi", "Raccourcis clavier", nullptr},
 
         // ------------------------------------------------------------------ Comprendre et bien utiliser
@@ -501,8 +501,8 @@ const std::vector<GuideSection>& guideSections() {
          "conversation*. Sur un petit sujet, c'est parfait. Sur un vrai projet, au bout de quelques jours, trois "
          "situations reviennent sans cesse :\n\n"
          "1. **La conversation géante** : on garde tout dans la même session pour « qu'il se souvienne ». Le contexte "
-         "se remplit, chaque message coûte plus de quota, Claude devient plus lent et finit par mélanger d'anciennes "
-         "décisions avec les nouvelles, puis le contexte est compacté et des détails disparaissent.\n"
+         "se remplit, chaque message coûte plus de forfait, Claude devient plus lent et finit par mélanger d'anciennes "
+         "décisions avec les nouvelles, puis le contexte est résumé d'office et des détails disparaissent.\n"
          "2. **Le réexplicage permanent** : on repart d'une conversation neuve, et l'on perd dix minutes à redire "
          "l'objectif, les conventions, ce qui a été tenté et pourquoi ça a été abandonné.\n"
          "3. **Le grenier** : des dizaines de sessions sans titre, impossibles à retrouver. On ne sait plus où une "
@@ -510,10 +510,10 @@ const std::vector<GuideSection>& guideSections() {
          "### Ce que font les projets\n"
          "Il traite vos échanges avec Claude comme on traite le code : **rangés, résumés et réutilisables**.\n\n"
          "- **Ranger** : chaque conversation vit dans un projet et un thème, comme un fichier dans un dossier.\n"
-         "- **Résumer** : un **récap** condense une conversation finie en quelques lignes (objectif, ce qui a été fait, "
-         "décisions, fichiers, reste à faire) ; une **synthèse** condense les récaps d'un thème.\n"
+         "- **Résumer** : un **résumé** condense une conversation finie en quelques lignes (objectif, ce qui a été fait, "
+         "décisions, fichiers, reste à faire) ; une **synthèse** condense les résumés d'un thème.\n"
          "- **Réinjecter** : une nouvelle conversation d'un thème reçoit automatiquement, en arrière-plan, les notes "
-         "du projet, les synthèses et les récaps récents de ce thème. Claude démarre **informé**, avec quelques "
+         "du projet, les synthèses et les résumés récents de ce thème. Claude démarre **informé**, avec quelques "
          "milliers de jetons au lieu de centaines de milliers.\n\n"
          "C'est la même idée qu'un bon carnet de bord dans une équipe : on ne relit pas toutes les réunions, on lit "
          "les comptes rendus.\n\n"
@@ -525,11 +525,11 @@ const std::vector<GuideSection>& guideSections() {
          "- quand vous voulez pouvoir **retrouver** pourquoi une décision a été prise ;\n"
          "- quand vous reprenez un sujet **après une pause** et voulez que Claude (et vous) sachiez où on en était.\n\n"
          "### Quand ce n'est pas nécessaire\n"
-         "- une question ponctuelle (« comment on fait X en Python ? ») : utilisez *Divers*, sans récap ;\n"
+         "- une question ponctuelle (« comment on fait X en Python ? ») : utilisez *Divers*, sans résumé ;\n"
          "- une tâche courte qui tient en une conversation ;\n"
          "- un sujet où vous voulez justement un regard neuf : décochez *Mémoire du projet* dans la barre rapide.\n\n"
          "### Ce que ça coûte\n"
-         "Un récap est généré par Haiku : quelques secondes et une très petite part du quota. Le contexte injecté "
+         "Un résumé est généré par Haiku : quelques secondes et une très petite part du forfait. Le contexte injecté "
          "est plafonné (environ 10 000 jetons au maximum) et n'est envoyé qu'au **démarrage** d'une session. C'est en "
          "général bien moins cher que de prolonger une conversation géante.\n\n"
          "> En résumé : les projets transforment une suite de conversations isolées en **un projet qui a une "
@@ -579,8 +579,8 @@ const std::vector<GuideSection>& guideSections() {
          "| Jeu vidéo | Moteur › Physique, Moteur › Rendu, Gameplay, Outils, Idées |\n"
          "| Site web | Front, API, Base de données, Déploiement, Bugs |\n"
          "| Mémoire de fin d'études | Recherche biblio, Expériences, Rédaction, Relecture |\n\n"
-         "Règle pratique : un thème doit regrouper des conversations dont les **récaps sont utiles les uns aux "
-         "autres**. Si vous ne voudriez pas que Claude lise le récap A en travaillant sur B, ils ne vont pas dans le "
+         "Règle pratique : un thème doit regrouper des conversations dont les **résumés sont utiles les uns aux "
+         "autres**. Si vous ne voudriez pas que Claude lise le résumé A en travaillant sur B, ils ne vont pas dans le "
          "même thème.\n\n"
          "### Où ranger une conversation ?\n"
          "- un sujet précis → dans son **thème** (ou sous-thème) ;\n"
@@ -593,47 +593,47 @@ const std::vector<GuideSection>& guideSections() {
          "- objectif du projet ou du thème en deux phrases ;\n"
          "- conventions (« code en français », « pas de dépendance externe », « tests avec doctest ») ;\n"
          "- pièges connus (« ne jamais toucher à legacy/ », « l'API de paiement est en bac à sable »).\n\n"
-         "Ce qui évolue (l'état d'avancement) n'a pas sa place dans les notes : c'est le rôle des récaps et des "
+         "Ce qui évolue (l'état d'avancement) n'a pas sa place dans les notes : c'est le rôle des résumés et des "
          "synthèses.\n\n"
          "### Les statuts\n"
          "*Idée*, *En cours*, *Bloqué*, *Terminé* (clic droit sur une conversation) : un coup d'œil à l'arbre suffit "
          "pour savoir quoi reprendre. Épinglez (★) les conversations de référence."},
-        {"Comprendre et bien utiliser", "Récaps, synthèses et contexte injecté",
-         "## Récaps, synthèses et contexte injecté\n\n"
+        {"Comprendre et bien utiliser", "Résumés, synthèses et contexte injecté",
+         "## Résumés, synthèses et contexte injecté\n\n"
          "### Ce qui est injecté, exactement\n"
-         "Au démarrage d'une **nouvelle** session dans un dossier, Claude reçoit (dans son prompt système, invisible "
+         "Au démarrage d'une **nouvelle** session dans un dossier, Claude reçoit (dans ses instructions de départ, invisible "
          "dans le fil) :\n\n"
          "1. le nom du projet, son dossier de travail et l'emplacement de la conversation ;\n"
          "2. les **notes** et **synthèses** du projet et de chaque dossier parent, du plus général au plus précis ;\n"
-         "3. les **récaps** des conversations précédentes du même dossier, les plus récentes d'abord, jusqu'à un "
-         "plafond d'environ 40 000 caractères ;\n"
+         "3. les **résumés** des conversations précédentes du même dossier, les plus récentes d'abord, jusqu'à un "
+         "maximum d'environ 40 000 caractères ;\n"
          "4. à la racine d'un projet, la liste des thèmes.\n\n"
          "Vous pouvez le lire avant d'envoyer : *Configuration › Instructions › Mémoire du projet ajoutée*.\n\n"
-         "### Quand générer un récap\n"
+         "### Quand générer un résumé\n"
          "- à la **fin** d'une conversation qui a produit quelque chose (une décision, du code, un diagnostic) ;\n"
          "- avant une **pause** longue ;\n"
          "- avant de **repartir** d'un contexte neuf.\n\n"
-         "Inutile pour une conversation qui n'a rien décidé. Le récap est régénérable à tout moment (*Régénérer*), "
-         "et l'option *Récap automatique à la fermeture* (Configuration › Application) le fait pour vous.\n\n"
+         "Inutile pour une conversation qui n'a rien décidé. Le résumé est régénérable à tout moment (*Régénérer*), "
+         "et l'option *Résumé automatique à la fermeture* (Configuration › Application) le fait pour vous.\n\n"
          "### Quand générer une synthèse de dossier\n"
-         "Quand un thème accumule **plus de 4 ou 5 récaps** : la synthèse les condense en un état actuel, des "
+         "Quand un thème accumule **plus de 4 ou 5 résumés** : la synthèse les condense en un état actuel, des "
          "décisions structurantes et une liste de problèmes ouverts. Les nouvelles conversations la reçoivent en "
          "premier ; c'est la mémoire « long terme » du thème.\n\n"
          "### Vérifier et corriger\n"
-         "Un récap est généré par un modèle : relisez-le dans l'Inspecteur. S'il est faux ou incomplet, "
+         "Un résumé est généré par un modèle : relisez-le dans l'Inspecteur. S'il est faux ou incomplet, "
          "régénérez-le ou précisez-le dans les **notes** du dossier. Une mémoire fausse est pire qu'une absence de "
          "mémoire.\n\n"
          "### Limites à connaître\n"
          "- Le contexte n'est injecté qu'au **démarrage** d'une session. Une conversation reprise (*Reprendre*) "
          "garde le contexte de son démarrage.\n"
-         "- Un récap ne remplace pas le code : Claude relira les fichiers dont il a besoin. Le récap lui dit "
+         "- Un résumé ne remplace pas le code : Claude relira les fichiers dont il a besoin. Le résumé lui dit "
          "**où regarder** et **ce qui a déjà été décidé**."},
         {"Comprendre et bien utiliser", "Reprendre ou repartir ?",
          "## Reprendre ou repartir ?\n\n"
          "Deux façons de continuer un travail, pour deux situations différentes.\n\n"
-         "| | **Reprendre** | **↻ Repartir du récap** |\n|---|---|---|\n"
+         "| | **Reprendre** | **↻ Repartir du résumé** |\n|---|---|---|\n"
          "| Ce qui se passe | la même session Claude Code continue | une nouvelle conversation du même dossier démarre, l'ancienne passe « Terminée » |\n"
-         "| Ce que Claude sait | tout l'historique, mot pour mot | les notes, synthèses et récaps du dossier |\n"
+         "| Ce que Claude sait | tout l'historique, mot pour mot | les notes, synthèses et résumés du dossier |\n"
          "| Contexte utilisé | élevé, et il grandit | faible |\n"
          "| Idéal pour | finir une tâche en cours, détails frais | une nouvelle étape, un nouveau sous-sujet |\n\n"
          "### Reprendre quand…\n"
@@ -646,11 +646,11 @@ const std::vector<GuideSection>& guideSections() {
          "chaque message coûte plus ;\n"
          "- la discussion a **dérivé** et vous voulez repartir sur des bases propres.\n\n"
          "### La méthode recommandée\n"
-         "1. **↻ Repartir du récap** (menu **…** de la conversation, ou Inspecteur). Le récap est généré s'il manque ou date, puis la nouvelle conversation s'ouvre avec les mêmes réglages.\n"
+         "1. **↻ Repartir du résumé** (menu **…** de la conversation, ou Inspecteur). Le résumé est généré s'il manque ou date, puis la nouvelle conversation s'ouvre avec les mêmes réglages.\n"
          "2. L'ancienne conversation est rangée en « Terminée » : elle reste consultable.\n"
-         "3. Premier message : l'étape suivante, sans réexpliquer. Claude a déjà le récap.\n\n"
+         "3. Premier message : l'étape suivante, sans réexpliquer. Claude a déjà le résumé.\n\n"
          "> Alternative intermédiaire : `/compact` résume la conversation **sur place**. Pratique, mais le résumé "
-         "n'est ni relisible ni réutilisable par les autres conversations du thème, contrairement à un récap."},
+         "n'est ni relisible ni réutilisable par les autres conversations du thème, contrairement à un résumé."},
         {"Comprendre et bien utiliser", "Travailler en parallèle",
          "## Travailler en parallèle : le tableau de bord\n\n"
          "### Pourquoi\n"
@@ -668,7 +668,7 @@ const std::vector<GuideSection>& guideSections() {
          "dessus (chacune écrase ou casse le travail de l'autre). Répartissez les zones (« toi tu ne touches qu'à "
          "tests/ »), ou mettez l'une en **mode Plan** (lecture seule) ;\n"
          "- des tâches qui **dépendent** l'une de l'autre : faites-les en séquence ;\n"
-         "- quand votre **quota** est serré : deux conversations consomment deux fois plus vite. Gardez un œil sur "
+         "- quand votre **forfait** est serré : deux conversations consomment deux fois plus vite. Gardez un œil sur "
          "la jauge 5 h en haut du tableau de bord.\n\n"
          "### Bien s'en servir\n"
          "- donnez à chaque conversation une consigne **autonome et complète** (objectif, périmètre, critère de fin) ;\n"
@@ -685,7 +685,7 @@ const std::vector<GuideSection>& guideSections() {
          "### Comment ça marche\n"
          "- Chaque **thème** du projet est un **agent** ; les **notes** du dossier décrivent son rôle.\n"
          "- Une conversation **« Orchestrateur »**, à la racine du projet, examine le dépôt et répond par des "
-         "directives : `@@DELEGUER <agent>` (une tâche), `@@HUMAIN` (une question pour vous) ou `@@TERMINE` (bilan).\n"
+         "consignes : `@@DELEGUER <agent>` (une tâche), `@@HUMAIN` (une question pour vous) ou `@@TERMINE` (bilan).\n"
          "- ClaudeDesk envoie les tâches aux agents (plusieurs **en parallèle**) et renvoie leurs comptes rendus à "
          "l'orchestrateur, qui vérifie et décide de la suite. Il n'attend pas toute l'équipe : dès qu'un agent finit "
          "alors que d'autres travaillent, il reçoit un **compte rendu intermédiaire** et peut relancer aussitôt les agents "
@@ -702,7 +702,7 @@ const std::vector<GuideSection>& guideSections() {
          "### Plusieurs projets à la fois\n"
          "Chaque projet a son orchestration, et plusieurs peuvent travailler en même temps : le sélecteur de projet, en "
          "haut de la page, donne l'état de chacune (les questions en premier) et « Arrêter » agit sur celle affichée. "
-         "Elles se partagent les places d'agents et la session de 5 h de votre abonnement. Deux projets sur le même "
+         "Elles se partagent les places d'agents et la limite de 5 h de votre abonnement. Deux projets sur le même "
          "dépôt ne travaillent pas ensemble : le second est refusé, avec la raison.\n\n"
          "### Quand c'est utile\n"
          "- un projet dont le **plan** est écrit (ex. `docs/PLAN.md`) et qui se découpe en étapes vérifiables ;\n"
@@ -710,40 +710,40 @@ const std::vector<GuideSection>& guideSections() {
          "- un travail long que vous voulez laisser tourner en ne gardant qu'un œil dessus.\n\n"
          "### Quand ce n'est pas une bonne idée\n"
          "- un objectif flou : l'orchestrateur tournera en rond. Écrivez d'abord le plan avec lui (mode Plan) ;\n"
-         "- un quota serré : chaque cycle consomme l'orchestrateur **et** les agents ;\n"
+         "- un forfait serré : chaque étape consomme l'orchestrateur **et** les agents ;\n"
          "- un dépôt sans git ni tests : rien ne permet de vérifier ni d'annuler.\n\n"
          "### Le budget : un niveau, puis les détails si besoin\n"
          "Le budget est la contrainte principale d'une orchestration. La page *Réglages* propose quatre niveaux : "
          "**Bas budget**, **Budget moyen**, **Budget élevé** et **Max abonnement**. Chacun règle d'un coup la dépense "
-         "autorisée, les modèles permis, l'effort maximal, le nombre d'agents en parallèle et le nombre de cycles. "
+         "autorisée, les modèles permis, la réflexion maximale, le nombre d'agents en parallèle et le nombre d'étapes. "
          "**Personnalisé** vous laisse régler le budget avec des barres et des curseurs ; modifier un réglage de détail "
          "fait aussi passer l'orchestration en personnalisé.\n\n"
          "### Abonnement ou API\n"
-         "- **Abonnement** (Pro, Max…) : le budget est une **part de ce qui reste dans la session de 5 h en cours** "
-         "(avant le plafond) : un quart pour *Bas budget*, la moitié pour *Budget moyen*, tout le restant pour *Budget "
+         "- **Abonnement** (Pro, Max…) : le budget est une **part de ce qui reste dans la limite de 5 h en cours** "
+         "(avant le seuil de pause) : un quart pour *Bas budget*, la moitié pour *Budget moyen*, tout le restant pour *Budget "
          "élevé*. Il se **renouvelle à chaque nouvelle session** ; *Max abonnement* n'a pas de limite et enchaîne les "
-         "sessions jusqu'aux plafonds ;\n"
+         "périodes de 5 h jusqu'aux limites ;\n"
          "- **API à la carte** : le budget est en dollars ;\n"
          "- le type est **détecté automatiquement** (*Objectif et budget › Type de budget* pour l'imposer) ;\n"
          "- **Obtenir un résultat dans ce budget** : à 75 %, l'orchestrateur passe en *phase finale* (l'essentiel, des "
          "modèles économiques) ; une fois le budget épuisé, plus aucune tâche ne part et il conclut par un bilan. "
          "Sans cette option, l'orchestration se met simplement en pause à la limite ;\n"
-         "- **dépassement toléré** (+15 % par défaut, *Objectif et budget*) : la cible peut être dépassée de cette marge pour "
+         "- **marge de dépassement** (+15 % par défaut, *Objectif et budget*) : la cible peut être dépassée de cette marge pour "
          "**terminer proprement** ce qui est en cours plutôt que de bâcler la fin ; l'orchestrateur réduit le périmètre, "
-         "pas la qualité, et l'arrêt ferme n'intervient qu'à cible + tolérance ;\n"
-         "- **plafonds** de la fenêtre de 5 h et de la semaine : pause automatique, reprise à la réinitialisation. "
-         "Gardez de la marge pour travailler à côté : le quota est celui de tout le compte.\n\n"
+         "pas la qualité, et l'arrêt ferme n'intervient qu'à cible + marge ;\n"
+         "- **limites** de 5 h et de la semaine : pause automatique, reprise à la réinitialisation. "
+         "Gardez de la marge pour travailler à côté : le forfait est celui de tout le compte.\n\n"
          "### Le bon modèle pour chaque tâche\n"
-         "Le budget est un **plafond, pas un objectif** : quel que soit le niveau, même *Max*, l'orchestrateur cherche la "
-         "façon la plus efficace de mener le projet. Il choisit le **modèle et l'effort** de chaque tâche : Haiku pour la mécanique et le code vérifié "
+         "Le budget est un **maximum, pas un objectif** : quel que soit le niveau, même *Max*, l'orchestrateur cherche la "
+         "façon la plus efficace de mener le projet. Il choisit le **modèle et la réflexion** de chaque tâche : Haiku pour la mécanique et le code vérifié "
          "par des tests, Sonnet pour écrire les tests et le travail sans vérification automatique, Opus pour la conception et les bugs difficiles. Vous fixez les limites dans l'onglet "
-         "*Modèles* (modèles autorisés, effort maximal) ; la colonne *Modèle* du tableau montre ce qui a été appliqué.\n\n"
+         "*Modèles* (modèles autorisés, réflexion maximale) ; la colonne *Modèle* du tableau montre ce qui a été appliqué.\n\n"
          "### Un contexte qui reste léger\n"
          "Comme partout dans ClaudeDesk, l'orchestration ne laisse pas les conversations grossir indéfiniment (chaque "
-         "tour relit tout le contexte, ce qui consomme du quota). Quand la conversation d'un agent dépasse un seuil "
-         "(45 % de la fenêtre de contexte, ou 6 tâches), sa prochaine tâche part dans une **conversation neuve** : "
-         "ClaudeDesk fait d'abord le **récap** de l'ancienne, et la nouvelle reçoit la mémoire du projet (rôle de "
-         "l'agent, synthèse du dossier, récaps des conversations précédentes). Même chose pour l'orchestrateur, qui "
+         "tour relit tout le contexte, ce qui consomme du forfait). Quand la conversation d'un agent dépasse un seuil "
+         "(45 % du contexte, ou 6 tâches), sa prochaine tâche part dans une **conversation neuve** : "
+         "ClaudeDesk fait d'abord le **résumé** de l'ancienne, et la nouvelle reçoit la mémoire du projet (rôle de "
+         "l'agent, synthèse du dossier, résumés des conversations précédentes). Même chose pour l'orchestrateur, qui "
          "reçoit en plus un rappel de l'objectif. Le pourcentage de contexte s'affiche sur chaque carte d'agent ; "
          "réglages dans *Réglages › Exécution*.\n\n"
          "### Ses questions\n"
@@ -753,7 +753,7 @@ const std::vector<GuideSection>& guideSections() {
          "une réponse suggérée, écrivez la vôtre, ou "
          "*Laisse-le décider*. *Ctrl+Entrée* envoie. L'historique des questions reste consultable.\n\n"
          "### Les autres garde-fous\n"
-         "- **nombre de cycles** maximum : atteint, l'orchestration se met en pause (augmentez-le puis *Reprendre*) ;\n"
+         "- **nombre d'étapes** maximum : atteint, l'orchestration se met en pause (augmentez-le puis *Reprendre*) ;\n"
          "- mode **Auto** conseillé pour les agents : ce que Claude ne juge pas sûr reste une demande d'autorisation "
          "(⚠ dans le tableau de bord), et l'orchestration attend votre décision ;\n"
          "- jamais de commit ni de push demandé aux agents : c'est à vous de publier.\n\n"
@@ -780,7 +780,7 @@ const std::vector<GuideSection>& guideSections() {
          "4. **Créer** : le projet, un thème par agent (sa fiche en notes), les fichiers de départ du dépôt "
          "(CLAUDE.md, docs/PLAN.md, docs/agents/ — jamais d'écrasement) et l'orchestrateur réglé. Il ne reste qu'à "
          "relire l'objectif et lancer l'orchestration.\n\n"
-         "Le designer travaille par défaut en **mode Plan** : il lit, ne modifie rien. Modèle, effort et mode se "
+         "Le designer travaille par défaut en **mode Plan** : il lit, ne modifie rien. Modèle, réflexion et mode se "
          "règlent dans *Réglages du designer*. Le brouillon est gardé entre deux lancements.\n\n"
          "### Quand c'est utile\n"
          "- démarrer un projet neuf qui mérite une équipe (plusieurs parties distinctes : moteur, interface, tests…) ;\n"
@@ -795,7 +795,7 @@ const std::vector<GuideSection>& guideSections() {
          "### Pièges\n"
          "- une description vague donne une équipe vague : précisez la plateforme, le public, les fonctionnalités clés ;\n"
          "- relisez les **frontières** des fiches : deux agents qui possèdent les mêmes fichiers se gêneront ;\n"
-         "- la conception consomme du quota comme une conversation (Opus : 1 à 3 minutes)."},
+         "- la conception consomme du forfait comme une conversation (Opus : 1 à 3 minutes)."},
         {"Comprendre et bien utiliser", "Doser l'autonomie et la réflexion",
          "## Doser l'autonomie et la réflexion\n\n"
          "Trois réglages déterminent **combien Claude réfléchit** et **combien il agit seul**. Les bons réglages "
@@ -816,15 +816,15 @@ const std::vector<GuideSection>& guideSections() {
          "Plus vous donnez d'autonomie, plus il est important d'avoir un **filet** : un dépôt git propre (pour "
          "annuler), des tests, et des règles qui interdisent le dangereux (Configuration › Outils, ex. "
          "interdire `Bash(rm *)`).\n\n"
-         "### L'effort : la profondeur de réflexion\n"
+         "### La réflexion : réfléchir plus ou moins\n"
          "- **Faible / Moyen** : questions simples, modifications mécaniques, renommages. Rapide et économe.\n"
          "- **Élevé** : la plupart du développement.\n"
-         "- **Très élevé / Maximum** : bugs subtils, architecture, algorithmes ; plus lent et plus coûteux en quota.\n\n"
+         "- **Très élevé / Maximum** : bugs subtils, architecture, algorithmes ; plus lent et plus coûteux en forfait.\n\n"
          "### Le modèle\n"
-         "Haiku pour les petites tâches, les récaps et le code couvert par des tests, Sonnet pour l'équilibre, Opus pour le difficile. Changer de "
+         "Haiku pour les petites tâches, les résumés et le code couvert par des tests, Sonnet pour l'équilibre, Opus pour le difficile. Changer de "
          "modèle **au milieu** d'une conversation est possible : par exemple Opus pour concevoir, puis Sonnet pour "
          "dérouler l'implémentation.\n\n"
-         "### Les modèles de prompts\n"
+         "### Les messages types\n"
          "Les instructions (Configuration › Instructions) fixent un **rôle** pour toute la conversation : relecteur "
          "exigeant, pédagogue, rédacteur concis… Enregistrez ceux qui vous servent souvent comme **modèles** : un "
          "clic suffit ensuite. Pour des consignes liées à un projet plutôt qu'à un rôle, préférez les **notes** du "
@@ -833,17 +833,17 @@ const std::vector<GuideSection>& guideSections() {
          "## Une journée type avec ClaudeDesk\n\n"
          "Pour voir comment tout s'articule, voici une séance de travail réaliste sur un projet de jeu.\n\n"
          "1. **Matin, reprise.** Écran d'accueil → *Reprendre* la dernière conversation de *Moteur › Physique*, "
-         "statut *En cours*. Le récap dans l'Inspecteur rappelle où on en était : « collisions sur les pentes : "
+         "statut *En cours*. Le résumé dans l'Inspecteur rappelle où on en était : « collisions sur les pentes : "
          "correctif à tester ».\n"
          "2. **Finir la tâche.** La conversation est courte (contexte à 30 %) : on la **reprend** telle quelle. "
-         "Claude relance les tests, ça passe. **Récap**, statut *Terminé*.\n"
+         "Claude relance les tests, ça passe. **Résumé**, statut *Terminé*.\n"
          "3. **Nouvelle étape.** Sélection de *Gameplay*, Ctrl+N, mode **Plan** : « ajoute un double saut ». "
-         "Claude reçoit automatiquement les notes du projet et les récaps de *Gameplay* ; il propose un plan qui "
+         "Claude reçoit automatiquement les notes du projet et les résumés de *Gameplay* ; il propose un plan qui "
          "respecte les conventions déjà décidées. On ajuste, on approuve, passage en **Accepter les modifs**.\n"
          "4. **En parallèle.** Pendant que le double saut s'implémente, une deuxième conversation dans *Outils* "
          "écrit un script d'export des niveaux (autre zone du code : pas de conflit). **Ctrl+2** : les deux cartes "
          "avancent ; une ⚠ demande l'autorisation de lancer la compilation, on autorise depuis la carte.\n"
-         "5. **Fin de journée.** Récap des deux conversations. *Moteur* a accumulé six récaps : clic droit → "
+         "5. **Fin de journée.** Résumé des deux conversations. *Moteur* a accumulé six résumés : clic droit → "
          "**Synthèse du dossier**. Demain, n'importe quelle nouvelle conversation de *Moteur* démarrera avec cet "
          "état des lieux.\n\n"
          "Rien de tout cela n'est obligatoire. Mais c'est la différence entre « discuter avec Claude » et "
@@ -857,12 +857,12 @@ const std::vector<GuideSection>& guideSections() {
          "Vérifiez le **dossier de travail** du projet (Inspecteur, sélection du projet) : Claude travaille dans ce "
          "dossier. Pour d'autres dossiers : *Configuration › Avancé › Dossiers supplémentaires*.\n\n"
          "### Claude ignore une décision prise dans une autre conversation\n"
-         "La mémoire du projet ne contient que ce qui est dans les **récaps** et les **notes**. Générez le récap de la "
+         "La mémoire du projet ne contient que ce qui est dans les **résumés** et les **notes**. Générez le résumé de la "
          "conversation où la décision a été prise, vérifiez qu'elle y figure, ou ajoutez-la aux notes du dossier.\n\n"
          "### Le contexte est presque plein\n"
-         "Cliquez **↻ Repartir du récap** (voir *Reprendre ou repartir ?*), ou tapez `/compact`.\n\n"
+         "Cliquez **↻ Repartir du résumé** (voir *Reprendre ou repartir ?*), ou tapez `/compact`.\n\n"
          "### Mon changement de réglage ne s'applique pas\n"
-         "Cliquez *Appliquer à la conversation*. Pour l'effort, les outils et le prompt, la session redémarre au "
+         "Cliquez *Appliquer à la conversation*. Pour la réflexion, les outils et le message système, la session redémarre au "
          "prochain message (historique conservé).\n\n"
          "### Où sont mes données ?\n"
          "Conversations : le dossier des projets (*Configuration › Général › Ouvrir*). "
@@ -967,7 +967,7 @@ void App::drawGuideWindow() {
         });
     } else if (t == "Autorisations et modes") {
         action("Ouvrir la configuration (Mode)", [&] { openConfig(1); });
-    } else if (t == "Modèle, effort et configuration") {
+    } else if (t == "Modèle, réflexion et configuration") {
         action("Ouvrir la configuration", [&] { openConfig(0); });
     } else if (t == "Usage et limites") {
         action("Actualiser l'usage", [&] { refreshUsage(); });
@@ -982,9 +982,9 @@ void App::drawGuideWindow() {
     } else if (t == "Bien organiser un projet") {
         action("Créer mon projet…", [&] { openNewProject_ = true; });
         action("Ouvrir le dossier des projets", [&] { util::openInShell(util::pathToUtf8(workspace_.root())); });
-    } else if (t == "Récaps, synthèses et contexte injecté") {
+    } else if (t == "Résumés, synthèses et contexte injecté") {
         action("Voir le contexte injecté", [&] { openConfig(3); });
-        action("Récap automatique à la fermeture…", [&] { openConfig(5); });
+        action("Résumé automatique à la fermeture…", [&] { openConfig(5); });
     } else if (t == "Reprendre ou repartir ?") {
         action("Projet exemple (Inspecteur › Repartir)", [&] { createExampleProject(); });
     } else if (t == "Travailler en parallèle") {
@@ -993,7 +993,7 @@ void App::drawGuideWindow() {
         });
         action("Dans une fenêtre séparée", [&] { openDashboardWindow(); });
     } else if (t == "Doser l'autonomie et la réflexion") {
-        action("Modes de permission", [&] { openConfig(1); });
+        action("Modes d'autorisation", [&] { openConfig(1); });
         action("Outils et règles", [&] { openConfig(2); });
         action("Modèles de consignes", [&] { openConfig(3); });
     } else if (t == "Questions fréquentes") {
@@ -1085,7 +1085,7 @@ void App::drawGuideReminder() {
     ImGui::PopFont();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted("Menu Aide › Guide de démarrage (Maj+F1), ou l'écran d'accueil quand aucune conversation "
-                           "n'est ouverte. Il explique aussi pourquoi et quand utiliser les projets, les récaps et "
+                           "n'est ouverte. Il explique aussi pourquoi et quand utiliser les projets, les résumés et "
                            "le tableau de bord.");
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 2));
@@ -1142,7 +1142,7 @@ Petite calculatrice en ligne de commande (C++17), **volontairement imparfaite** 
 - Conversation *Code › Parseur › Division par zéro* : répondez « Ajoute le test puis applique le correctif ».
 - Passez en **mode Plan** et demandez : « Propose un plan pour gérer la priorité des opérateurs ».
 - Ouvrez deux conversations en parallèle et suivez-les dans le **tableau de bord** (Ctrl+2).
-- Cliquez « ↻ Repartir du récap » dans l'en-tête d'une conversation.
+- Cliquez « ↻ Repartir du résumé » dans l'en-tête d'une conversation.
 )";
 
 const char* kCalcH = R"(#pragma once
@@ -1219,7 +1219,7 @@ struct Builder {
         Entry e;
         e.kind = EntryKind::System;
         e.time = t;
-        e.text = "Conversation d'exemple pré-enregistrée (aucun quota consommé). Écrivez un message pour continuer "
+        e.text = "Conversation d'exemple pré-enregistrée (aucun forfait consommé). Écrivez un message pour continuer "
                  "avec le vrai Claude : il recevra ce fil et le contexte du dossier.";
         s.entries.push_back(e);
     }

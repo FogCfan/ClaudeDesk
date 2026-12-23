@@ -11,7 +11,7 @@ messages envoyés aux modèles ne changent pas. Vérification : `python3 outils/
 4. Le mot technique, quand il aide, est dit **une fois, dans l'infobulle**, sous la forme exacte
    « (terme technique : worktree) ». L'outil ignore cette mention ; partout ailleurs, l'ancien mot compte comme un reste.
 5. Pas de mot plus long là où la place est comptée (onglet, colonne, puce) : utiliser la forme courte indiquée.
-6. Accorder la phrase entière : plusieurs mots changent de genre (une orchestration → un travail).
+6. Accorder la phrase entière : plusieurs mots changent de genre (un quota → un forfait, un récap → un résumé, un effort → une réflexion).
 
 ## Changements
 L'outil lit ce tableau. 1re colonne : les formes à remplacer, entre accents graves (pluriel en « s » automatique,
@@ -19,18 +19,18 @@ L'outil lit ce tableau. 1re colonne : les formes à remplacer, entre accents gra
 
 | Mot actuel | Mot affiché | Infobulle | Exemple | Pourquoi |
 |---|---|---|---|---|
-| `orchestration` | travail confié | oui | « Mettre le travail en pause » | ne dit rien à qui débute |
+| `orchestration` | *(gardé)* | non | | mot de l'usage |
 | `cerveau` | orchestrateur | non | « L'orchestrateur reste sur Claude » | deux mots pour la même chose |
 | `super agent` | chef d'équipe | oui | « Cet agent devient chef d'équipe » | « super » ne dit pas ce qu'il fait : diriger d'autres agents |
 | `cycle` | étape | oui | « Étape 4 sur 10 » | cycle de quoi ? |
-| `contexte` | mémoire (de la discussion) | oui | « Mémoire : 30 % » | le mot seul n'évoque pas une capacité qui se remplit |
+| `contexte` | *(gardé)* | oui, courte, à sa première apparition (ex. une jauge) | « Contexte : 30 % » (la mémoire de travail de la discussion) | mot officiel de Claude Code (`/context`) |
 | `token` | jeton | non | « 12 000 jetons » | un seul mot pour l'unité, déjà employé |
 | `jeton (claude`, `jeton valable`, `jeton d'accès`, `collez le jeton`, `jeton secret` | code de connexion | oui (token) | « Code de connexion (claude setup-token) » | « jeton » désigne déjà l'unité |
 | `worktree` | copie de travail (court : copie) | oui | « Prépare sa copie de travail » | terme de git inconnu hors développeurs |
 | `intégration`, `intégrations` | fusion | non | « Vérification après fusion » | deux mots pour réunir le travail des agents |
 | `effort` | réflexion | oui | « Réflexion maximale » | « effort » de qui ? l'aide dit déjà « réflexion » |
 | `directive` | consigne | non | « Donnez vos consignes » | ton militaire ; « consigne » est courant |
-| `délégation` | tâche confiée | oui | « 3 tâches confiées » | accord avec « travail confié » |
+| `délégation` | tâche confiée | oui | « 3 tâches confiées » | même chose, mot plus simple |
 | `délégu*`, `délèg*` | confier | non | « Confier une tâche » | même chose, mot plus simple |
 | `quota` | forfait | non | « Part du forfait » | « forfait » est déjà dans l'application |
 | `session de 5 h`, `fenêtre de 5 h`, `fenêtre 5 h` | limite de 5 h | oui | « Limite de 5 h : 62 % » | trois noms ; « session » désigne aussi une discussion |
@@ -55,17 +55,20 @@ L'outil lit ce tableau. 1re colonne : les formes à remplacer, entre accents gra
 | Maximum d'une discussion, en dollars | limite de dépense |
 | Maximum d'un compte, par mois | limite par mois |
 | Réflexion d'un modèle local | réflexion maximale |
-| Place occupée par une discussion | mémoire (de la discussion) |
+| Place occupée par une discussion | contexte |
 | Notes et résumés d'un projet | mémoire du projet |
 | Mémoire de l'ordinateur | mémoire vive |
 
-## Les trois choix les plus discutables
-1. **orchestration → travail confié** : un caractère de plus, genre différent, et « orchestrateur » reste : le lien entre les
-   deux mots se perd. Autre voie : garder « orchestration ».
-2. **contexte → mémoire** : « mémoire » sert déjà au projet et à l'ordinateur ; la précision devient obligatoire hors de la
-   jauge d'une discussion. Autre voie : garder « contexte », avec une infobulle.
-3. **agent gardé** (la fiche B-09 proposait « équipier ») et **super agent → chef d'équipe** : on garde le mot d'usage, mais
-   « chef d'équipe » à côté d'« agent » mêle deux images.
+## Choix tranchés le 2026-12-23
+- **« orchestration » et « contexte » sont gardés.** Le contexte reçoit une courte infobulle d'explication.
+- **« agent » est gardé** (la fiche B-09 proposait « équipier ») et **« super agent » devient « chef d'équipe »**.
+- Tous les autres changements du tableau sont acceptés.
+
+## Suivi
+| Relevé au 2026-12-23 | Occurrences |
+|---|---|
+| Référence de départ (lexique tranché, textes d'origine) | 583 |
+| Après la page des réglages et le guide | 389 |
 
 ## Ce que l'outil ne voit pas
 - Un mot seul, en minuscules et sans accent (`"quota"` d'une jauge) : il le prend pour une clé.
