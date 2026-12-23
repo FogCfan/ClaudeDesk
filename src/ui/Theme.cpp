@@ -8,6 +8,7 @@
 
 #include "ui/Anim.h"
 #include "imgui_internal.h"
+#include "ui/FitText.h"
 #include "ui/SliderText.h"
 
 namespace ui {
@@ -309,6 +310,10 @@ float fitItemWidth(float desired, const char* label) {
     return std::max(ImGui::GetFontSize() * 4.0f, std::min(desired, avail));
 }
 
+std::string fitText(std::string_view text, float width) {
+    return fitTextWith(text, width, [](const std::string& s) { return ImGui::CalcTextSize(s.c_str()).x; });
+}
+
 void sideNote(const char* text) {
     if (!text || !*text) return;
     ImGui::SameLine();
@@ -448,19 +453,6 @@ bool cardButton(const char* id, const ImVec2& size) {
     return ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
 }
 
-// Texte coupé à `width` pixels, terminé par « … » ; vide si même « … » ne tient pas.
-static std::string fitText(const char* text, float width) {
-    std::string s = text;
-    if (ImGui::CalcTextSize(s.c_str()).x <= width) return s;
-    while (!s.empty()) {
-        while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back();  // octets de suite UTF-8
-        if (!s.empty()) s.pop_back();
-        const std::string cut = s + "\xE2\x80\xA6";
-        if (ImGui::CalcTextSize(cut.c_str()).x <= width) return cut;
-    }
-    return {};
-}
-
 bool beginDisclosure(const char* id, const char* title, const char* summary, bool forceOpen) {
     ImGui::PushID(id);
     ImGuiStorage* store = ImGui::GetStateStorage();
@@ -500,7 +492,7 @@ bool beginDisclosure(const char* id, const char* title, const char* summary, boo
     bool cut = shownTitle != title;
     if (summary && *summary) {
         const std::string full = std::string("  \xC2\xB7  ") + summary;
-        const std::string shown = fitText(full.c_str(), right - x);
+        const std::string shown = fitText(full, right - x);
         dl->AddText(ImVec2(x, y), col(g_palette.dim), shown.c_str());
         cut = cut || shown != full;
     }

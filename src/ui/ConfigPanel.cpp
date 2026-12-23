@@ -697,6 +697,15 @@ void App::drawConfigTools(claude::ClaudeSession* s) {
     }
     ImGui::Spacing();
     const char* modes[] = {"Demander", "Toujours", "Jamais"};
+    // Largeurs communes à toutes les lignes : le sélecteur tient son texte le plus long ; si un nom d'outil ne tient
+    // pas à côté de lui, toutes les lignes passent le sélecteur dessous (nom entier, sélecteur jamais coupé).
+    const float sp = ImGui::GetStyle().ItemSpacing.x;
+    float comboW = 0, labelW = 0;
+    for (const char* m : modes) comboW = std::max(comboW, ImGui::CalcTextSize(m).x);
+    comboW += ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2;
+    for (auto& t : tools) labelW = std::max(labelW, ImGui::CalcTextSize(claude::toolLabel(t).c_str()).x);
+    const float rowW = ImGui::GetContentRegionAvail().x - (restrict ? ImGui::GetFrameHeight() + sp : 0);
+    const bool stacked = labelW + sp + comboW > rowW;
     for (auto& t : tools) {
         ImGui::PushID(t.c_str());
         bool avail = !restrict || contains(editConfig_.enabledTools, t);
@@ -708,19 +717,12 @@ void App::drawConfigTools(claude::ClaudeSession* s) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Outil disponible pour Claude");
             ImGui::SameLine();
         }
-        float rowStartX = ImGui::GetCursorPosX();
-        // Place réservée au sélecteur à droite ; le nom s'adapte (nom technique seulement s'il reste de la place,
-        // nom lisible raccourci sinon — le nom complet est dans l'infobulle).
-        const float comboW = fs * 6.2f;
-        const float room = ImGui::GetContentRegionAvail().x - comboW - ImGui::GetStyle().ItemSpacing.x;
-        std::string label = claude::toolLabel(t);
-        const float sp = ImGui::GetStyle().ItemSpacing.x;
-        bool showId = label != t && ImGui::CalcTextSize(label.c_str()).x + sp + ImGui::CalcTextSize(t.c_str()).x <= room;
-        std::string shown = label;
-        while (ImGui::CalcTextSize(shown.c_str()).x > room && shown.size() > 4) {
-            shown = util::truncateUtf8(shown, std::max<size_t>(3, shown.size() > 6 ? shown.size() - 4 : 3));
-            if (shown.find("…") == std::string::npos) shown += "…";
-        }
+        const float nameX = ImGui::GetCursorPosX();
+        // Nom technique seulement s'il reste de la place ; le nom complet est toujours dans l'infobulle.
+        const float room = ImGui::GetContentRegionAvail().x - (stacked ? 0 : comboW + sp);
+        const std::string label = claude::toolLabel(t);
+        const bool showId = label != t && ImGui::CalcTextSize(label.c_str()).x + sp + ImGui::CalcTextSize(t.c_str()).x <= room;
+        const std::string shown = ui::fitText(label, room);
         ImGui::AlignTextToFramePadding();
         if (!avail) ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
         ImGui::TextUnformatted(shown.c_str());
@@ -732,10 +734,14 @@ void App::drawConfigTools(claude::ClaudeSession* s) {
         }
         int cur = contains(editConfig_.allowedTools, t) ? 1 : contains(editConfig_.disallowedTools, t) ? 2 : 0;
         // Sélecteur compact aligné à droite ; coloré seulement s'il s'écarte du réglage par défaut (« Demander »)
-        ImGui::SameLine();
-        float ax = ImGui::GetContentRegionAvail().x;
-        if (ax > comboW) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ax - comboW);
-        ImGui::SetNextItemWidth(comboW);
+        if (stacked) {
+            ImGui::SetCursorPosX(nameX);
+        } else {
+            ImGui::SameLine();
+            float ax = ImGui::GetContentRegionAvail().x;
+            if (ax > comboW) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ax - comboW);
+        }
+        ImGui::SetNextItemWidth(std::min(comboW, ImGui::GetContentRegionAvail().x));
         ImGui::BeginDisabled(!avail);
         if (cur != 0) ImGui::PushStyleColor(ImGuiCol_Text, cur == 1 ? pal.ok : pal.err);
         bool open = ImGui::BeginCombo("##mode", modes[cur]);
@@ -750,7 +756,6 @@ void App::drawConfigTools(claude::ClaudeSession* s) {
                 }
             ImGui::EndCombo();
         }
-        (void)rowStartX;
         ImGui::EndDisabled();
         ImGui::PopID();
     }

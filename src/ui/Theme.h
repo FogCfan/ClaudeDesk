@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <string_view>
 #include <imgui.h>
 
 #include "ui/ThemeColors.h"
@@ -47,6 +48,8 @@ float buttonWidth(const char* label);
 void sameLineIfFits(float w);
 // Largeur d'un champ à étiquette : `desired`, réduite pour que champ + étiquette tiennent dans la place restante.
 float fitItemWidth(float desired, const char* label = nullptr);
+// Texte raccourci pour tenir dans `width` pixels avec la police courante (règles dans ui/FitText.h).
+std::string fitText(std::string_view text, float width);
 // Note grisée à la suite de l'élément précédent, avec retour à la ligne (ou dessous si la place manque).
 void sideNote(const char* text);
 // Barre de progression colorée selon le seuil.

@@ -230,6 +230,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_dashboard.cpp
         tests/test_orch_settings.cpp
         tests/test_palette.cpp
+        tests/test_fit_text.cpp
         tests/test_shortcuts.cpp
         tests/test_protocol.cpp
         tests/test_models.cpp

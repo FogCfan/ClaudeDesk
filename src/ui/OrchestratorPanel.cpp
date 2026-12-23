@@ -1819,10 +1819,9 @@ void App::drawOrchestratorProjectCombo(float width) {
         ImGui::PushID(r.id.c_str());
         const float wordW = ImGui::CalcTextSize(r.word.c_str()).x;
         const float room = ImGui::GetContentRegionAvail().x - wordW - fs;
-        std::string name = r.name;
-        while (name.size() > 8 && ImGui::CalcTextSize(name.c_str()).x > room) name = util::truncateUtf8(name, name.size() - 6);
+        const std::string name = ui::fitText(r.name, room);
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        if (ImGui::Selectable(name.c_str(), r.id == orchProject_)) orchPick_ = r.id;
+        if (ImGui::Selectable((name + "###projet").c_str(), r.id == orchProject_)) orchPick_ = r.id;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", r.name.c_str(), r.tip.c_str());
         const bool asks = r.rank == 0;
         const ImVec4 c = asks ? pal.warn : r.word == "travaille" || r.word == "finit" ? pal.accent : pal.dim;
@@ -2073,13 +2072,12 @@ void App::drawOrchestratorActivity() {
     ImGui::PopTextWrapPos();
     if (o.settings.isolation.enabled && o.state != claude::OrchState::Idle && !integrationBlocked()) drawIntegrationLine();
     if (!o.log.empty()) {
-        std::string ev = o.log.back().text;
         float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Dernier événement :").x -
-                     ImGui::GetStyle().ItemSpacing.x - ImGui::CalcTextSize("…").x;
-        while (ev.size() > 8 && ImGui::CalcTextSize(ev.c_str()).x > room) ev = util::truncateUtf8(ev, ev.size() - 6);
+                     ImGui::GetStyle().ItemSpacing.x;
+        const std::string ev = ui::fitText(o.log.back().text, room);
         ImGui::TextDisabled("Dernier événement :");
         ImGui::SameLine();
-        ImGui::TextUnformatted(ev.c_str());  // truncateUtf8 ajoute déjà « … »
+        ImGui::TextUnformatted(ev.c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", o.log.back().text.c_str());
     }
 }
@@ -2201,9 +2199,8 @@ void App::drawOrchestratorRest() {
     const auto agents = proj->agents();
     for (auto* a : agents) names += (names.empty() ? " : " : ", ") + a->name;
     const std::string team = counted((int)agents.size(), "agent", "agents") + names;
-    auto oneLine = [&](std::string line, float room) {
-        const std::string full = line;
-        while (line.size() > 8 && ImGui::CalcTextSize(line.c_str()).x > room) line = util::truncateUtf8(line, line.size() - 6);
+    auto oneLine = [&](const std::string& full, float room) {
+        const std::string line = ui::fitText(full, room);
         ImGui::TextDisabled("%s", line.c_str());
         if (line != full && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", full.c_str());
     };
@@ -3621,9 +3618,8 @@ void App::drawOrchestratorTeam(bool compact) {
             ImGui::SameLine(0, fs * 0.3f);
         }
         ImGui::PushFont(fontBold, 0.0f);
-        std::string name = chf->name;
         float nameW = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Ouvrir").x - btnPad - stopW - 8;
-        while (name.size() > 4 && ImGui::CalcTextSize(name.c_str()).x > nameW) name = util::truncateUtf8(name, name.size() - 4);
+        const std::string name = ui::fitText(chf->name, nameW);
         ImGui::TextUnformatted(name.c_str());
         ImGui::PopFont();
         if (ImGui::IsItemHovered() && (!chf->notes.empty() || !v.role.empty())) {
@@ -3690,9 +3686,7 @@ void App::drawOrchestratorTeam(bool compact) {
         }
         // Détail de l'état (raison d'attente, file de fusion, tests lancés…), sur une ligne
         if (!v.detail.empty()) {
-            std::string d = v.detail;
-            float room = ImGui::GetContentRegionAvail().x;
-            while (d.size() > 8 && ImGui::CalcTextSize(d.c_str()).x > room) d = util::truncateUtf8(d, d.size() - 6);
+            const std::string d = ui::fitText(v.detail, ImGui::GetContentRegionAvail().x);
             ImGui::TextColored(pal.dim, "%s", d.c_str());
             if (d != v.detail && ImGui::IsItemHovered()) {
                 ImGui::BeginTooltip();

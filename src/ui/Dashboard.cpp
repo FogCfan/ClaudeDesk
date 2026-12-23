@@ -194,12 +194,6 @@ namespace {
 
 const char* const kOrchKey = "orch:";
 
-// Texte coupé à la largeur donnée.
-std::string fitted(std::string t, float room) {
-    for (size_t n = t.size(); n > 1 && ImGui::CalcTextSize(t.c_str()).x > room; --n) t = util::truncateUtf8(t, n - 1);
-    return t;
-}
-
 std::string waited(int64_t since) {
     const int64_t s = util::nowUnix() - since;
     return s < 60 ? std::string("< 1 min") : util::humanDuration(s);
@@ -225,8 +219,8 @@ bool dashRow(const std::string& key, bool selected, const char* icon, const ImVe
     const float nameW = std::min(w * 0.36f, fs * 13);
     const float infoX = nameX + nameW + fs * 0.6f;
     dl->AddText(ImVec2(a.x + fs * 0.6f, y), ImGui::GetColorU32(tone), icon);
-    dl->AddText(ImVec2(nameX, y), ImGui::GetColorU32(ImGuiCol_Text), fitted(name, nameW).c_str());
-    dl->AddText(ImVec2(infoX, y), ImGui::GetColorU32(pal.dim), fitted(info, b.x - tailW - infoX - fs * 0.3f).c_str());
+    dl->AddText(ImVec2(nameX, y), ImGui::GetColorU32(ImGuiCol_Text), ui::fitText(name, nameW).c_str());
+    dl->AddText(ImVec2(infoX, y), ImGui::GetColorU32(pal.dim), ui::fitText(info, b.x - tailW - infoX - fs * 0.3f).c_str());
     if (!tail.empty()) dl->AddText(ImVec2(b.x - tailW, y), ImGui::GetColorU32(pal.dim), tail.c_str());
     return clicked;
 }

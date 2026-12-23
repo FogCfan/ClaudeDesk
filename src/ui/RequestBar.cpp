@@ -30,18 +30,6 @@ std::string jstr(const json& j, const char* k) {
     return j.is_object() && j.contains(k) && j[k].is_string() ? j[k].get<std::string>() : std::string();
 }
 
-// Texte réduit à la largeur disponible (« … » ajouté par truncateUtf8).
-std::string fitText(const std::string& text, float width) {
-    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
-    size_t lo = 0, hi = text.size();
-    while (lo < hi) {
-        const size_t mid = (lo + hi + 1) / 2;
-        if (ImGui::CalcTextSize(util::truncateUtf8(text, mid).c_str()).x <= width) lo = mid;
-        else hi = mid - 1;
-    }
-    return lo ? util::truncateUtf8(text, lo) : std::string();
-}
-
 float radioWidth(const std::string& label) {
     return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label.c_str()).x;
 }
@@ -113,7 +101,7 @@ void App::drawRequestBar() {
         ImGui::SetCursorScreenPos(ImVec2(textX, y));
         ImGui::AlignTextToFramePadding();
         const char* text = dashRequests().empty() ? "Rien ne vous attend." : "La demande est affichée ci-dessous.";
-        ImGui::TextDisabled("%s", fitText(text, right - textX).c_str());
+        ImGui::TextDisabled("%s", ui::fitText(text, right - textX).c_str());
         ImGui::End();
         return;
     }
@@ -183,7 +171,7 @@ void App::drawRequestBar() {
     ImGui::PushFont(fontBold, 0.0f);
     ImGui::TextColored(r.question ? pal.link : pal.warn, "%s", r.question ? "?" : "!");
     ImGui::PopFont();
-    const std::string shown = fitText(line, room - controlsW);
+    const std::string shown = ui::fitText(line, room - controlsW);
     ImGui::SameLine(0, gap * 1.5f);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(shown.c_str());

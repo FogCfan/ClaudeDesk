@@ -100,10 +100,8 @@ void App::drawQuickBar(OpenConversation& oc) {
         const bool accounts = !hub_.book().accounts.empty();
         if (accounts && sessionAccountLabel(s) != "Claude") label += " · " + sessionAccountLabel(s);
         // Trop longue pour le panneau : raccourcie (le détail reste dans l'infobulle)
-        std::string shown = label;
         const float room = ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 3;
-        for (size_t n = label.size(); n > 8 && ImGui::CalcTextSize(shown.c_str()).x > room; --n)
-            shown = util::truncateUtf8(label, n);
+        const std::string shown = ui::fitText(label, room);
         next((shown + "  ▾").c_str());
         if (ui::chip((shown + "  ▾###qsettings").c_str(), danger ? &pal.err : !usable ? &pal.warn : nullptr))
             ImGui::OpenPopup("##qsettingspop");
