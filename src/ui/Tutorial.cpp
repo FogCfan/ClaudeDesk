@@ -722,7 +722,7 @@ const std::vector<GuideSection>& guideSections() {
          "### Abonnement ou API\n"
          "- **Abonnement** (Pro, Max…) : le budget est une **part de ce qui reste dans la limite de 5 h en cours** "
          "(avant le seuil de pause) : un quart pour *Bas budget*, la moitié pour *Budget moyen*, tout le restant pour *Budget "
-         "élevé*. Il se **renouvelle à chaque nouvelle session** ; *Max abonnement* n'a pas de limite et enchaîne les "
+         "élevé*. Il se **renouvelle à chaque nouvelle période de 5 h** ; *Max abonnement* n'a pas de limite et enchaîne les "
          "périodes de 5 h jusqu'aux limites ;\n"
          "- **API à la carte** : le budget est en dollars ;\n"
          "- le type est **détecté automatiquement** (*Objectif et budget › Type de budget* pour l'imposer) ;\n"

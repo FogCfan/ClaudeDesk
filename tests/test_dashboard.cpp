@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "ui/SliderText.h"
 #include "app/DashModel.h"
 
 using app::DashQueue;
@@ -514,4 +515,13 @@ TEST_CASE("objectif : relecture des réglages, anciens fichiers compris") {
     CHECK_FALSE(back.settings.suggest);
     CHECK_FALSE(back.settings.nextObjective);
     CHECK(back.settings.runObjective() == "Préparé");
+}
+
+TEST_CASE("curseurs : la place de la valeur ne dépend pas des chiffres, la largeur demandée couvre barre et valeur") {
+    CHECK(ui::sliderMeasureText("11 % du restant") == ui::sliderMeasureText("50 % du restant"));
+    CHECK(ui::sliderMeasureText("sans limite") == "sans limite");
+    CHECK(ui::sliderBarWidth(200.0f, 40.0f, 6.0f, 30.0f) == 154.0f);
+    CHECK(ui::sliderBarWidth(60.0f, 80.0f, 6.0f, 30.0f) == 30.0f);  // place manquante : barre minimale
+    CHECK(ui::sliderValueFits(200.0f, 40.0f, 6.0f, 30.0f));
+    CHECK_FALSE(ui::sliderValueFits(60.0f, 80.0f, 6.0f, 30.0f));  // la valeur passe alors sous la barre
 }

@@ -476,6 +476,23 @@ std::string effortName(const std::string& v) {
         if (v == c.value) return c.label;
     return v;
 }
+// « réflexion » est féminin : les libellés d'effortChoices() (masculins) ne conviennent pas ici.
+std::string reflection(const std::string& v) {
+    static const std::pair<std::string_view, const char*> words[] = {
+        {"", "par défaut"}, {"low", "faible"},           {"medium", "moyenne"},
+        {"high", "élevée"}, {"xhigh", "très élevée"},    {"max", "maximale"}};
+    for (auto& [value, word] : words)
+        if (v == value) return std::string("réflexion ") + word;
+    return "réflexion " + effortName(v);
+}
+// « agents : Sonnet, réflexion moyenne » ; vide si rien ne diffère du défaut.
+std::string modelAndEffort(const char* who, const std::string& model, bool showModel, const std::string& effort,
+                           bool showEffort) {
+    Parts p;
+    if (showModel) p.push_back(modelName(model));
+    if (showEffort) p.push_back(reflection(effort));
+    return p.empty() ? std::string() : who + std::string(" : ") + join(p);
+}
 std::string modeName(const std::string& v) {
     for (auto& c : claude::permissionModeChoices())
         if (v == c.value) return c.label;
@@ -516,13 +533,17 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
                     std::sort(a.begin(), a.end()), std::sort(b.begin(), b.end()), a != b) {
                     Parts names;
                     for (auto& m : s.allowedModels) names.push_back(modelName(m));
-                    p.push_back(join(names, " + ") + " seuls");
+                    p.push_back(join(names));
                 }
-                add(s.maxEffort != d.maxEffort, "réflexion au plus " + effortName(s.maxEffort));
-                add(s.defaultWorkerModel != d.defaultWorkerModel, "agents " + modelName(s.defaultWorkerModel));
-                add(s.defaultWorkerEffort != d.defaultWorkerEffort, "réflexion des agents " + effortName(s.defaultWorkerEffort));
-                add(s.brainModel != d.brainModel, "orchestrateur " + modelName(s.brainModel));
-                add(s.brainEffort != d.brainEffort, "réflexion de l'orchestrateur " + effortName(s.brainEffort));
+                add(s.maxEffort != d.maxEffort, s.maxEffort.empty() ? std::string("réflexion libre")
+                                                                     : reflection(s.maxEffort) + " au plus");
+                const std::string agents =
+                    modelAndEffort("agents", s.defaultWorkerModel, s.defaultWorkerModel != d.defaultWorkerModel,
+                                   s.defaultWorkerEffort, s.defaultWorkerEffort != d.defaultWorkerEffort);
+                add(!agents.empty(), agents);
+                const std::string brain = modelAndEffort("orchestrateur", s.brainModel, s.brainModel != d.brainModel,
+                                                         s.brainEffort, s.brainEffort != d.brainEffort);
+                add(!brain.empty(), brain);
                 toggle(s.brainSelfModel, d.brainSelfModel, "modèle selon la phase", "modèle fixe");
             }
             break;
@@ -638,6 +659,8 @@ std::string summary(const claude::OrchestratorSettings& s, const claude::LocalLl
     Parts all;
     for (Sub sub : subs)
         for (auto& x : changes(s, llm, g, sub, subscription)) all.push_back(x);
+    // Modèles : les parties contiennent elles-mêmes des virgules.
+    if (g == Group::Models && !all.empty()) return join(all, " · ");
     return orDefault(all);
 }
 

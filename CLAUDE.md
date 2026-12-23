@@ -65,7 +65,7 @@ La capture ne contient que la fenêtre ; la lire ensuite pour vérifier. Pour te
 - Peu de texte à l'écran, le détail dans les infobulles ou replié (`TreeNode` « Détails »). Pas de compteur à 0.
 - Survols neutres ; l'orange (`pal.accent`) est réservé à la sélection et à l'action principale.
 - Composants communs (`ui/Theme.h`) : `usageBar` (barre fine, valeur À CÔTÉ — jamais par-dessus le remplissage),
-  `ringGauge`, `miniRing`, `meterRow`, `levelColor`, `chip` (bouton plat, cadre au survol : actions secondaires),
+  `ringGauge`, `miniRing`, `meterRow`, `levelColor`, `sliderInt`/`sliderFloat` (valeur à droite), `chip` (bouton plat, cadre au survol : actions secondaires),
   `segmented` (choix exclusifs en boutons, à la place des boutons radio), `checkboxWrapped` (libellé qui passe à la
   ligne au lieu d'être coupé), `shortPath`, `helpMarker` (petit « ? » cerclé) ; cartes de choix
   `SelectCard`/`drawSelectCard` (ConfigPanel.cpp, modèles et modes). Densité « compacte » : `Settings::compactUi`.

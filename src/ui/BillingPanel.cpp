@@ -264,7 +264,7 @@ void App::drawApiCreditSection() {
         ImGui::TextUnformatted("Avertir à");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 8));
-        ImGui::SliderInt("##alertpct", &lim.alertPct, 50, 100, "%d %%");
+        ui::sliderInt("##alertpct", &lim.alertPct, 50, 100, "%d %%");
         ui::checkboxWrapped("Limite atteinte : demander confirmation avant chaque envoi", &lim.block,
                             "Le message attend votre choix (envoyer quand même, passer à l'abonnement…) et\n"
                             "l'orchestrateur se met en pause. Décoché : simple avertissement.");

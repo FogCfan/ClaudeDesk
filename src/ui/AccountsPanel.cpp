@@ -1031,7 +1031,7 @@ void App::drawAccountEditor() {
         changed = true;
     if (ui::checkboxWrapped("Proposé pour les conversations manuelles", &a.allowChat)) changed = true;
     ImGui::SetNextItemWidth(fs * 8);
-    if (ImGui::SliderInt("Priorité", &a.priority, 0, 100, "%d")) changed = true;
+    if (ui::sliderInt("Priorité", &a.priority, 0, 100, "%d")) changed = true;
     ui::sideNote("0 = choisi d'abord parmi les comptes de même formule.");
     ImGui::SetNextItemWidth(field);
     if (ImGui::InputTextWithHint("Note", "facultatif", &a.note)) changed = true;
@@ -1151,7 +1151,7 @@ void App::drawSubscriptions(float width) {
                 changed = true;
             }
             ImGui::SetNextItemWidth(fs * 6);
-            if (ImGui::SliderInt("Jour de prélèvement", &s.billingDay, 1, 28)) changed = true;
+            if (ui::sliderInt("Jour de prélèvement", &s.billingDay, 1, 28)) changed = true;
             int st = (int)s.status;
             static const char* sts[] = {"Actif", "Essai", "En pause", "Résilié"};
             if (ui::segmented("##status", &st, sts, 4)) {
@@ -1243,13 +1243,13 @@ void App::drawRoutingSettings(float width) {
     changed |= ui::checkboxWrapped("Plusieurs comptes Claude : le moins entamé d'abord", &p.balanceClaude);
     float reserve = (float)p.reserve * 100, ceil = (float)p.claudeCeiling * 100;
     ImGui::SetNextItemWidth(fs * 10);
-    if (ImGui::SliderFloat("Réserve sur les forfaits du jour", &reserve, 0, 50, "%.0f %%")) {
+    if (ui::sliderFloat("Réserve sur les forfaits du jour", &reserve, 0, 50, "%.0f %%")) {
         p.reserve = reserve / 100.0;
         changed = true;
     }
     ui::sideNote("On s'arrête avant le bout du forfait d'un compte gratuit.");
     ImGui::SetNextItemWidth(fs * 10);
-    if (ImGui::SliderFloat("Usage max d'un compte Claude (limite de 5 h)", &ceil, 30, 100, "%.0f %%")) {
+    if (ui::sliderFloat("Usage max d'un compte Claude (limite de 5 h)", &ceil, 30, 100, "%.0f %%")) {
         p.claudeCeiling = ceil / 100.0;
         changed = true;
     }

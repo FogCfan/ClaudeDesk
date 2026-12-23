@@ -1477,9 +1477,9 @@ std::string budgetPresetSummary(BudgetPreset p, bool subscription, double remain
     const PresetValues& v = presetValues(p);
     std::string first;
     if (subscription) {
-        if (v.share <= 0) first = "Sans limite : enchaîne les sessions de 5 h (pause à " + pct(v.pause5h) + ")";
-        else if (v.share >= 1.0) first = "Tout ce qui reste dans la session";
-        else first = pct(v.share) + " de ce qui reste sur la limite de 5 h";
+        if (v.share <= 0) first = "Sans limite : continue d'une période de 5 h à la suivante (pause à " + pct(v.pause5h) + ")";
+        else if (v.share >= 1.0) first = "Tout ce qui reste (limite de 5 h)";
+        else first = pct(v.share) + " de ce qui reste (limite de 5 h)";
         if (v.share > 0 && remaining >= 0) first += " (≈ " + pct(v.share * remaining) + " de la limite de 5 h)";
     } else
         first = util::formatUsd(v.usd) + " maximum";
@@ -1629,7 +1629,7 @@ std::string budgetCustomSummary(const OrchestratorSettings& s, bool subscription
         if (s.toleranceEnd > s.budgetEnd + 1e-9) out += " · marge " + pct(std::min(1.0, s.toleranceEnd));
         return out + " · " + cap;
     }
-    std::string out = pct(s.sessionShare) + " de ce qui reste sur la limite de 5 h";
+    std::string out = pct(s.sessionShare) + " de ce qui reste (limite de 5 h)";
     if (used >= 0) {
         const double ceiling = s.usagePause > 0 ? s.usagePause : 1.0;
         out += " (≈ " + pct(s.sessionShare * std::max(0.0, ceiling - used)) + " au total)";
@@ -4314,7 +4314,7 @@ void Orchestrator::limitReached(OrchestratorHost& h, const std::string& win) {
     if (state != OrchState::UsagePause) resumeState_ = state;
     state = OrchState::UsagePause;
     usageWindow_ = win;
-    std::string w = win == "seven_day" ? "quota hebdomadaire" : "session de 5 h";
+    std::string w = win == "seven_day" ? "quota hebdomadaire" : "limite de 5 h";
     pauseDeadline = limitUntil_;  // réinitialisation inconnue : nouvel essai dans 10 min, décomptés aussi
     pauseReason = "limite du compte atteinte (" + w + ") : reprise automatique dans " + kRemaining;
     changed = true;
@@ -4456,7 +4456,7 @@ bool Orchestrator::usageOk(OrchestratorHost& h) {
             if (state != OrchState::UsagePause) resumeState_ = state;
             state = OrchState::UsagePause;
             usageWindow_ = win;
-            std::string w = std::string(win) == "five_hour" ? "fenêtre de 5 h" : "quota hebdomadaire";
+            std::string w = std::string(win) == "five_hour" ? "limite de 5 h" : "quota hebdomadaire";
             pauseDeadline = r > h.now() ? r : 0;
             pauseReason = w + " à " + pct(u) + " (limite " + pct(limit) + ") : reprise automatique à sa réinitialisation" +
                           (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());

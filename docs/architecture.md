@@ -504,6 +504,7 @@ s'enregistrent seules (`App::autosaveSettings`, comparaison de `Settings::dump()
   `ui::pushAccentButton` (fond `accentFill`, texte `onAccent`). Une zone de mise en page (`BeginChild`) porte
   `ImGuiChildFlags_NavFlattened`, sinon Tab n'y entre pas. Couleurs : `ui/ThemeColors.h`, contrastes vérifiés par
   `tests/test_theme.cpp`.
+- Curseurs : `ui::sliderInt` / `ui::sliderFloat` (jamais ceux d’ImGui) : valeur à droite de la barre, place fixe (`SliderText.h`), largeur demandée = barre + valeur ; `IsItemHovered` & co. visent la barre.
 - Zones redimensionnables : `ui::splitter` (Theme.h ; glisser, double-clic = taille par défaut), tailles en fractions
 dans Settings (page Orchestrateur : `orchLeftFrac`).
 - Page Orchestrateur au repos (avant le départ, `drawOrchestratorRest`) : choix du projet, objectif, budget (« Détail »

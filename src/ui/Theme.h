@@ -52,6 +52,17 @@ void sideNote(const char* text);
 // Barre de progression colorée selon le seuil.
 // `animId` non nul : le remplissage glisse en douceur vers la valeur.
 // Style épuré : barre fine, valeur écrite À CÔTÉ (jamais par-dessus le remplissage).
+// Curseurs : mêmes paramètres qu'ImGui, mais la valeur est écrite à droite de la barre, jamais dessous la poignée.
+// La largeur demandée couvre barre + valeur ; IsItemHovered & co. visent toujours la barre.
+struct SliderExtra {
+    const char* special = nullptr;  // texte d'un état particulier (« aucune »), place toujours réservée
+    bool show = false;              // cet état est actif : il remplace le nombre
+    bool valueElsewhere = false;    // le nombre est déjà affiché à côté : ne pas le répéter
+};
+bool sliderInt(const char* label, int* v, int lo, int hi, const char* format = "%d", ImGuiSliderFlags flags = 0,
+               const SliderExtra& extra = {});
+bool sliderFloat(const char* label, float* v, float lo, float hi, const char* format = "%.3f",
+                 ImGuiSliderFlags flags = 0, const SliderExtra& extra = {});
 void usageBar(float fraction, const char* overlay, float height = 0, float width = -1, const char* animId = nullptr);
 // Couleur d'un niveau d'usage : vert → orange → rouge.
 ImVec4 levelColor(float fraction);

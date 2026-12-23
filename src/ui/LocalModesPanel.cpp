@@ -285,11 +285,12 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
     }
     if (show("llmContext")) {
         ImGui::SetNextItemWidth(w);
-        ImGui::SliderInt("Contexte d'une tâche", &llm.maxTaskContextTokens, 4000, 48000, "%d jetons");
+        ui::sliderInt("Contexte d'une tâche", &llm.maxTaskContextTokens, 4000, 48000, "%d jetons");
     }
     if (show("llmThinking")) {
         ImGui::SetNextItemWidth(w);
-        ImGui::SliderInt("Réflexion par requête", &llm.thinkingBudget, 0, 16000, llm.thinkingBudget == 0 ? "désactivée" : "%d jetons");
+        ui::sliderInt("Réflexion par requête", &llm.thinkingBudget, 0, 16000, "%d jetons", 0,
+                      {"désactivée", llm.thinkingBudget == 0});
         ImGui::SameLine();
         ui::helpMarker("Sans limite, Qwen remplit son contexte de réflexion (mesuré dans le benchmark) : 8 000 jetons\n"
                        "laissent la place d'écrire le code.");
@@ -337,7 +338,7 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
         if (show("slowRate")) {
             int rate = (int)std::lround(lm.slow.minLocalSuccessRate * 100);
             ImGui::SetNextItemWidth(w);
-            if (ImGui::SliderInt("Réussite locale minimale", &rate, 30, 100, "%d %%")) {
+            if (ui::sliderInt("Réussite locale minimale", &rate, 30, 100, "%d %%")) {
                 lm.slow.minLocalSuccessRate = rate / 100.0;
                 o.changed = true;
             }
@@ -345,7 +346,7 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
         if (show("slowdown")) {
             float slow = (float)lm.slow.maxSlowdown;
             ImGui::SetNextItemWidth(w);
-            if (ImGui::SliderFloat("Ralentissement maximal", &slow, 1.0f, 4.0f, "× %.1f")) {
+            if (ui::sliderFloat("Ralentissement maximal", &slow, 1.0f, 4.0f, "× %.1f")) {
                 lm.slow.maxSlowdown = slow;
                 o.changed = true;
             }
@@ -354,7 +355,7 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
         }
         if (show("slowAttempts")) {
             ImGui::SetNextItemWidth(w);
-            ch(ImGui::SliderInt("Tentatives locales", &lm.slow.localAttempts, 1, 4));
+            ch(ui::sliderInt("Tentatives locales", &lm.slow.localAttempts, 1, 4));
         }
         if (show("slowReviewer")) {
             ImGui::SetNextItemWidth(w);
@@ -368,7 +369,7 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
         if (show("target")) {
             int target = (int)std::lround(p.targetUsagePct);
             ImGui::SetNextItemWidth(w);
-            if (ImGui::SliderInt("Usage visé", &target, 20, 100, "%d %% de la limite de 5 h")) {
+            if (ui::sliderInt("Usage visé", &target, 20, 100, "%d %% de la limite de 5 h")) {
                 p.targetUsagePct = target;
                 o.changed = true;
             }
@@ -391,19 +392,19 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
         }
         float margin = (float)p.safetyMarginPct, reserve = (float)p.orchestratorReservePct;
         ImGui::SetNextItemWidth(w);
-        if (show("margin") && ImGui::SliderFloat("Marge de sécurité", &margin, 0, 10, "%.0f points")) {
+        if (show("margin") && ui::sliderFloat("Marge de sécurité", &margin, 0, 10, "%.0f points")) {
             p.safetyMarginPct = margin;
             o.changed = true;
         }
         ImGui::SetNextItemWidth(w);
-        if (show("reserve") && ImGui::SliderFloat("Réserve de l'orchestrateur", &reserve, 0, 20, "%.0f points")) {
+        if (show("reserve") && ui::sliderFloat("Réserve de l'orchestrateur", &reserve, 0, 20, "%.0f points")) {
             p.orchestratorReservePct = reserve;
             o.changed = true;
         }
         if (show("weeklyGuard")) {
             int guard = p.weeklyLimitGuardPct < 0 ? 0 : (int)std::lround(p.weeklyLimitGuardPct);
             ImGui::SetNextItemWidth(w);
-            if (ImGui::SliderInt("Garde hebdomadaire", &guard, 0, 100, guard == 0 ? "aucune" : "%d %%")) {
+            if (ui::sliderInt("Garde hebdomadaire", &guard, 0, 100, "%d %%", 0, {"aucune", guard == 0})) {
                 p.weeklyLimitGuardPct = guard == 0 ? -1 : guard;
                 o.changed = true;
             }
@@ -415,7 +416,7 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
             ImGui::SameLine();
             ui::helpMarker("Chaque tentative Claude est vérifiée comme les tentatives locales (tests figés et cachés).\n"
                            "Claude n'est sollicité que si le pilote l'autorise (sous la courbe) ; sinon la tâche tente\n"
-                           "encore en local, puis attend la réinitialisation de la session.");
+                           "encore en local, puis attend la réinitialisation de la limite de 5 h.");
         }
     }
 

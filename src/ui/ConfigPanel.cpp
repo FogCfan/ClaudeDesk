@@ -1027,7 +1027,7 @@ void App::drawConfigGeneral() {
         ImGui::TextUnformatted("Sauvegarde des conversations");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 8));
-        ImGui::SliderInt("##autosave", &settings_.autosaveSeconds, 1, 60, "toutes les %d s");
+        ui::sliderInt("##autosave", &settings_.autosaveSeconds, 1, 60, "toutes les %d s");
     }
 
     ImGui::Spacing();
@@ -1108,12 +1108,12 @@ void App::drawConfigAppearance() {
         fontFamilyReloadPending_ = true;
     }
     row("Taille");
-    if (ImGui::SliderFloat("##fontsize", &settings_.fontSize, 11, 32, "%.0f px")) {
+    if (ui::sliderFloat("##fontsize", &settings_.fontSize, 11, 32, "%.0f px")) {
         ImGui::GetStyle().FontSizeBase = settings_.fontSize;
         for (auto& o : open_) o->cache.clear();
     }
     row("Épaisseur");
-    if (ImGui::SliderFloat("##fontweight", &settings_.fontWeight, 0.8f, 1.8f, "%.1f")) fontFamilyReloadPending_ = true;
+    if (ui::sliderFloat("##fontweight", &settings_.fontWeight, 0.8f, 1.8f, "%.1f")) fontFamilyReloadPending_ = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Épaissit les traits fins : texte plus dense et plus net sur fond sombre.");
     {
         const int order[] = {3, 0, 1, 2};
@@ -1160,7 +1160,7 @@ void App::drawConfigPerformance() {
         ui::segmented("##fps", &settings_.fpsMode, fps, 3);
         if (settings_.fpsMode == 1) {
             ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 10));
-            ImGui::SliderInt("##cap", &settings_.fpsCap, 30, 480, "%d images/s");
+            ui::sliderInt("##cap", &settings_.fpsCap, 30, 480, "%d images/s");
         }
         ui::checkboxWrapped("Ne redessiner qu'en cas d'activité", &settings_.ecoIdle,
                             "Au repos, l'interface attend vos actions au lieu de redessiner en continu.");
@@ -1168,7 +1168,7 @@ void App::drawConfigPerformance() {
         if (settings_.ecoBackground) {
             ImGui::Indent();
             ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 10));
-            ImGui::SliderInt("##bgfps", &settings_.backgroundFps, 5, 60, "%d images/s");
+            ui::sliderInt("##bgfps", &settings_.backgroundFps, 5, 60, "%d images/s");
             ImGui::Unindent();
         }
         ui::checkboxWrapped("Afficher les images/s dans la barre d'état", &settings_.showFps);
@@ -1178,7 +1178,7 @@ void App::drawConfigPerformance() {
         ui::checkboxWrapped("Animations", &settings_.animations);
         ImGui::BeginDisabled(!settings_.animations);
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 10));
-        ImGui::SliderFloat("##animspeed", &settings_.animSpeed, 0.5f, 2.0f, "vitesse x %.2f");
+        ui::sliderFloat("##animspeed", &settings_.animSpeed, 0.5f, 2.0f, "vitesse x %.2f");
         ui::checkboxWrapped("Défilement fluide", &settings_.smoothScroll);
         ui::checkboxWrapped("Halos lumineux (cartes actives, visite guidée)", &settings_.glowEffects);
         ImGui::EndDisabled();

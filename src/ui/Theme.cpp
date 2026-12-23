@@ -8,6 +8,7 @@
 
 #include "ui/Anim.h"
 #include "imgui_internal.h"
+#include "ui/SliderText.h"
 
 namespace ui {
 
@@ -227,6 +228,76 @@ void sameLineIfFits(float w) {
     ImGui::SameLine();
     // NewLine juste après SameLine annule ce dernier : l'élément suivant repart au début de la ligne d'en dessous.
     if (ImGui::GetContentRegionAvail().x < w) ImGui::NewLine();
+}
+
+namespace {
+bool sliderValue(const char* label, ImGuiDataType type, void* v, const void* lo, const void* hi, const char* format,
+                 ImGuiSliderFlags flags, const SliderExtra& extra) {
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    const char* shown = extra.special && extra.show ? extra.special : format;
+    if (window->SkipItems) return ImGui::SliderScalar(label, type, v, lo, hi, shown, flags);
+
+    float valueW = 0;
+    auto reserve = [&](const char* fmt, const void* p) {
+        char buf[96];
+        ImGui::DataTypeFormatString(buf, sizeof buf, type, p, fmt);
+        valueW = std::max(valueW, ImGui::CalcTextSize(sliderMeasureText(buf).c_str()).x);
+    };
+    if (!extra.valueElsewhere)
+        for (const void* p : {lo, hi, (const void*)v}) reserve(format, p);
+    if (extra.special) reserve(extra.special, v);
+
+    const float gap = g.Style.ItemInnerSpacing.x;
+    const float total = ImGui::CalcItemWidth();
+    const float minBar = ImGui::GetFontSize() * 3.0f;
+    const bool below = !sliderValueFits(total, valueW, gap, minBar);  // trop étroit : la valeur passe dessous
+    const float barW = below ? total : sliderBarWidth(total, valueW, gap, minBar);
+    const float labelW = ImGui::CalcTextSize(label, nullptr, true).x;
+    const ImVec2 pos = window->DC.CursorPos;
+    // Le texte d'ImGui (dans la barre, et le libellé collé à elle) est masqué ; celui de la saisie au clavier reste.
+    const float m = std::max(0.0f, gap - 1.0f);
+    const bool typing = ImGui::TempInputIsActive(window->GetID(label));
+    ImGui::PushClipRect(ImVec2(pos.x - m, pos.y - m), ImVec2(pos.x + barW + m, pos.y + ImGui::GetFrameHeight() + m), true);
+    if (!typing) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
+    ImGui::SetNextItemWidth(barW);
+    const bool changed = ImGui::SliderScalar(label, type, v, lo, hi, shown, flags);
+    if (!typing) ImGui::PopStyleColor();
+    ImGui::PopClipRect();
+
+    const ImGuiLastItemData item = g.LastItemData;  // le curseur reste le « dernier élément »
+    // item.Rect comprend le libellé masqué : la barre se termine à pos.x + barW.
+    const float y = pos.y + g.Style.FramePadding.y;
+    char buf[96] = "";
+    if (extra.special && extra.show)
+        ImGui::DataTypeFormatString(buf, sizeof buf, type, v, extra.special);
+    else if (!extra.valueElsewhere)
+        ImGui::DataTypeFormatString(buf, sizeof buf, type, v, format);
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    if (labelW > 0)
+        window->DrawList->AddText(ImVec2(pos.x + barW + gap + (below ? 0 : valueW + gap), y), color, label,
+                                  ImGui::FindRenderedTextEnd(label));
+    if (below) {
+        window->DrawList->AddText(ImGui::GetCursorScreenPos(), color, buf);
+        ImGui::Dummy(ImVec2(valueW, ImGui::GetTextLineHeight()));
+    } else {
+        window->DrawList->AddText(ImVec2(pos.x + barW + gap, y), color, buf);
+        ImGui::SameLine(0, 0);
+        ImGui::Dummy(ImVec2(gap + valueW, ImGui::GetFrameHeight()));
+    }
+    g.LastItemData = item;
+    return changed;
+}
+}  // namespace
+
+bool sliderInt(const char* label, int* v, int lo, int hi, const char* format, ImGuiSliderFlags flags,
+               const SliderExtra& extra) {
+    return sliderValue(label, ImGuiDataType_S32, v, &lo, &hi, format, flags, extra);
+}
+
+bool sliderFloat(const char* label, float* v, float lo, float hi, const char* format, ImGuiSliderFlags flags,
+                 const SliderExtra& extra) {
+    return sliderValue(label, ImGuiDataType_Float, v, &lo, &hi, format, flags, extra);
 }
 
 float fitItemWidth(float desired, const char* label) {

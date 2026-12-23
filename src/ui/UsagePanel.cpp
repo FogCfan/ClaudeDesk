@@ -137,10 +137,10 @@ void drawFiveHourHistory(const claude::UsageTracker& u, int64_t nowT) {
             ImGui::BeginTooltip();
             ImGui::Text("%s  (il y a %s)", util::humanWhen(best->time).c_str(), util::humanDuration(nowT - best->time).c_str());
             ImGui::Separator();
-            ImGui::Text("Session 5 h : %d %% utilisé", (int)(best->fiveHour * 100 + 0.5));
+            ImGui::Text("Limite de 5 h : %d %% utilisé", (int)(best->fiveHour * 100 + 0.5));
             ImGui::TextDisabled("Semaine : %d %% utilisé", (int)(best->sevenDay * 100 + 0.5));
             ImGui::Separator();
-            ImGui::TextDisabled("Zone claire : session en cours · pointillés : depuis la dernière mesure");
+            ImGui::TextDisabled("Zone claire : période de 5 h en cours · pointillés : depuis la dernière mesure");
             ImGui::EndTooltip();
         }
     }

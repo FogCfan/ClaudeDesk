@@ -54,5 +54,13 @@ TEST_CASE("réglages : le résumé ne dit que les écarts") {
     s.sessionShare = 0.25;
     CHECK(page::summary(s, llm, page::Group::Goal) == "part 25 %");
     s.allowedModels = {"sonnet", "haiku"};
-    CHECK(page::summary(s, llm, page::Group::Models) == "Sonnet + Haiku seuls");
+    CHECK(page::summary(s, llm, page::Group::Models) == "Sonnet, Haiku");
+    s.allowedModels = {"haiku", "sonnet", "opus"};
+    s.maxEffort = "high";
+    s.defaultWorkerModel = "sonnet";
+    s.defaultWorkerEffort = "medium";
+    const std::string line = page::summary(s, llm, page::Group::Models);
+    CHECK(line.find("réflexion élevée au plus") != std::string::npos);
+    CHECK(line.find("réflexion moyenne") != std::string::npos);
+    CHECK(line.find("Élevé") == std::string::npos);
 }

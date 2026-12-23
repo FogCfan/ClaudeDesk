@@ -1134,12 +1134,12 @@ void App::drawOrchestratorBudgetCard(bool sub, bool withBar) {
                 ImGui::SetTooltip("La limite actuelle (%s) vient d'une relance précédente.\n"
                                   "Revenir à la part normale du niveau : %s de ce qui reste%s.",
                                   pctText(o.sessionAllowance()).c_str(), pctText(o.settings.sessionShare).c_str(),
-                                  room >= 0 ? (", soit ≈ " + pctText(o.settings.sessionShare * room) + " de la fenêtre").c_str() : "");
+                                  room >= 0 ? (", soit ≈ " + pctText(o.settings.sessionShare * room) + " de la limite de 5 h").c_str() : "");
             } else if (spent <= 1e-9) {
                 ImGui::SetTooltip("Rien n'a encore été consommé : le budget prévu (zone bleue) est entier.");
             } else {
                 ImGui::SetTooltip("Remet le compteur à 0 pour prolonger le travail au même niveau.\n"
-                                  "La limite reste la même, sauf s'il reste moins que cela dans la session :\n"
+                                  "La limite reste la même, sauf s'il reste moins que cela sur la limite de 5 h :\n"
                                   "elle est alors ramenée à ce qui reste (abonnement).");
             }
         }
@@ -1186,7 +1186,7 @@ void App::drawOrchestratorBudgetCard(bool sub, bool withBar) {
             double room = std::max(0.0, ceil - u);
             const double alloc = o.allowanceFor(u);
             sessionStat(colW);
-            stat("Alloué pour cette session", "≈ " + pctText(alloc), pal.accent, colW, true);
+            stat("Alloué (limite de 5 h)", "≈ " + pctText(alloc), pal.accent, colW, true);
             if (withBar) {
                 SessionBarEdit e;
                 e.limited = true;
@@ -1194,7 +1194,7 @@ void App::drawOrchestratorBudgetCard(bool sub, bool withBar) {
                 applySessionBarEdit(e, u, alloc, tol);
             }
             if (o.settings.budgetEnd >= 0)
-                ImGui::TextDisabled("Fin du budget fixée à %s de la session (repère déplacé à la main)",
+                ImGui::TextDisabled("Fin du budget fixée à %s de la limite de 5 h (repère déplacé à la main)",
                                     pctText(o.settings.budgetEnd).c_str());
             else
                 ImGui::TextDisabled("%s de ce qui reste avant la limite (%s) · renouvelé à chaque réinitialisation",
@@ -1240,13 +1240,13 @@ void App::drawOrchestratorBudgetCard(bool sub, bool withBar) {
                 // Le message est long et la carte étroite : sans enveloppe, il est coupé au bord.
                 ImGui::PushTextWrapPos(0);
                 ImGui::TextColored(pal.warn,
-                                   "Fin du budget fixée à %s, déjà dépassée par la session (%s) : plus rien n'est "
+                                   "Fin du budget fixée à %s, déjà dépassée par l'usage actuel (%s) : plus rien n'est "
                                    "alloué. Faites glisser le repère bleu vers la droite.",
                                    pctText(o.settings.budgetEnd).c_str(), pctText(u).c_str());
                 ImGui::PopTextWrapPos();
             }
             else if (limited && !capped && o.settings.budgetEnd >= 0)
-                ImGui::TextDisabled("Fin du budget fixée à %s de la session (repère déplacé à la main)",
+                ImGui::TextDisabled("Fin du budget fixée à %s de la limite de 5 h (repère déplacé à la main)",
                                     pctText(o.settings.budgetEnd).c_str());
         }
         if (u < 0 && limited) drawBudgetGauge(f, tol, -1, fs * 0.85f);
@@ -1261,7 +1261,7 @@ void App::drawOrchestratorBudgetCard(bool sub, bool withBar) {
             else if (f >= 1.0)
                 ImGui::TextColored(pal.warn, "Cible atteinte : marge utilisable jusqu'à %s pour terminer proprement.",
                                    sub && o.windowBase >= 0
-                                       ? (pctText(std::min(1.0, o.windowBase + allowance * (1.0 + tol))) + " de la session").c_str()
+                                       ? (pctText(std::min(1.0, o.windowBase + allowance * (1.0 + tol))) + " de la limite de 5 h").c_str()
                                        : pctText(1.0 + tol).c_str());
             else if (f >= 0.75)
                 ImGui::TextColored(ImVec4(0.90f, 0.72f, 0.25f, 1), "Phase finale : l'orchestrateur resserre le périmètre.");
@@ -1561,7 +1561,7 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
         int h = handle != HNone ? handle : hoverHandle;
         ImGui::BeginTooltip();
         if (h == HBudget)
-            ImGui::TextColored(planned, "Fin du budget : %s de la session (budget %s)",
+            ImGui::TextColored(planned, "Fin du budget : %s de la limite de 5 h (budget %s)",
                                pctOf(iEnd).c_str(), pctOf(iBudget).c_str());
         else if (h == HTol)
             ImGui::TextColored(pal.warn, "Fin de la marge : %s de la limite de 5 h", pctOf(iTolEnd).c_str());
@@ -1582,7 +1582,7 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
             ImGui::TextColored(oc, "Consommé par l'orchestration : %s (sur un budget de %s).", pctOf(iSpent).c_str(),
                                pctOf(iBudget).c_str());
         else if (allowance > 0 && v < zoneEnd)
-            ImGui::TextColored(planned, "Reste du budget de l'orchestration : %s, jusqu'à %s de la session.",
+            ImGui::TextColored(planned, "Reste du budget de l'orchestration : %s, jusqu'à %s de la limite de 5 h.",
                                pctOf(iLeft).c_str(), pctOf(iEnd).c_str());
         else if (allowance > 0 && tol > 0 && v < tolEnd)
             ImGui::TextColored(pal.warn, "Marge : jusqu'à %s pour finir proprement plutôt que de bâcler la fin.",
@@ -1592,7 +1592,7 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
                                         "réinitialisation.",
                                pctText(ceiling).c_str());
         else
-            ImGui::TextDisabled("Libre dans la session (hors budget de l'orchestration).");
+            ImGui::TextDisabled("Libre sur la limite de 5 h (hors budget de l'orchestration).");
         ImGui::Separator();
         ImGui::TextDisabled("Limite de 5 h de votre abonnement : %s utilisés sur 100 %%.", pctOf(iUsed).c_str());
         ImGui::EndTooltip();
@@ -1681,8 +1681,8 @@ bool App::drawBudgetCustom(claude::OrchestratorSettings& s, const claude::Orches
     if (!claude::Orchestrator::resolveSubscription(s, subscriptionBilling())) {
         float usd = (float)s.maxCostUsd;
         row("Montant maximal");
-        if (ImGui::SliderFloat("##usd", &usd, 0.0f, std::max(200.0f, usd), usd <= 0 ? "sans limite" : "%.2f $",
-                               ImGuiSliderFlags_AlwaysClamp)) {
+        if (ui::sliderFloat("##usd", &usd, 0.0f, std::max(200.0f, usd), "%.2f $", ImGuiSliderFlags_AlwaysClamp,
+                            {"sans limite", usd <= 0, true})) {
             s.maxCostUsd = usd;
             changed = true;
         }
@@ -1723,10 +1723,10 @@ bool App::drawBudgetCustom(claude::OrchestratorSettings& s, const claude::Orches
         // Curseurs : mêmes valeurs que les repères, en % de la fenêtre de 5 h.
         const double others = std::max(0.0, u - spent);
         const double zoneEnd = others + allowance, tolEnd = others + allowance * (1.0 + tol);
-        auto marker = [&](const char* name, const char* id, claude::BudgetMarker which, double value, const char* format) {
+        auto marker = [&](const char* name, const char* id, claude::BudgetMarker which, double value, bool unlimited) {
             int v = (int)std::lround(std::clamp(value, 0.0, 1.0) * 100);
             row(name);
-            if (ImGui::SliderInt(id, &v, 0, 100, format, ImGuiSliderFlags_AlwaysClamp)) {
+            if (ui::sliderInt(id, &v, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp, {"sans limite", unlimited})) {
                 const auto m = claude::moveBudgetMarker(which, v / 100.0, u, others, zoneEnd, tolEnd, ceiling,
                                                         allowance > 0);
                 claude::applyBudgetMarkers(s, m, others, base, allowance, tol);
@@ -1735,16 +1735,15 @@ bool App::drawBudgetCustom(claude::OrchestratorSettings& s, const claude::Orches
             track();
         };
         if (u >= 0) {
-            marker("Fin du budget", "##fin", claude::BudgetMarker::Budget, limited ? zoneEnd : 0.0,
-                   limited ? "%d %%" : "sans limite");
-            if (allowance > 0) marker("Fin de la marge", "##tol", claude::BudgetMarker::Tolerance, tolEnd, "%d %%");
-            marker("Pause", "##plafond", claude::BudgetMarker::Ceiling, ceiling, "%d %%");
+            marker("Fin du budget", "##fin", claude::BudgetMarker::Budget, limited ? zoneEnd : 0.0, !limited);
+            if (allowance > 0) marker("Fin de la marge", "##tol", claude::BudgetMarker::Tolerance, tolEnd, false);
+            marker("Pause", "##plafond", claude::BudgetMarker::Ceiling, ceiling, false);
         } else {
             // Sans mesure, pas de position dans la session : la part et le plafond seulement.
             int share = (int)std::lround(s.sessionShare * 100);
             row("Part du restant");
-            if (ImGui::SliderInt("##part", &share, 0, 100, share == 0 ? "sans limite" : "%d %%",
-                                 ImGuiSliderFlags_AlwaysClamp)) {
+            if (ui::sliderInt("##part", &share, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp,
+                              {"sans limite", share == 0})) {
                 s.sessionShare = share / 100.0;
                 s.budgetEnd = s.toleranceEnd = -1;
                 changed = true;
@@ -1752,7 +1751,7 @@ bool App::drawBudgetCustom(claude::OrchestratorSettings& s, const claude::Orches
             track();
             int cap = (int)std::lround(ceiling * 100);
             row("Pause");
-            if (ImGui::SliderInt("##plafond", &cap, 1, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp)) {
+            if (ui::sliderInt("##plafond", &cap, 1, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp)) {
                 s.usagePause = cap / 100.0;
                 changed = true;
             }
@@ -2170,7 +2169,7 @@ void App::drawOrchestratorRest() {
     const char* detail = orchBudgetOpen_ ? "Détail ▴###restbudget" : "Détail ▾###restbudget";
     ui::sameLineIfFits(ui::buttonWidth("Détail ▾"));
     if (ui::chip(detail)) orchBudgetOpen_ = !orchBudgetOpen_;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Limite, repères de la session, équivalent API.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Limite de 5 h, repères, équivalent API.");
     if (const std::string hint = budgetHint(shown, custom); !hint.empty()) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
         ImGui::TextDisabled("%s", hint.c_str());
@@ -2220,13 +2219,17 @@ void App::drawOrchestratorRest() {
     for (auto [g, title] : {std::pair{page::Group::Goal, "Objectif et budget"}, std::pair{page::Group::Models, "Modèles"},
                             std::pair{page::Group::Exec, "Exécution"}, std::pair{page::Group::Economy, "Économie"}}) {
         const std::string sum = page::summary(shownSettings, settings_.localLlm, g, sub);
-        if (sum != "tout est au défaut") changes += (changes.empty() ? "" : " · ") + std::string(title) + " : " + sum;
+        if (sum == "tout est au défaut") continue;
+        // Les modèles se nomment d'eux-mêmes : pas de titre devant.
+        changes += (changes.empty() ? "" : " · ") + (g == page::Group::Models ? sum : std::string(title) + " : " + sum);
     }
     ImGui::AlignTextToFramePadding();
     heading("Réglages");
     ImGui::SameLine(0, fs);
-    oneLine(changes.empty() ? "tout est au défaut" : changes,
-            width - ImGui::GetCursorPosX() - ui::buttonWidth("Modifier") - fs);
+    // En entier, quitte à passer à la ligne : aucun réglage coupé.
+    ImGui::PushTextWrapPos(std::max(ImGui::GetCursorPosX() + fs * 8, width - ui::buttonWidth("Modifier") - fs));
+    ImGui::TextDisabled("%s", changes.empty() ? "tout est au défaut" : changes.c_str());
+    ImGui::PopTextWrapPos();
     ImGui::SameLine();
     if (ui::chip("Modifier", &pal.link)) orchSettingsTab_ = 0;
 
@@ -2317,7 +2320,7 @@ void App::drawOrchestratorPauseNote() {
         saveOrchestrator();
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Relance l'orchestrateur tout de suite avec son plan de reprise, sans attendre la session suivante.");
+        ImGui::SetTooltip("Relance l'orchestrateur tout de suite avec son plan de reprise, sans attendre la réinitialisation de la limite de 5 h.");
     ImGui::SameLine();
     if (ImGui::Button("Voir la discussion")) openOrchestratorPage(true);
     ImGui::EndChild();
@@ -2628,7 +2631,7 @@ void App::drawOrchestratorSettings() {
                                             pctText(o.settings.sessionShare * rem).c_str(), pctText(o.settings.sessionShare).c_str(),
                                             pctText(rem).c_str());
                     else
-                        ImGui::TextDisabled("Sans limite : l'orchestration enchaîne les sessions, en pause à %s de chaque fenêtre.",
+                        ImGui::TextDisabled("Sans limite : l'orchestration continue d'une période de 5 h à la suivante, en pause à %s de la limite.",
                                             pctText(o.settings.usagePause).c_str());
                 } else if (subNow) {
                     ImGui::TextDisabled("Votre forfait sera mesuré dès la première réponse de Claude.");
@@ -2661,7 +2664,7 @@ void App::drawOrchestratorSettings() {
                     ImGui::TextUnformatted("Part de ce qui reste (limite de 5 h)");
                     int share = (int)std::lround(o.settings.sessionShare * 100);
                     ImGui::SetNextItemWidth(-1);
-                    if (ImGui::SliderInt("##share", &share, 0, 100, share == 0 ? "sans limite" : "%d %% du restant")) {
+                    if (ui::sliderInt("##share", &share, 0, 100, "%d %%", 0, {"sans limite", share == 0})) {
                         o.settings.sessionShare = share / 100.0;
                         o.settings.budgetEnd = o.settings.toleranceEnd = -1;  // la part remplace les repères ancrés
                         o.changed = true;
@@ -2705,7 +2708,7 @@ void App::drawOrchestratorSettings() {
                 if (show("usagePause")) {
                     int p5 = (int)std::lround(o.settings.usagePause * 100);
                     ImGui::SetNextItemWidth(w);
-                    if (ImGui::SliderInt("Pause sur la limite de 5 h", &p5, 0, 100, p5 == 0 ? "aucune" : "%d %%")) {
+                    if (ui::sliderInt("Pause sur la limite de 5 h", &p5, 0, 100, "%d %%", 0, {"aucune", p5 == 0})) {
                         o.settings.usagePause = p5 / 100.0;
                         o.changed = true;
                     }
@@ -2714,7 +2717,7 @@ void App::drawOrchestratorSettings() {
                 if (show("weeklyPause")) {
                     int p7 = (int)std::lround(o.settings.weeklyPause * 100);
                     ImGui::SetNextItemWidth(w);
-                    if (ImGui::SliderInt("Pause sur la semaine", &p7, 0, 100, p7 == 0 ? "aucune" : "%d %%")) {
+                    if (ui::sliderInt("Pause sur la semaine", &p7, 0, 100, "%d %%", 0, {"aucune", p7 == 0})) {
                         o.settings.weeklyPause = p7 / 100.0;
                         o.changed = true;
                     }
@@ -2742,7 +2745,7 @@ void App::drawOrchestratorSettings() {
             if (show("tolerance")) {
                 int tolPct = (int)std::lround(o.settings.budgetTolerance * 100);
                 ImGui::SetNextItemWidth(w);
-                if (ImGui::SliderInt("Marge de dépassement", &tolPct, 0, 50, tolPct == 0 ? "aucune" : "+%d %%")) {
+                if (ui::sliderInt("Marge de dépassement", &tolPct, 0, 50, "+%d %%", 0, {"aucune", tolPct == 0})) {
                     o.settings.budgetTolerance = tolPct / 100.0;
                     o.settings.toleranceEnd = -1;  // tolérance en part du budget (la fin du budget reste ancrée)
                     o.changed = true;
@@ -2891,7 +2894,7 @@ void App::drawOrchestratorSettings() {
             if (section("team", "Équipe", page::Sub::Team)) {
                 if (show("maxParallel")) {
                     ImGui::SetNextItemWidth(w);
-                    changedIf(ImGui::SliderInt("Agents en parallèle", &o.settings.maxParallel, 1, 6));
+                    changedIf(ui::sliderInt("Agents en parallèle", &o.settings.maxParallel, 1, 6));
                 }
                 if (show("newAgents")) {
                     changedIf(ImGui::Checkbox("L'orchestrateur peut proposer de nouveaux agents", &o.settings.allowNewAgents));
@@ -2946,7 +2949,7 @@ void App::drawOrchestratorSettings() {
                             ImGui::PopTextWrapPos();
                             changedIf(ImGui::Checkbox("L'orchestrateur peut en proposer (avec votre accord)", &o.settings.allowSuperAgents));
                             ImGui::SetNextItemWidth(ui::fitItemWidth(160));
-                            if (ImGui::SliderInt("Séries de comptes rendus par mission", &o.settings.superMaxRounds, 1, 20))
+                            if (ui::sliderInt("Séries de comptes rendus par mission", &o.settings.superMaxRounds, 1, 20))
                                 o.changed = true;
                             help("superRounds");
                             {
@@ -3026,7 +3029,7 @@ void App::drawOrchestratorSettings() {
                     help("jobs");
                     if (o.settings.backgroundJobs) {
                         ImGui::SetNextItemWidth(ui::fitItemWidth(160));
-                        if (ImGui::SliderInt("Délai maximal par défaut", &o.settings.jobTimeoutHours, 1, 48, "%d h")) o.changed = true;
+                        if (ui::sliderInt("Délai maximal par défaut", &o.settings.jobTimeoutHours, 1, 48, "%d h")) o.changed = true;
                     }
                 }
                 if (show("rolling")) {
@@ -3050,28 +3053,28 @@ void App::drawOrchestratorSettings() {
                 }
                 if (show("warnKb")) {
                     ImGui::SetNextItemWidth(w);
-                    if (ImGui::SliderInt("Alerte : consignes chargées (CLAUDE.md…)", &o.settings.contextFileWarnKb, 0, 100,
-                                         o.settings.contextFileWarnKb == 0 ? "jamais" : "%d Ko"))
+                    if (ui::sliderInt("Alerte : consignes chargées (CLAUDE.md…)", &o.settings.contextFileWarnKb, 0, 100,
+                                         "%d Ko", 0, {"jamais", o.settings.contextFileWarnKb == 0}))
                         o.changed = true;
                     help("warnKb");
                 }
                 if (show("reportMax")) {
                     ImGui::SetNextItemWidth(w);
-                    if (ImGui::SliderInt("Compte rendu transmis (max)", &o.settings.reportMaxChars, 1000, 8000, "%d caractères"))
+                    if (ui::sliderInt("Compte rendu transmis (max)", &o.settings.reportMaxChars, 1000, 8000, "%d caractères"))
                         o.changed = true;
                     help("reportMax");
                 }
                 if (show("maxCalls")) {
                     ImGui::SetNextItemWidth(w);
-                    if (ImGui::SliderInt("Garde-fou : appels par tâche", &o.settings.maxCallsPerTask, 0, 400,
-                                         o.settings.maxCallsPerTask == 0 ? "aucun" : "%d"))
+                    if (ui::sliderInt("Garde-fou : appels par tâche", &o.settings.maxCallsPerTask, 0, 400,
+                                         "%d", 0, {"aucun", o.settings.maxCallsPerTask == 0}))
                         o.changed = true;
                     help("maxCalls");
                 }
                 if (show("taskContext")) {
                     int k = (int)(o.settings.taskContextLimit / 1000);
                     ImGui::SetNextItemWidth(w);
-                    if (ImGui::SliderInt("Garde-fou : contexte d'une tâche", &k, 0, 800, k == 0 ? "aucun" : "%d k jetons")) {
+                    if (ui::sliderInt("Garde-fou : contexte d'une tâche", &k, 0, 800, "%d k jetons", 0, {"aucun", k == 0})) {
                         o.settings.taskContextLimit = (int64_t)k * 1000;
                         o.changed = true;
                     }
@@ -3153,7 +3156,7 @@ void App::drawOrchestratorSettings() {
                     }
                     if (show("fixRounds")) {
                         ImGui::SetNextItemWidth(w);
-                        if (ImGui::SliderInt("Corrections renvoyées à l'agent", &o.settings.isolation.maxFixRounds, 0, 5))
+                        if (ui::sliderInt("Corrections renvoyées à l'agent", &o.settings.isolation.maxFixRounds, 0, 5))
                             o.changed = true;
                     }
                     if (show("autoResolve")) {
@@ -3305,7 +3308,7 @@ void App::drawOrchestratorSettings() {
             auto kSlider = [&](const char* label, int64_t& v, int lo, int hi) {
                 int k = (int)(v / 1000);
                 ImGui::SetNextItemWidth(w);
-                if (ImGui::SliderInt(label, &k, lo, hi, "%d k jetons")) {
+                if (ui::sliderInt(label, &k, lo, hi, "%d k jetons")) {
                     v = (int64_t)k * 1000;
                     o.changed = true;
                 }
@@ -3319,8 +3322,8 @@ void App::drawOrchestratorSettings() {
             if (show("rotateTasks")) {
                 ImGui::BeginDisabled(!o.settings.contextRotation);
                 ImGui::SetNextItemWidth(w);
-                if (ImGui::SliderInt("Ou après N tâches par conversation", &o.settings.rotateAfterTasks, 0, 12,
-                                     o.settings.rotateAfterTasks == 0 ? "jamais" : "%d"))
+                if (ui::sliderInt("Ou après N tâches par conversation", &o.settings.rotateAfterTasks, 0, 12,
+                                     "%d", 0, {"jamais", o.settings.rotateAfterTasks == 0}))
                     o.changed = true;
                 ImGui::EndDisabled();
             }
