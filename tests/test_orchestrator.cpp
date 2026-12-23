@@ -2400,7 +2400,7 @@ TEST_CASE("orchestrateur : compte rendu = message final, et fichiers modifiés p
     o.tick(h);
     REQUIRE(o.tasks.size() == 3);
     // 02 modifie check.py pendant que 03 teste ; 01 modifie un autre fichier, mais après la fin des tests.
-    h.edits["conv:02 Build"] = {{"e7twin/check.py", 1010}};
+    h.edits["conv:02 Build"] = {{"e7twin/check.py", 1010}, {"/private/tmp/essai/brouillon.py", 1011}};
     h.edits["conv:03 Check"] = {{"build/pytest.txt", 1005}};
     h.t = 1020;
     h.answer("conv:03 Check", "**Fait** : 521 passed.");
@@ -2415,6 +2415,7 @@ TEST_CASE("orchestrateur : compte rendu = message final, et fichiers modifiés p
     CHECK(r.find("Modifiés par d'autres agents") == std::string::npos);
     CHECK(r.find("Code modifié ailleurs pendant la tâche") != std::string::npos);
     CHECK(r.find("`e7twin/check.py` (02 Build)") != std::string::npos);
+    CHECK(r.find("brouillon.py") == std::string::npos);  // hors du dossier de travail : jamais cité
     REQUIRE(o.tasks[0].agent == "03 Check");
     REQUIRE(o.tasks[0].files.size() == 1);
     CHECK(o.tasks[0].files[0].path == "build/pytest.txt");
@@ -3887,6 +3888,9 @@ TEST_CASE("orchestrateur : compte rendu long enregistré en entier, extrait tran
     std::string saved;
     CHECK(util::readFile(dir / util::pathFromUtf8(o.tasks[0].reportFile), saved));
     CHECK(saved.find(longReport) != std::string::npos);
+    // Le compte rendu précède la consigne ; la mesure reste dans les cinq premières lignes.
+    CHECK(saved.find(longReport) < saved.find("**Tâche :**"));
+    CHECK(saved.find("<!-- mesure ") < saved.find(longReport));
     CHECK(fs::exists(dir / ".claudedesk" / "comptes-rendus" / ".gitignore"));
     fs::remove_all(dir, ec);
 }
@@ -4696,4 +4700,96 @@ TEST_CASE("demandes des agents : agent au travail (envoyé, intégration, correc
     }
     for (const char* id : {"envoyee", "integration", "correction", "sous-tache", "mission"}) CHECK(o.agentAtWork(id));
     for (const char* id : {"en-file", "finie", "discussion", ""}) CHECK_FALSE(o.agentAtWork(id));
+}
+
+TEST_CASE("isolation : seul un fichier modifié des deux côtés est signalé, comme risque de conflit") {
+    IsoRepo repo;
+    FakeHost h;
+    h.projDir = util::pathToUtf8(repo.dir);
+    h.git = &repo.runner;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 2;
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN\n@@DELEGUER 02 Build\nB\n@@FIN");
+    REQUIRE(spin(o, h, [&] {
+        return h.convs["conv:01 Modèle"].received.size() == 1 && h.convs["conv:02 Build"].received.size() == 1;
+    }));
+    const int64_t t0 = h.t;  // le temps du faux hôte avance à chaque envoi
+    h.edits["conv:02 Build"] = {{"commun.cpp", t0 + 10}, {"autre.cpp", t0 + 11}, {"lu.cpp", t0 + 12}, {"/private/tmp/x/essai.py", t0 + 13}};
+    h.edits["conv:01 Modèle"] = {{"commun.cpp", t0 + 5}, {"/private/tmp/x/essai.py", t0 + 6}};
+    h.reads["conv:01 Modèle"] = {{"lu.cpp", t0 + 4}};
+    o.tick(h);
+    h.t = t0 + 20;
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    REQUIRE(spin(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    const std::string r = h.convs["brain"].received[1];
+    CHECK(r.find("Code modifié ailleurs") == std::string::npos);
+    CHECK(r.find("Même fichier modifié") != std::string::npos);
+    CHECK(r.find("`commun.cpp` (02 Build)") != std::string::npos);
+    CHECK(r.find("risque de conflit à la fusion") != std::string::npos);
+    CHECK(r.find("Ses tests et vérifications") == std::string::npos);
+    CHECK(r.find("autre.cpp") == std::string::npos);
+    CHECK(r.find("lu.cpp") == std::string::npos);
+    CHECK(r.find("essai.py") == std::string::npos);
+}
+
+TEST_CASE("compte rendu : faible dépassement gardé entier, rubriques décisives jamais coupées en pleine phrase") {
+    // 2 700 caractères pour un plafond de 2 000 : la coupe coûterait plus cher qu'elle n'économise.
+    const std::string small = "**Fait** : " + std::string(2600, 'x') + "\n**Reste** : rien.";
+    CHECK(clipReport(small, 2000) == small);
+
+    std::string reste;
+    for (int i = 0; i < 40; ++i) reste += "Il reste le point numéro " + std::to_string(i) + " à traiter. ";
+    const std::string rep = "**Fait** : " + std::string(3000, 'x') + "\n## Vérifié\nctest → 12/12.\n**Décisions** : A.\n**Reste** : " +
+                            reste;
+    const std::string c = clipReport(rep, 1000);
+    CHECK(c.find("omis") != std::string::npos);
+    CHECK(c.find("ctest → 12/12.") != std::string::npos);
+    CHECK(c.find("**Décisions** : A.") != std::string::npos);
+    const size_t at = c.find("**Reste** : ");
+    REQUIRE(at != std::string::npos);
+    const std::string kept = util::trim(c.substr(at, c.find("(… omis", at) - at));
+    CHECK(kept.back() == '.');  // fin de phrase
+}
+
+TEST_CASE("orchestrateur : les interdits du projet sont joints au contexte de l'orchestrateur") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("claudedesk_test_deny_" + util::newUuid().substr(0, 8));
+    fs::create_directories(dir / ".claude");
+    auto prompt = [&] {
+        FakeHost h;
+        h.projDir = util::pathToUtf8(dir);
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        return h.brainPrompt;
+    };
+    CHECK(prompt().find("## Interdits du projet") == std::string::npos);  // aucun fichier
+    util::writeFileAtomic(dir / ".claude" / "settings.json", "{pas du json");
+    CHECK(prompt().find("## Interdits du projet") == std::string::npos);
+    util::writeFileAtomic(dir / ".claude" / "settings.json", R"x({"permissions":{"deny":[]}})x");
+    CHECK(prompt().find("## Interdits du projet") == std::string::npos);
+    util::writeFileAtomic(dir / ".claude" / "settings.json",
+                          R"x({"permissions":{"allow":["Bash(ls:*)"],"deny":["Bash(git push:*)", 3]}})x");
+    util::writeFileAtomic(dir / ".claude" / "settings.local.json",
+                          R"x({"permissions":{"deny":["Bash(git push:*)","Read(.env)"]}})x");
+    std::string p = prompt();
+    CHECK(p.find("## Interdits du projet") != std::string::npos);
+    CHECK(p.find("`Bash(git push:*)`, `Read(.env)`") != std::string::npos);
+    CHECK(p.find("Ne confie à aucun agent") != std::string::npos);
+    CHECK(p.find("Bash(ls:*)") == std::string::npos);
+    // Longueur bornée.
+    std::string many = R"x({"permissions":{"deny":[)x";
+    for (int i = 0; i < 500; ++i) many += (i ? ",\"" : "\"") + std::string("Bash(commande-") + std::to_string(i) + ":*)\"";
+    util::writeFileAtomic(dir / ".claude" / "settings.json", many + "]}}");
+    p = prompt();
+    const size_t at = p.find("## Interdits du projet");
+    REQUIRE(at != std::string::npos);
+    CHECK(p.find("autre(s)", at) != std::string::npos);
+    CHECK(p.find("commande-499") == std::string::npos);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }

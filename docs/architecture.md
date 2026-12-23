@@ -247,8 +247,12 @@ worktrees des agents (`brainDirs()` → `--add-dir <dépôt>.agents`, 5e argumen
 
 coût du cerveau suivi à part (`brainSpentUsd`, `addBrainCost`) et annoncé dans `budgetNotes` avec les coûts
 observés par modèle/effort (`observedCostsNote`, part de fenêtre via `windowPerUsd`) ;
-comptes rendus coupés au milieu par `clipReport` (défaut 2 000 caractères ; texte complet enregistré par
-`saveFullReport` dans `<projet>/.claudedesk/comptes-rendus/`, chemin donné au cerveau sous l'extrait) ;
+comptes rendus raccourcis par `clipReport` (réglage `reportMaxChars`, défaut 2 000) **seulement au-delà d'une fois et
+demie ce plafond** ; les rubriques décisives (Reste, Vérifié, Décisions…) sont gardées, et ne sont coupées qu'à une fin
+de phrase ou de ligne. Mesure du 2026-12-23 sur 49 comptes rendus : à la coupe stricte, 10 coupes d'environ
+413 caractères chacune, pour une relecture d'environ 5 700 ; avec la tolérance, 2 coupes d'environ 1 100. Texte complet
+enregistré par `saveFullReport` dans `<projet>/.claudedesk/comptes-rendus/` (mesure en tête, compte rendu, puis la
+consigne), chemin donné au cerveau sous un extrait réellement raccourci ;
 notes de budget abrégées sous les comptes rendus (`budgetNotes(true)`) ; `observedCostsNote` exclut les tâches des
 comptes gratuits (`OrchTask::freeAccount`, coût fictif sans cache) ; `finalTurnText`/`lastTurnText` ignorent une
 entrée d'erreur qui répète le texte final (passerelle → compte rendu en double « [Erreur] »).
@@ -257,8 +261,14 @@ entrée d'erreur qui répète le texte final (passerelle → compte rendu en dou
 
 Réservations : `fichiers=a,b/**` dans `@@DELEGUER` (`Delegation::reserve`, `OrchTask::reserve`) → une tâche dont un
 motif recoupe celui d'une tâche en cours attend (`reservationConflict`, `pathPatternsOverlap`) ; l'agent est prévenu.
-Alerte de concurrence (`concurrentEditsNote`) : seulement les fichiers que la tâche a lus (`readsSince` →
-`fileReadsSince`), modifiés ou réservés ; code modifié ailleurs en une ligne à part ; documents non lus tus.
+Alerte de concurrence (`concurrentEditsNote`), arbre partagé : seulement les fichiers que la tâche a lus
+(`readsSince` → `fileReadsSince`), modifiés ou réservés ; code modifié ailleurs en une ligne à part ; documents non lus
+tus. Tâche en worktree (`OrchTask::isolated`) : seul un fichier modifié des deux côtés est signalé, comme risque de
+conflit à la fusion. Dans les deux cas, un chemin absolu hors du dossier de travail (`/tmp`…) n'est jamais cité.
+
+Interdits du projet (`deniedRulesNote`) : les règles `permissions.deny` de `.claude/settings.json` et
+`settings.local.json` du dossier de travail sont jointes au prompt système du cerveau (20 règles et ~600 caractères au
+plus ; rien si vide ou illisible). Lecture seule : aucune autorisation n'est modifiée.
 
 ### Tâches de fond
 
@@ -278,7 +288,7 @@ cerveau : `chainedFollowUp`), `ressource=<nom>` (exclusive pour toute la tâche,
 consignes, commits neutres `Integrator::commitMessage`, `scanTraces` sur `addedTextsSince` → renvoi une fois à
 l'agent, `steeringAllowed`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé
 (`retryEmptyReport`, compte gratuit sans commandes → `noShellAccounts_` → `SendOptions::avoidAccounts`), preuve
-absente signalée (`reportHasProof`), `clipReport` garde Reste/Vérifié/Décisions, alerte `contextFilesNote`
+absente signalée (`reportHasProof`), `clipReport` garde Reste/Vérifié/Décisions entiers, alerte `contextFilesNote`
 (`autoLoadedFiles` suit les imports `@`), état des tâches `doneLog_` dans `brainRefresher`).
 
 ### Arrêt des agents (StopAgents)

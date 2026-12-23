@@ -1250,69 +1250,82 @@ static size_t utf8Start(const std::string& s, size_t i) {  // recule sur le déb
     return i;
 }
 
+// Raccourcit à `max` octets au plus en finissant sur une ligne ou une phrase entière. Aucune fin de phrase avant
+// `max` : on va jusqu'à la suivante plutôt que de couper au milieu.
+static std::string cutAtSentence(const std::string& s, size_t max) {
+    if (s.size() <= max) return s;
+    auto endsAt = [&](size_t i) {  // i : dernier caractère gardé
+        return s[i] == '\n' || ((s[i] == '.' || s[i] == '!' || s[i] == '?' || s[i] == ';') &&
+                                (i + 1 >= s.size() || s[i + 1] == ' ' || s[i + 1] == '\n'));
+    };
+    for (size_t i = max; i-- > 0;)
+        if (endsAt(i)) return s.substr(0, i + 1);
+    for (size_t i = max; i < s.size(); ++i)
+        if (endsAt(i)) return s.substr(0, i + 1);
+    return s;
+}
+
 std::string clipReport(const std::string& rep, size_t cap) {
-    if (rep.size() <= cap) return rep;
+    // Faible dépassement : transmis entier. Une coupe n'épargne alors que quelques centaines de caractères, et relire
+    // le fichier (consigne comprise) en coûte plusieurs milliers, plus un tour.
+    if (rep.size() <= cap + cap / 2) return rep;
     const std::string mark = "\n(… omis — texte complet dans la conversation de l'agent)\n";
     if (cap > mark.size() + 200) cap -= mark.size();  // le marqueur compte dans le plafond
-    // Section structurée demandée (« **Commit** … **Fait** … ») : gardée entière si elle laisse un peu de place au début.
-    size_t tail = std::string::npos;
-    size_t f = rep.rfind("**Fait**");
-    if (f != std::string::npos) {
-        size_t c = rep.rfind("**Commit**", f);
-        if (c != std::string::npos && f - c < 400) f = c;
-        if (rep.size() - f + 200 <= cap) tail = f;
-    }
-    // Section trop longue : les rubriques qui décident de la suite (Reste / bloquant, Décisions, Vérifié / preuve,
-    // chiffres retenus, Commit, Branche) sont gardées entières, le récit (Fait, Fichiers…) est raccourci. Audit
-    // d'AIDGE : une valeur de top-1 « coupée dans le compte rendu » a dû être retrouvée deux cycles plus tard.
-    if (tail == std::string::npos && f != std::string::npos) {
-        struct Part {
-            std::string text;
+
+    // Rubriques qui décident de la suite (Reste / bloquant, Décisions, Vérifié / preuve, chiffres retenus, Commit,
+    // Branche) : gardées entières, le reste (préambule, Fait, Fichiers…) est raccourci.
+    struct Part {
+        std::string text;
+        bool keep = false;
+    };
+    std::vector<Part> parts;
+    bool anyKept = false;
+    for (const std::string& line : util::splitLines(rep)) {
+        std::string l = util::trim(line);
+        const bool heading = util::startsWith(l, "#");
+        while (!l.empty() && (l[0] == '-' || l[0] == '#' || l[0] == ' ')) l.erase(0, 1);
+        const bool bold = util::startsWith(l, "**");
+        if (bold || heading || parts.empty()) {
+            if (bold) l.erase(0, 2);
+            const std::string key = normKey(util::truncateUtf8(l, 24));
             bool keep = false;
-        };
-        std::vector<Part> parts;
-        for (const std::string& line : util::splitLines(rep.substr(f))) {
-            std::string l = util::trim(line);
-            while (!l.empty() && (l[0] == '-' || l[0] == '#' || l[0] == ' ')) l.erase(0, 1);
-            if (util::startsWith(l, "**") || parts.empty()) {
-                std::string key = l.size() > 2 ? normKey(l.substr(2, std::min<size_t>(l.size() - 2, 24))) : std::string();
-                bool keep = false;
+            if (bold || heading)
                 for (const char* k : {"reste", "bloqu", "decision", "verifi", "preuve", "chiffre", "mesure", "resultat",
                                       "commit", "branche", "message de commit"})
                     if (util::startsWith(key, k)) keep = true;
-                parts.push_back({line + "\n", keep});
-            } else {
-                parts.back().text += line + "\n";
-            }
-        }
-        size_t kept = 0, others = 0;
-        for (auto& p : parts) {
-            if (p.keep) p.text = util::truncateUtf8(p.text, cap / 2);
-            (p.keep ? kept : others) += p.text.size();
-        }
-        if (kept + mark.size() + 120 <= cap) {
-            size_t room = cap - kept - mark.size();
-            std::string out;
-            int clipped = 0;
-            for (auto& p : parts) {
-                if (p.keep || p.text.size() <= room / 2) {
-                    out += p.text;
-                    if (!p.keep) room -= std::min(room, p.text.size());
-                    continue;
-                }
-                ++clipped;
-                size_t n = std::max<size_t>(60, room / 2);
-                out += util::truncateUtf8(p.text, n) + "\n";
-                room -= std::min(room, n);
-            }
-            std::string head = rep.substr(0, f);
-            size_t headRoom = cap > out.size() + mark.size() ? cap - out.size() - mark.size() : 0;
-            std::string intro = headRoom >= 120 ? util::truncateUtf8(head, headRoom) : std::string();
-            return intro + (clipped > 0 || intro.size() < head.size() ? mark : std::string("\n")) + out;
+            anyKept = anyKept || keep;
+            parts.push_back({line + "\n", keep});
+        } else {
+            parts.back().text += line + "\n";
         }
     }
-    size_t head;
-    if (tail != std::string::npos) {
+    if (anyKept) {
+        size_t kept = 0;
+        for (auto& p : parts)
+            if (p.keep) {
+                if (p.text.size() > cap) p.text = cutAtSentence(p.text, cap) + "\n" + mark;
+                kept += p.text.size();
+            }
+        size_t room = cap > kept ? cap - kept : 0;
+        std::string out;
+        bool marked = false;
+        for (auto& p : parts) {
+            if (p.keep || p.text.size() <= room / 2) {
+                out += p.text;
+                if (!p.keep) room -= p.text.size();
+                continue;
+            }
+            const size_t n = std::max<size_t>(60, room / 2);
+            out += util::truncateUtf8(p.text, n) + "\n";
+            room -= std::min(room, n);
+            if (!marked) out += mark;
+            marked = true;
+        }
+        return out;
+    }
+    // Sans rubrique : la section finale (« **Fait** … ») si elle tient, sinon un tiers au début et le reste à la fin.
+    size_t head, tail = rep.rfind("**Fait**");
+    if (tail != std::string::npos && rep.size() - tail + 200 <= cap) {
         head = cap - (rep.size() - tail);
     } else {
         head = cap / 3;
@@ -2730,9 +2743,43 @@ std::string excellencePrompt(std::string p) {
     return p;
 }
 
+// Règles `permissions.deny` des réglages Claude Code du dossier de travail : les agents les subissent, une tâche qui
+// les enfreint est perdue. Lecture seule ; fichier absent, illisible ou trop gros : ignoré.
+std::string deniedRulesNote(const std::string& projectDir) {
+    if (projectDir.empty()) return {};
+    constexpr size_t kMaxRules = 20, kMaxChars = 600;
+    std::vector<std::string> rules;
+    for (const char* name : {"settings.json", "settings.local.json"}) {
+        std::string text;
+        if (!util::readFile(util::pathFromUtf8(projectDir) / ".claude" / name, text) || text.size() > 256 * 1024) continue;
+        const json j = json::parse(text, nullptr, false);
+        if (!j.is_object()) continue;
+        const auto perms = j.find("permissions");
+        if (perms == j.end() || !perms->is_object()) continue;
+        const auto deny = perms->find("deny");
+        if (deny == perms->end() || !deny->is_array()) continue;
+        for (const auto& r : *deny) {
+            if (!r.is_string()) continue;
+            std::string rule = util::truncateUtf8(util::firstLine(r.get<std::string>(), 120), 120);
+            if (!rule.empty() && std::find(rules.begin(), rules.end(), rule) == rules.end()) rules.push_back(rule);
+        }
+    }
+    if (rules.empty()) return {};
+    std::string list;
+    size_t shown = 0;
+    for (; shown < rules.size() && shown < kMaxRules; ++shown) {
+        if (shown && list.size() + rules[shown].size() > kMaxChars) break;
+        list += (shown ? ", `" : "`") + rules[shown] + "`";
+    }
+    if (shown < rules.size()) list += " et " + std::to_string(rules.size() - shown) + " autre(s)";
+    return "\n\n## Interdits du projet\nLes réglages du dossier de travail (`.claude/settings*.json`) refusent : " + list +
+           ".\nNe confie à aucun agent une action interdite (la tâche serait perdue) : si elle est nécessaire, dis-le à "
+           "l'humain.";
+}
+
 }  // namespace
 
-std::string Orchestrator::brainPrompt() const {
+std::string Orchestrator::brainPrompt(const std::string& projectDir) const {
     std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
                                  settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds,
                                  brainPushes());
@@ -2812,6 +2859,7 @@ std::string Orchestrator::brainPrompt() const {
                  "Sa sous-équipe : au moins deux agents existants, ordinaires, qu'aucun autre super agent ne dirige. "
                  "L'humain doit l'accepter, comme un nouvel agent.";
     }
+    p += deniedRulesNote(projectDir);
     if (!settings.browserAgents.empty()) {
         p += "\n\n## Agents équipés du navigateur (🌐)\n";
         for (auto& a : settings.browserAgents) p += "- " + a + "\n";
@@ -3627,8 +3675,9 @@ std::string Orchestrator::progressSection(int64_t now) const {
         r += "\n";
         std::string rep = util::trim(t.report).empty() ? "(aucun texte rendu)" : t.report;
         const size_t cap = (size_t)std::max(500, settings.reportMaxChars);
-        r += clipReport(rep, cap) + "\n";
-        if (rep.size() > cap && !t.reportFile.empty())
+        const std::string shown = clipReport(rep, cap);
+        r += shown + "\n";
+        if (shown.size() < rep.size() && !t.reportFile.empty())
             r += "_(Texte complet : `" + t.reportFile + "` — à lire avec Read seulement si l'extrait ne suffit pas.)_\n";
         r += "\n";
     }
@@ -3886,7 +3935,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     subscription = resolveSubscription(settings, h.isSubscription());
     lastFiveHour_ = h.utilization("five_hour");
     if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
-    std::string id = h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules(), brainDirs());
+    std::string id = h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(), brainDirs());
     if (id.empty()) {
         addLog(&h, "Impossible d'ouvrir la conversation de l'orchestrateur.", true);
         return false;
@@ -3929,7 +3978,7 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     // pendant une pause), il repart d'une conversation neuve — le message attend la fin du récap (voir tick).
     // Réglages du cerveau (prompt, outils en lecture seule) tenus à jour : sans effet s'ils n'ont pas changé.
     if (!brainConvId.empty() && h.ensureOpen(brainConvId))
-        h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules(), brainDirs());
+        h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(), brainDirs());
     ParticipantStatus st = h.status(brainConvId);
     if (!st.busy) {
         std::string why = rotationReasonFor(st, brainConvId, h.now(), opt.model, opt.effort);
@@ -4293,7 +4342,7 @@ void Orchestrator::resume(OrchestratorHost& h) {
     // Conversation du cerveau perdue (identifiant vide ou fichier disparu) : une neuve prend la suite, avec le rappel de
     // l'objectif et l'état des tâches. Sans cela chaque « Reprendre » retombait aussitôt en pause.
     if (brainConvId.empty() || !h.ensureOpen(brainConvId)) {
-        if (std::string id = h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules(), brainDirs()); !id.empty()) {
+        if (std::string id = h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(), brainDirs()); !id.empty()) {
             brainConvId = id;
             brainRefresh_ = true;
             brainRotating_ = false;
@@ -5918,6 +5967,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
 }
 
 void Orchestrator::refreshFiles(OrchestratorHost& h, OrchTask& t) {
+    projectRoot_ = h.projectDir();
     if (!t.sent || t.convId.empty() || t.sentAt <= 0) return;
     auto upTo = [&](std::vector<FileEdit> v) {
         if (t.done && t.doneAt > 0)
@@ -5941,9 +5991,11 @@ bool isDocumentPath(const std::string& p) {
 }
 }  // namespace
 
-// Ce qu'un autre agent a modifié pendant la tâche : signalé seulement si la tâche a lu, modifié ou réservé ce fichier.
-// Le code modifié ailleurs (non lu) est rappelé à part, en une ligne : une passe de tests a pu porter dessus. Les
-// documents non lus sont tus. Retour d'AIDGE (17/12) : 02 était averti pour PISTES.md en ne touchant qu'à lire_dual.py.
+// Ce qu'un autre agent a modifié pendant la tâche. Arbre partagé : signalé si la tâche a lu, modifié ou réservé ce
+// fichier ; le code modifié ailleurs (non lu) est rappelé à part, en une ligne : une passe de tests a pu porter dessus ;
+// les documents non lus sont tus. Tâche dans son propre worktree : le travail non intégré des autres n'a pas pu fausser
+// ses tests, seul un fichier modifié des deux côtés compte (conflit possible à la fusion). Les fichiers hors du dossier
+// de travail (chemin absolu ailleurs : /tmp…) ne sont jamais cités. Retour d'AIDGE (17/12) : 02 était averti pour PISTES.md en ne touchant qu'à lire_dual.py.
 std::string Orchestrator::concurrentEditsNote(const OrchTask& t) const {
     if (t.sentAt <= 0) return {};
     const int64_t end = t.doneAt > 0 ? t.doneAt : std::numeric_limits<int64_t>::max();
@@ -5959,6 +6011,13 @@ std::string Orchestrator::concurrentEditsNote(const OrchTask& t) const {
     };
     using Found = std::vector<std::pair<std::string, std::string>>;  // fichier, agents
     Found touched, elsewhere;
+    std::string root = key(projectRoot_);
+    std::replace(root.begin(), root.end(), '\\', '/');
+    if (!root.empty() && root.back() != '/') root += '/';
+    auto outside = [&](const std::string& p) {
+        const bool absolute = util::startsWith(p, "/") || (p.size() > 1 && p[1] == ':');
+        return absolute && (root.empty() || !util::startsWith(key(p), root));
+    };
     auto add = [&](Found& list, const std::string& path, const std::string& agent) {
         auto it = std::find_if(list.begin(), list.end(), [&](auto& p) { return key(p.first) == key(path); });
         if (it == list.end()) list.push_back({path, agent});
@@ -5967,9 +6026,11 @@ std::string Orchestrator::concurrentEditsNote(const OrchTask& t) const {
     for (auto& o : tasks) {
         if (&o == &t || o.agent == t.agent) continue;
         for (auto& f : o.files) {
-            if (f.time < t.sentAt || f.time > end) continue;
+            if (f.time < t.sentAt || f.time > end || outside(f.path)) continue;
             const std::string k = key(f.path);
-            if (has(edited, k) || has(read, k) || reserved(f.path)) add(touched, f.path, o.agent);
+            if (t.isolated) {
+                if (has(edited, k)) add(touched, f.path, o.agent);
+            } else if (has(edited, k) || has(read, k) || reserved(f.path)) add(touched, f.path, o.agent);
             else if (!isDocumentPath(f.path)) add(elsewhere, f.path, o.agent);
         }
     }
@@ -5990,6 +6051,12 @@ std::string Orchestrator::concurrentEditsNote(const OrchTask& t) const {
     // Les conflits (modifiés aussi par cette tâche) d'abord.
     std::stable_partition(touched.begin(), touched.end(), [&](auto& p) { return has(edited, key(p.first)); });
     std::string r;
+    if (t.isolated) {
+        if (!touched.empty())
+            r += "**⚠ Même fichier modifié par un autre agent pendant cette tâche :** " + list(touched, 8, false) +
+                 " — risque de conflit à la fusion.\n";
+        return r;
+    }
     if (!touched.empty())
         r += "**⚠ Modifiés par d'autres agents pendant cette tâche :** " + list(touched, 8, true) +
              ". Ses tests et vérifications ont pu porter sur une version qui a changé depuis.\n";
@@ -6181,8 +6248,8 @@ void Orchestrator::saveFullReport(OrchestratorHost& h, OrchTask& t) {
     std::string name = "c" + std::to_string(t.cycle) + "-" + fileSlug(t.agent) + "-" +
                        std::to_string(t.doneAt > 0 ? t.doneAt : h.now()) + ".md";
     std::string body = "# " + t.agent + " — cycle " + std::to_string(t.cycle) + "\n\n" + reportMeasureLine(t) +
-                       "\n\n**Tâche :**\n\n" + t.task +
-                       "\n\n---\n\n" + t.report + "\n";
+                       "\n\n" + t.report +
+                       "\n\n---\n\n**Tâche :**\n\n" + t.task + "\n";
     if (util::writeFileAtomic(dir / name, body)) t.reportFile = rel + "/" + name;
 }
 

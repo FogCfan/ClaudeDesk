@@ -963,7 +963,8 @@ public:
     static std::string systemPrompt(bool brainReadOnly = true, bool canCreateAgents = false, bool visualChecks = false,
                                     const std::string& projectKind = "software", const std::string& agentGit = "",
                                     bool isolation = false, int maxFixRounds = 2, bool publication = false);
-    std::string brainPrompt() const;  // systemPrompt(…) + agents équipés du navigateur
+    // `projectDir` non vide : les interdits de ses réglages (permissions.deny) sont joints.
+    std::string brainPrompt(const std::string& projectDir = {}) const;  // systemPrompt(…) + agents équipés du navigateur
     // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
     std::string economyReport(OrchestratorHost& h) const;
     bool isBrowserAgent(const std::string& agent) const;
@@ -1037,6 +1038,7 @@ private:
     // Fichiers modifiés par d'autres agents pendant la tâche `t` ("" = aucun) : ses tests ont pu porter sur du code
     // qui changeait, ou deux agents ont touché les mêmes fichiers.
     std::string concurrentEditsNote(const OrchTask& t) const;
+    std::string projectRoot_;  // dossier de travail (relevé avec les fichiers des tâches)
     void reviveTasks(OrchestratorHost& h);    // rouvre les conversations des tâches en vol ; renvoie celles interrompues
     bool sendReport(OrchestratorHost& h, bool partial);
     bool partialReportUseful(OrchestratorHost& h) const;
