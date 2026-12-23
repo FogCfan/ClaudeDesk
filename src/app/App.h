@@ -14,6 +14,7 @@
 
 #include <imgui.h>
 
+#include "app/PaletteModel.h"
 #include "app/Settings.h"
 #include "app/VersionSwitch.h"
 #include "claude/Artifacts.h"
@@ -211,6 +212,24 @@ private:
     uint64_t frameStartNs_ = 0;    // début de la dernière image (cadence pendant un déplacement)
     void buildDefaultLayout(unsigned int dockId);
     void processAsyncResults();
+
+    // --- Palette de commandes (ui/CommandPalette.cpp ; recherche : app/PaletteModel) ---
+    struct PaletteState {
+        bool request = false, open = false, appearing = false, scroll = false, noMatch = false, restore = false;
+        std::string query;
+        std::vector<palette::Item> items, shown;  // tout, construit à l'ouverture ; lignes affichées
+        std::vector<int> results;
+        int selected = 0;
+        std::vector<std::string> recent;          // entrées choisies pendant cette session
+        unsigned int focusItem = 0;               // où était le clavier avant l'ouverture
+        std::string focusWindow;
+    } palette_;
+    void openPalette(const std::string& query = {});
+    void buildPaletteItems();
+    void searchPalette();
+    void drawPalette();
+    void paletteDelegate(const std::string& text);
+    void paletteShowFolder(const std::string& path);
 
     // --- Panneaux (ui/*.cpp) ---
     void drawMenuBar();                       // AppMenus.cpp

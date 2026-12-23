@@ -153,6 +153,11 @@ int App::run(int argc, char** argv) {
         }
     }
     if (optPanel_ == "shortcuts") showShortcuts_ = true;
+    // --panel palette[:<saisie>] : palette de commandes ouverte, champ éventuellement rempli.
+    if (optPanel_ == "palette" || optPanel_.rfind("palette:", 0) == 0) {
+        palette_.request = true;
+        if (optPanel_.size() > 8) palette_.query = optPanel_.substr(8);
+    }
     setupCliUpdateTest();
     setupResumeTest();
     if (optPanel_ == "newproject") openNewProject_ = true;
@@ -1153,6 +1158,7 @@ void App::frame() {
     drawDesignerExchange();
     drawArtifactGallery();
     drawArtifactViewer();
+    drawPalette();
     if (!ui::tickDictation(now_)) toast("La dictée du système n'a pas pu s'ouvrir : cliquez d'abord dans un champ de saisie.", true);
     drawCliUpdateCard();
 
@@ -1307,6 +1313,12 @@ void App::dashboardFrame() {
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
     drawDashboard(true);
     ImGui::End();
+    // Depuis la fenêtre détachée, la palette s'ouvre dans la fenêtre principale, ramenée devant.
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K) && !palette_.open) {
+        palette_.request = true;
+        palette_.query.clear();
+        SDL_RaiseWindow(window_);
+    }
     ImGui::Render();
     const ImVec4& bg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
     SDL_SetRenderScale(dash_->renderer, ImGui::GetIO().DisplayFramebufferScale.x, ImGui::GetIO().DisplayFramebufferScale.y);
@@ -2336,6 +2348,12 @@ void App::openFileDialog(std::function<void(const std::vector<std::string>&)> cb
 void App::handleGlobalShortcuts() {
     const ImGuiInputFlags g = ImGuiInputFlags_RouteGlobal;
     OpenConversation* oc = active();
+    // Ctrl+K (Cmd+K sous macOS) : la palette, même depuis un champ de saisie. Ouverte, elle a le clavier pour elle.
+    if (palette_.open) return;
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K)) {
+        openPalette();
+        return;
+    }
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_N, g)) newConversation(nullptr);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_W, g) && oc) closeConversation(active_);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, g)) {

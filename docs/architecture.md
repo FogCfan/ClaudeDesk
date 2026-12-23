@@ -342,6 +342,18 @@ Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus.
 unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage
 de ClaudeDesk n'y peut rien.
 
+### Palette de commandes (Ctrl+K, Cmd+K sous macOS)
+
+`app/PaletteModel.{h,cpp}` (sans ImGui, testé) : entrées, recherche (sans accents ni majuscules, mots dans n'importe
+quel ordre, début de mot mieux classé, lettres oubliées à partir de trois tapées), entrées du champ vide (récentes de
+la session puis suggestions, 9 au plus), replis « Poser cette question » / « Confier ce travail » (préremplis, jamais
+envoyés). `ui/CommandPalette.cpp` : contenu (`buildPaletteItems`, construit à l'ouverture seulement) et fenêtre modale.
+Chaque entrée appelle la fonction de l'application déjà utilisée par les menus ; une action impossible est grisée avec
+sa raison. Réglages d'orchestration : catalogue `OrchSettingsModel`, ouverts par le champ « Chercher un réglage ».
+⚠ La palette ouverte, les raccourcis globaux sont suspendus ; elle ne s'ouvre pas par-dessus une autre fenêtre modale.
+⚠ Les noms des sections de la Configuration y sont recopiés (même rang que `kSections`, `ConfigPanel.cpp`).
+Captures : `--panel palette`, `palette:<saisie>`.
+
 ### Worktrees (Integrator) — isolation des agents
 
 `Worktrees` (`Integrator` : isolation des agents, `OrchestratorSettings::isolation` — un worktree git par agent dans

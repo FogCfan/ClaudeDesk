@@ -122,6 +122,13 @@ void App::drawMenuBar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Affichage")) {
+#ifdef __APPLE__
+        const char* paletteKeys = "Cmd+K";
+#else
+        const char* paletteKeys = "Ctrl+K";
+#endif
+        if (ImGui::MenuItem("Palette de commandes…", paletteKeys)) palette_.query.clear(), palette_.request = true;
+        ImGui::Separator();
         const bool projects = showWorkspace_ && !projectsCollapsed();
         if (ImGui::MenuItem("Projets", nullptr, projects)) {
             showWorkspace_ = projectsPinned_ = !projects;
@@ -675,7 +682,13 @@ void App::drawShortcutTables() {
                       {"Ctrl+4", "Designer"},
                       {"Ctrl+5", "Comptes d'IA, budgets et abonnements"},
                       {"Ctrl+Maj+D", "Tableau de bord dans une fenêtre séparée"}});
-    section("Application", {{"Ctrl+S", "Tout enregistrer"},
+    section("Application", {
+#ifdef __APPLE__
+                            {"Cmd+K", "Palette de commandes (tout chercher)"},
+#else
+                            {"Ctrl+K", "Palette de commandes (tout chercher)"},
+#endif
+                            {"Ctrl+S", "Tout enregistrer"},
                             {"Ctrl+,", "Configuration"},
                             {"Ctrl++ / Ctrl+- / Ctrl+0", "Taille du texte"},
                             {"Ctrl+molette", "Taille du texte"},
