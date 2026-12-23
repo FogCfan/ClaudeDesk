@@ -453,6 +453,34 @@ def scenario_j():
         "(réponse %.1f s plus tard) ; %s" % (gap, states(b))
 
 
+def scenario_k():
+    """Refus d'outil : un Bash refusé par le CLI (erreur + permission_denials, même id) donne un seul outil_refuse,
+    acteur et outil corrects, secret absent du journal, tâche terminée."""
+    b = Bench("k", Alpha={"delai_agent": 1, "refus": True})
+    b.start([launch("Alpha"), finished("Alpha"), {"fin": True}]).wait_exit()
+    journal = os.path.join(b.ws, "Alpha", "_frictions.jsonl")
+    raw = ""
+    if os.path.isfile(journal):
+        with open(journal, encoding="utf-8") as f:
+            raw = f.read()
+    check("FAUXSECRET123" not in raw, "secret présent dans le journal des frictions")
+    events = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    refusals = [e for e in events if e.get("type") == "outil_refuse"]
+    sent = [c for c in b.calls() if "refus" in c]
+    check(len(sent) == 1, "appels refusés envoyés par le faux agent : %d" % len(sent))
+    check(len(refusals) == 1, "outil_refuse : %d (attendu 1) ; types %s" % (
+        len(refusals), sorted({e.get("type") for e in events})))
+    e = refusals[0]
+    agents = {t.get("agent") for t in b.saved("Alpha").get("tasks", [])}
+    check(e.get("acteur") in agents and e.get("acteur") != "cerveau", "acteur : %r (agents %s)" % (e.get("acteur"), agents))
+    check(e.get("cible") == "Bash", "outil : %r" % e.get("cible"))
+    check(e.get("raison") == "règle du projet", "raison : %r" % e.get("raison"))
+    check("***" in e.get("extrait", "") and "FAUXSECRET123" not in e.get("extrait", ""), "extrait : %r" % e.get("extrait"))
+    check(b.saved("Alpha").get("state") == "finished", "Alpha : %s" % b.saved("Alpha").get("state"))
+    return b, "un outil_refuse : acteur %s, outil Bash, raison « %s », extrait « %s » ; secret absent du fichier ; %s" % (
+        e["acteur"], e["raison"], e["extrait"], states(b))
+
+
 def capture(target):
     b = Bench("capture", Alpha={"delai_agent": 40}, Beta={"delai_agent": 40})
     bmp = os.path.join(b.tmp, "deux.bmp")
@@ -472,7 +500,8 @@ def main():
         capture(args[1])
         return 0
     every = {"a": scenario_a, "b": scenario_b, "c": scenario_c, "d": scenario_d, "e": scenario_e,
-             "f": scenario_f, "g": scenario_g, "h": scenario_h, "i": scenario_i, "j": scenario_j}
+             "f": scenario_f, "g": scenario_g, "h": scenario_h, "i": scenario_i, "j": scenario_j,
+             "k": scenario_k}
     failed = 0
     for key in args or every:
         try:

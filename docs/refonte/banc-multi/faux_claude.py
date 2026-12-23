@@ -211,6 +211,17 @@ def main():
             emit({"type": "result", "subtype": "success", "is_error": True, "session_id": sid, "result": text})
             log(tour="refuse", role=role, session=sid)
             continue
+        denials = []
+        if not is_usage and role == "agent" and conf.get("refus") and first_of_repo("refus"):
+            # Un appel Bash refusé par le CLI : appel, résultat d'erreur « Permission … denied », puis permission_denials.
+            rid = "toolu_refus_" + uuid.uuid4().hex[:8]
+            tool_input = {"command": "outil-fictif --token FAUXSECRET123 --cible test"}
+            emit({"type": "assistant", "message": {"id": "msg_" + uuid.uuid4().hex[:12], "role": "assistant",
+                  "content": [{"type": "tool_use", "id": rid, "name": "Bash", "input": tool_input}]}})
+            emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": rid,
+                  "is_error": True, "content": "Permission to use Bash has been denied."}]}})
+            denials.append({"tool_use_id": rid, "tool_name": "Bash", "tool_input": tool_input})
+            log(refus=rid, role=role, session=sid)
         if is_usage:
             reply = "Current session: %d%% used" % round(rate_limit()["utilization"] * 100)
         elif memo["brain"]:
@@ -230,7 +241,8 @@ def main():
               "message": {"id": "msg_" + uuid.uuid4().hex[:12], "role": "assistant",
                           "content": [{"type": "text", "text": reply}]}})
         emit({"type": "result", "subtype": "success", "session_id": sid, "result": reply, "total_cost_usd": 0.0,
-              "duration_ms": int(delay * 1000), "usage": {"input_tokens": 10, "output_tokens": 10}})
+              "duration_ms": int(delay * 1000), "usage": {"input_tokens": 10, "output_tokens": 10},
+              "permission_denials": denials})
         log(tour="fin", role=role, session=sid, reponse=reply.split("\n")[0])
 
 
