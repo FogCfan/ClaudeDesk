@@ -102,7 +102,6 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Publication validée : moteur `ask` par défaut, `auto`, `never` (`1d82676`) ; carte de validation sur la page (`f79f750`).
 - Serveur MCP intégré : mesuré, non retenu (`d48f85a`, détail dans `mcp.md`).
 - Publication de `main` faite : `d394f36`, vérifiée sur le dépôt distant, compilation macOS réussie.
-- Pas encore essayé en réel : premier cycle « Préparer » puis « Redémarrer » avec la vraie application ; première publication réelle depuis la carte ; exécution sous Windows ; deux vraies orchestrations en même temps.
 
 - Palette de commandes (Ctrl+K, Cmd+K sous macOS) ; journal des frictions ; champ d'objectif sans texte périmé, avec le choix « Me proposer des améliorations » ; banc de clics `docs/refonte/banc-clics/banc.py` (les clics essayés ne révèlent aucun défaut sur trois parcours).
 - Corrections du moteur : avertissement « code modifié ailleurs » limité aux vrais risques de conflit ; comptes rendus coupés seulement au-delà de 1,5 fois le plafond (49 comptes rendus : 2 coupes au lieu de 10) ; interdits du projet (`permissions.deny`) transmis à l'orchestrateur. Effet à constater après la prochaine compilation de la Release.
@@ -112,14 +111,14 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Aperçu et essai au clic des demandes d'autorisation (`43e8eed`).
 - Journal des refus d'outils et de commandes, secrets masqués (`d36c5e5`). Total des coûts par lancement dans l'audit (`d753f1f`).
 - Compte rendu conservé quand une retouche est redemandée avant la fusion (`cb7b136`).
+- Curseurs : valeur affichée à côté de la barre, jamais dessous (`c07922a`). Ligne « Réglages » lisible en entier, à la ligne au besoin (`c07922a`).
 
 **En cours**
 - Aucun.
 
 **À faire**
-- « chef de projet » devient « orchestrateur » partout, y compris dans le lexique ; raccourcir « Part du reste de la limite de 5 h, pour l'orchestration ».
 - Décision : « orchestration » et « contexte » sont gardés.
-- Non essayé : vrai lancement de « Me proposer des améliorations », exécution sous Windows, Release.
+- Essais réels non faits : « Me proposer des améliorations » ; Release et effet réel des corrections du moteur ; Windows ; « Préparer » puis « Redémarrer » ; première publication depuis la carte ; deux vraies orchestrations en même temps.
 
 **Décisions de l'humain**
 - Version A « Épurée » retenue (2026-12-23).

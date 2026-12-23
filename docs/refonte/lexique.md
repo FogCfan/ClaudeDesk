@@ -73,7 +73,7 @@ L'outil lit ce tableau. 1re colonne : les formes à remplacer, entre accents gra
 | Après la page Orchestrateur | 269 |
 | Avant les autres panneaux (relevé refait) | 278 |
 | Après les autres panneaux (restent : moteur et fournisseurs, mots de recherche, textes envoyés aux modèles) | 113 |
-| Dernier relevé de `python3 outils/vocabulaire.py` (sans `--detail`, 2026-12-23) : total indiqué par l'outil | 32 |
+| Après les messages du moteur (restent : mots de recherche, textes envoyés aux modèles ou comparés) | 32 |
 
 ## Ce que l'outil ne voit pas
 - Un mot seul, en minuscules et sans accent (`"quota"` d'une jauge) : il le prend pour une clé.
