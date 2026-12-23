@@ -6,6 +6,7 @@
 
 #include "app/App.h"
 #include "ui/Anim.h"
+#include "ui/NarrowFit.h"
 #include "ui/Theme.h"
 #include "util/Strings.h"
 
@@ -172,12 +173,14 @@ void App::drawCliUpdateSettings() {
     const auto step = cliUpdater_.step();
     if (!v.installed.empty()) {
         ImGui::Text("Version %s", v.installed.c_str());
-        ImGui::SameLine();
-        if (step == claude::CliUpdater::Step::Updating) ImGui::TextDisabled("mise à jour en cours…");
-        else if (v.updateAvailable()) ImGui::TextColored(pal.warn, "%s disponible", v.offered.c_str());
-        else if (v.waiting()) ImGui::TextColored(pal.warn, "%s publiée", v.latest.c_str());
-        else if (!v.latest.empty()) ImGui::TextColored(pal.ok, "à jour");
-        else ImGui::TextDisabled("%s", cliInstallName(cliUpdater_.installKind()));
+        std::string status = cliInstallName(cliUpdater_.installKind());
+        ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        if (step == claude::CliUpdater::Step::Updating) status = "mise à jour en cours…";
+        else if (v.updateAvailable()) status = v.offered + " disponible", color = pal.warn;
+        else if (v.waiting()) status = v.latest + " publiée", color = pal.warn;
+        else if (!v.latest.empty()) status = "à jour", color = pal.ok;
+        ui::sameLineIfFits(ImGui::CalcTextSize(status.c_str()).x);
+        ImGui::TextColored(color, "%s", status.c_str());
         if (v.waiting()) {
             ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
             ImGui::TextWrapped("%s ne la propose pas encore. ClaudeDesk revérifie toutes les 3 heures.",
@@ -201,10 +204,10 @@ void App::drawCliUpdateSettings() {
     }
     ImGui::BeginDisabled(step != claude::CliUpdater::Step::Idle || claudeExe_.empty());
     if (v.updateAvailable() && !cliUpdater_.rules().noUpdates) {
-        if (ImGui::SmallButton("Mettre à jour maintenant")) cliUpdateDismissed_.clear(), requestCliUpdate();
+        if (ui::fitSmallButton("Mettre à jour maintenant")) cliUpdateDismissed_.clear(), requestCliUpdate();
         ui::sameLineIfFits(ui::buttonWidth("Vérifier maintenant"));
     }
-    if (ImGui::SmallButton(step == claude::CliUpdater::Step::Checking ? "Vérification…" : "Vérifier maintenant"))
+    if (ui::fitSmallButton(step == claude::CliUpdater::Step::Checking ? "Vérification…" : "Vérifier maintenant"))
         checkCliUpdate(true);
     ImGui::EndDisabled();
 }

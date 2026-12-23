@@ -312,7 +312,7 @@ void App::drawModelCards(std::string& model, claude::ClaudeSession* s) {
     bool pinned = false;
     for (auto& f : claude::modelFamilies()) pinned = pinned || (model != f.alias && claude::findModelFamily(model) == &f);
     if (customModel || pinned) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-    const bool advanced = ui::fitTreeNode("Options avancées###options-avancees");
+    const bool advanced = ui::fitTreeNode("Options avancées###options-avancees", ImGuiTreeNodeFlags_SpanAvailWidth);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Version précise et modèle de secours.");
     if (advanced) {
         ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
@@ -983,7 +983,8 @@ void App::drawConfigGeneral() {
         ImGui::TextDisabled("%s", ui::shortPath(claudeExe_, 1).c_str());
     }
     if (!claudeExe_.empty()) drawCliUpdateSettings();
-    if (ui::fitTreeNode("Choisir l'exécutable à la main", claudeExe_.empty() ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+    if (ui::fitTreeNode("Choisir l'exécutable à la main", ImGuiTreeNodeFlags_SpanAvailWidth |
+                                                          (claudeExe_.empty() ? ImGuiTreeNodeFlags_DefaultOpen : 0))) {
         const float detect = ui::buttonWidth("Détecter") + ImGui::GetStyle().ItemSpacing.x;
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x >= detect + fs * 4 ? -detect : -FLT_MIN);
         if (ImGui::InputTextWithHint("##exe", "détection automatique", &settings_.claudeExe))
@@ -1113,8 +1114,9 @@ void App::drawConfigAppearance() {
     auto row = [&](const char* label) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label);
-        ImGui::SameLine(fs * 7.5f);
-        if (ImGui::GetContentRegionAvail().x < fs * 8) ImGui::NewLine();  // volet étroit : champ sous son libellé
+        // Volet étroit : champ sous son libellé (mesuré avant SameLine, qui élargirait le contenu).
+        const float room = ImGui::GetContentRegionAvail().x;
+        if (room >= fs * 15.5f) ImGui::SameLine(fs * 7.5f);
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 13));
     };
     const char* uiIds[] = {"plex", "noto", "inter", "system"};

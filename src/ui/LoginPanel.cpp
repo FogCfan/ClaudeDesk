@@ -326,6 +326,11 @@ void App::drawLoginWindow() {
         ImGui::End();
         return;
     }
+    // Centrée avant d'avoir sa taille finale : elle grandit ensuite et peut sortir d'une petite fenêtre.
+    const ImVec2 pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+    const ImVec2 inside(std::max(vp->WorkPos.x, std::min(pos.x, vp->WorkPos.x + vp->WorkSize.x - 8 - size.x)),
+                        std::max(vp->WorkPos.y, std::min(pos.y, vp->WorkPos.y + vp->WorkSize.y - 8 - size.y)));
+    if (inside.x != pos.x || inside.y != pos.y) ImGui::SetWindowPos(inside);
     auto title = [&](const char* text, const ImVec4& color) {
         ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.25f);
         ImGui::PushTextWrapPos(std::max(ImGui::GetCursorPosX() + em, vp->WorkSize.x - 16 - ImGui::GetStyle().WindowPadding.x -

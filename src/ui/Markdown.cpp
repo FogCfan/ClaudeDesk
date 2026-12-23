@@ -308,9 +308,15 @@ void renderRichText(std::string_view text, const MdStyle& st, float wrapRight) {
                 ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(pos.x - 2, pos.y), ImVec2(pos.x + sz.x + 2, pos.y + sz.y),
                                                           col(pal.codeBg), 3.0f);
             }
+            ImGuiWindow* window = ImGui::GetCurrentWindow();
+            const float contentRight = window->DC.CursorMaxPos.x;
             ImGui::PushStyleColor(ImGuiCol_Text, color);
             selText(tok.data(), tok.data() + tok.size());
             ImGui::PopStyleColor();
+            // Les espaces qui suivent le mot ne décident pas du retour à la ligne : elles ne doivent pas non plus
+            // élargir le contenu. Un mot réellement trop large, lui, reste compté.
+            window->DC.CursorMaxPos.x = std::max(contentRight, std::min(window->DC.CursorMaxPos.x,
+                                                                        std::max(wrapRight, pos.x + wordW)));
             if (sg.kind == Link) {
                 ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
                 if (ImGui::IsItemHovered()) {

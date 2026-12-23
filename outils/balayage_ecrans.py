@@ -11,7 +11,10 @@ Chaque cas est une instance isolée de la version mac-debug : dossiers temporair
 (ceux de docs/refonte/banc-multi), pilote vidéo sans écran (écran fictif de 1024×768, à l'échelle 1 ; `--fenetre` pour le vrai). La liste des écrans est lue dans le code.
 Verdicts : ok, figé (délai dépassé), arrêt (code de sortie non nul), vide (pas d'image ou une seule couleur), coupé
 (contenu hors de la zone visible à droite, relevé par l'application : --debordements). Les coupures sont regroupées
-par fenêtre et élément ; liste complète dans _captures/balayage/debordements.md.
+par fenêtre et élément.
+Balayage complet (tous les écrans, les quatre tailles) : liste et images dans _captures/balayage/, la liste précédente
+étant gardée en debordements-precedent.md. Balayage partiel (--ecrans ou --tailles restreints) : tout va dans
+_captures/balayage-partiel/, sans toucher au balayage complet.
 Un cas en échec est rejoué une fois, seul. Code de sortie 1 s'il reste un échec.
 """
 import argparse
@@ -35,6 +38,7 @@ import versions  # noqa: E402  (image d'exemple, conversion BMP → PNG)
 
 SIZES = ["640x480", "820x600", "1100x800", "1280x800"]
 OUT = ROOT / "_captures" / "balayage"
+PARTIAL = ROOT / "_captures" / "balayage-partiel"
 
 # Débordements voulus, à ne pas compter : (motif du nom de fenêtre, motif de l'élément, raison).
 EXPECTED = [
@@ -274,7 +278,7 @@ def run(panel, size, args, diagnose=False):
             verdict = "ok", ""
         keep = verdict[0] != "ok" or args.garder
         if keep and shot.exists() and shot.stat().st_size:
-            versions.bmp_to_png(shot, OUT / (slug(panel, size) + ".png"))
+            versions.bmp_to_png(shot, args.sortie / (slug(panel, size) + ".png"))
         return verdict
     except subprocess.TimeoutExpired:
         return "figé", "pendant la préparation (export)"
@@ -300,6 +304,7 @@ def main():
     args = p.parse_args()
 
     names = screens()
+    known = len(names)
     missing = undocumented(names)
     if args.ecrans:
         patterns = args.ecrans.split(",")
@@ -316,12 +321,15 @@ def main():
     if not cases:
         print("Aucun écran ne correspond.")
         return 2
-    OUT.mkdir(parents=True, exist_ok=True)
-    ignore = OUT.parent / ".gitignore"
+    partial = len(names) < known or set(sizes) != set(SIZES)
+    out = args.sortie = PARTIAL if partial else OUT
+    out.mkdir(parents=True, exist_ok=True)
+    ignore = out.parent / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n")
-    for old in [*OUT.glob("*.png"), *OUT.glob("debordements.md")]:
-        old.unlink()
+    report = out / "debordements.md"
+    for old in [*out.glob("*.png"), *([report] if partial else [])]:
+        old.unlink(missing_ok=True)
 
     start = time.monotonic()
     print(f"{len(cases)} cas ({len(names)} écrans × {len(sizes)} tailles)", flush=True)
@@ -357,13 +365,15 @@ def main():
         print(f"{verdict:6} {s:9} {n}  {detail}")
     theme = "clair" if args.clair else "sombre"
     groups = grouped(sorted(cuts, key=lambda c: c[:2]))
+    if not partial and report.exists():  # gardée pour comparer ; remplacée seulement une fois le balayage terminé
+        report.replace(out / "debordements-precedent.md")
     if groups:
-        write_report(OUT / "debordements.md", groups, theme, len(cases))
+        write_report(report, groups, theme, len(cases))
         for key, g in groups:
             window, kind, element, px, sizes, count, shown = describe(key, g)
             print(f"coupé  {window} [{kind}] {element} : {px} px, {count} cas, {sizes} ({shown})")
     print(f"{len(failures)} échec(s) et {len(cuts)} cas coupé(s) ({len(groups)} défaut(s)) sur {len(cases)} cas, thème "
-          f"{theme}, {time.monotonic() - start:.0f} s" + (f" ; détail : {OUT.relative_to(ROOT)}/" if failures or cuts else ""))
+          f"{theme}, {time.monotonic() - start:.0f} s" + (f" ; détail : {out.relative_to(ROOT)}/" if failures or cuts else ""))
     return 1 if failures or cuts else 0
 
 

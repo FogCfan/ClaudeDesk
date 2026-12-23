@@ -11,6 +11,7 @@
 #include "util/Shortcuts.h"
 #include "app/App.h"
 #include "claude/Models.h"
+#include "ui/NarrowFit.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
@@ -555,7 +556,7 @@ void App::drawRestartDialog() {
 
 void App::drawUpdateSetting() {
     if (!version_) return;  // pas de dépôt : la fonction n'existe pas
-    ImGui::SeparatorText("Nouvelles versions de ClaudeDesk");
+    ui::fitSeparator("Nouvelles versions de ClaudeDesk");
     ui::checkboxWrapped("Préparer les nouvelles versions en arrière-plan", &settings_.prepareUpdates,
                         "Compilation en priorité basse, jamais sur batterie. Le redémarrage attend toujours votre clic.");
 }
@@ -774,13 +775,24 @@ void App::drawShortcutsWindow() {
 void App::drawShortcutTables() {
     auto section = [](const char* title, std::initializer_list<std::pair<const char*, const char*>> items) {
         ImGui::SeparatorText(title);
-        if (ImGui::BeginTable(title, 2, ImGuiTableFlags_SizingStretchProp)) {
+        // Trop étroit pour les deux colonnes sur une ligne : largeurs partagées et texte à la ligne.
+        float keys = 0, texts = 0;
+        for (auto& [k, v] : items) {
+            keys = std::max(keys, ImGui::CalcTextSize(util::shortcutText(k).c_str()).x);
+            texts = std::max(texts, ImGui::CalcTextSize(v).x);
+        }
+        const bool narrow = ImGui::GetContentRegionAvail().x < keys + texts + ImGui::GetStyle().CellPadding.x * 4;
+        if (ImGui::BeginTable(title, 2, narrow ? ImGuiTableFlags_SizingStretchSame : ImGuiTableFlags_SizingStretchProp)) {
             for (auto& [k, v] : items) {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
+                if (narrow) ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextColored(ui::palette().accent, "%s", util::shortcutText(k).c_str());
+                if (narrow) ImGui::PopTextWrapPos();
                 ImGui::TableSetColumnIndex(1);
+                if (narrow) ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextUnformatted(v);
+                if (narrow) ImGui::PopTextWrapPos();
             }
             ImGui::EndTable();
         }

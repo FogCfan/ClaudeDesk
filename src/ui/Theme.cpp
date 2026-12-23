@@ -226,9 +226,15 @@ float buttonWidth(const char* label) {
 }
 
 void sameLineIfFits(float w) {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    const float contentRight = window->DC.CursorMaxPos.x;
     ImGui::SameLine();
     // NewLine juste après SameLine annule ce dernier : l'élément suivant repart au début de la ligne d'en dessous.
-    if (ImGui::GetContentRegionAvail().x < w) ImGui::NewLine();
+    if (ImGui::GetContentRegionAvail().x < w) {
+        ImGui::NewLine();
+        // NewLine compte la position essayée dans la largeur du contenu : sans ceci, il dépasse de l'espacement.
+        window->DC.CursorMaxPos.x = contentRight;
+    }
 }
 
 namespace {
