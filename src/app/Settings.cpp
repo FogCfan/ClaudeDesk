@@ -28,9 +28,7 @@ void Settings::load(const std::string& path) {
     if (!j.is_object()) return;
     claudeExe = j.value("claudeExe", claudeExe);
     authMode = j.value("authMode", authMode);
-    orchHeaderFrac = std::clamp(j.value("orchHeaderFrac", orchHeaderFrac), 0.05f, 0.9f);
     orchLeftFrac = std::clamp(j.value("orchLeftFrac", orchLeftFrac), 0.1f, 0.9f);
-    orchHeaderCollapsed = j.value("orchHeaderCollapsed", orchHeaderCollapsed);
     if (j.contains("apiLimits")) apiLimits.fromJson(j["apiLimits"]);
     workspaceRoot = j.value("workspaceRoot", workspaceRoot);
     defaultCwd = j.value("defaultCwd", defaultCwd);
@@ -54,6 +52,11 @@ void Settings::load(const std::string& path) {
     orchUsageCeiling = std::clamp(j.value("orchUsageCeiling", orchUsageCeiling), 0.0, 1.0);
     enterSends = j.value("enterSends", enterSends);
     showThinking = j.value("showThinking", showThinking);
+    panelProjects = j.value("panelProjects", panelProjects);
+    panelInspector = j.value("panelInspector", panelInspector);
+    panelUsage = j.value("panelUsage", panelUsage);
+    panelConfig = j.value("panelConfig", panelConfig);
+    panelsNote = j.contains("panelProjects") ? j.value("panelsNote", false) : j.value("launchCount", 0) > 0;
     expandTools = j.value("expandTools", expandTools);
     wrapCode = j.value("wrapCode", wrapCode);
     artifactPreviews = j.value("artifactPreviews", artifactPreviews);
@@ -104,6 +107,7 @@ void Settings::load(const std::string& path) {
     energyOnBattery = std::clamp(j.value("energyOnBattery", energyOnBattery), 1, 3);
     dashDetached = j.value("dashDetached", dashDetached);
     dashShowIdle = j.value("dashShowIdle", dashShowIdle);
+    dashSeenAt = j.value("dashSeenAt", dashSeenAt);
     injectContext = j.value("injectContext", injectContext);
     autoRecap = j.value("autoRecap", autoRecap);
     recapModel = j.value("recapModel", recapModel);
@@ -124,15 +128,16 @@ void Settings::save(const std::string& path) const {
 std::string Settings::dump() const {
     json presets = json::array();
     for (auto& p : promptPresets) presets.push_back({{"name", p.name}, {"text", p.text}});
-    json j = {{"claudeExe", claudeExe},       {"authMode", authMode}, {"orchHeaderFrac", orchHeaderFrac}, {"orchLeftFrac", orchLeftFrac}, {"orchHeaderCollapsed", orchHeaderCollapsed}, {"apiLimits", apiLimits.toJson()}, {"workspaceRoot", workspaceRoot}, {"defaultCwd", defaultCwd},
+    json j = {{"claudeExe", claudeExe},       {"authMode", authMode}, {"orchLeftFrac", orchLeftFrac}, {"apiLimits", apiLimits.toJson()}, {"workspaceRoot", workspaceRoot}, {"defaultCwd", defaultCwd},
               {"defaultConfig", defaultConfig}, {"promptPresets", presets},     {"fontSize", fontSize},
               {"uiScale", uiScale},           {"theme", theme}, {"compactUi", compactUi}, {"orchMaxAgents", orchMaxAgents}, {"orchUsageCeiling", orchUsageCeiling}, {"enterSends", enterSends},
+              {"panelProjects", panelProjects}, {"panelInspector", panelInspector}, {"panelUsage", panelUsage}, {"panelConfig", panelConfig}, {"panelsNote", panelsNote},
               {"showThinking", showThinking}, {"expandTools", expandTools},     {"wrapCode", wrapCode}, {"artifactPreviews", artifactPreviews}, {"webPreviews", webPreviews},
               {"notifyOnFinish", notifyOnFinish}, {"autoRefreshUsage", autoRefreshUsage}, {"confirmBypass", confirmBypass},
               {"injectContext", injectContext}, {"autoRecap", autoRecap},       {"recapModel", recapModel},
               {"autosaveSeconds", autosaveSeconds}, {"recentCwds", recentCwds}, {"promptHistory", promptHistory},
               {"openOrchestrations", openOrchestrations}, {"openTabs", openTabs}, {"resumeConversations", resumeConversations}, {"activeTab", activeTab}, {"tutorialSeen", tutorialSeen}, {"launchCount", launchCount},
-              {"dashDetached", dashDetached}, {"dashShowIdle", dashShowIdle},
+              {"dashDetached", dashDetached}, {"dashShowIdle", dashShowIdle}, {"dashSeenAt", dashSeenAt},
               {"fpsMode", fpsMode}, {"fpsCap", fpsCap}, {"ecoIdle", ecoIdle}, {"ecoBackground", ecoBackground},
               {"showFps", showFps}, {"animations", animations}, {"animSpeed", animSpeed}, {"smoothScroll", smoothScroll},
               {"glowEffects", glowEffects}, {"highQuality", highQuality}, {"fontRenderer", fontRenderer},

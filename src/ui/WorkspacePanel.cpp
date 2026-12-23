@@ -136,7 +136,7 @@ void App::addFilesTo(const std::string& folderPath, const std::vector<std::strin
 }
 
 bool App::dropOnProjects(float x, float y, const std::string& file) {
-    if (!showWorkspace_ || page_ != 0) return false;
+    if (page_ != 0) return false;  // Projets non dessiné : projectsRect_ est vide
     if (x < projectsRect_[0] || x > projectsRect_[2] || y < projectsRect_[1] || y > projectsRect_[3]) return false;
     std::string target;
     for (auto& z : dropZones_)
@@ -155,13 +155,35 @@ bool App::dropOnProjects(float x, float y, const std::string& file) {
     return true;
 }
 
+// Fenêtre étroite : Projets s'ouvre par-dessus la conversation, sans toucher à l'ancrage enregistré.
+void App::drawProjectsOverlay() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(ImVec2(std::min(ImGui::GetFontSize() * 22, vp->WorkSize.x * 0.85f), vp->WorkSize.y));
+    if (projectsOverlayNew_) ImGui::SetNextWindowFocus();
+    dropZones_.clear();
+    ImGui::Begin("##projetsvolet", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoDocking);
+    const int tabBefore = selectTab_;
+    drawProjectsBody();
+    // Se referme : Échap, clic ailleurs ou conversation ouverte
+    const bool away = !projectsOverlayNew_ && !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+                      !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
+    const bool escape = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput &&
+                        ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (away || escape || (selectTab_ != tabBefore && selectTab_ >= 0)) projectsOverlay_ = false;
+    projectsOverlayNew_ = false;
+    ImGui::End();
+}
+
 void App::drawWorkspacePanel() {
     dropZones_.clear();
-    if (!ImGui::Begin("Projets", &showWorkspace_)) {
-        projectsRect_[2] = projectsRect_[0] - 1;  // panneau masqué : aucune zone de dépôt
-        ImGui::End();
-        return;
-    }
+    if (ImGui::Begin("Projets", &showWorkspace_)) drawProjectsBody();
+    ImGui::End();
+}
+
+void App::drawProjectsBody() {
     {
         ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
         projectsRect_[0] = p.x, projectsRect_[1] = p.y, projectsRect_[2] = p.x + sz.x, projectsRect_[3] = p.y + sz.y;
@@ -170,26 +192,33 @@ void App::drawWorkspacePanel() {
     if (ui::chip("+ Projet", &palp.link)) openNewProject_ = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Créer un projet (un dossier de travail + des thèmes)");
     ImGui::SameLine();
-    if (ui::chip("Importer", &palp.dim)) openImport();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Discussions de Claude, ou projet d'un autre ordinateur");
-    ImGui::SameLine();
-    if (ui::chip("⟳", &palp.dim)) {
-        workspace_.rescan();
-        dirCache_.clear();
-        orchFileCache_.clear();
+    if (ui::chip("…##projmore", &palp.dim)) ImGui::OpenPopup("##projmorepop");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Importer, relire, légende des icônes");
+    if (ImGui::BeginPopup("##projmorepop")) {
+        if (ImGui::MenuItem("Importer…")) openImport();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Discussions de Claude, ou projet d'un autre ordinateur");
+        if (ImGui::MenuItem("Relire les dossiers")) {
+            workspace_.rescan();
+            dirCache_.clear();
+            orchFileCache_.clear();
+        }
+        if (ImGui::BeginMenu("Légende des icônes")) {
+            drawIconLegend();
+            ImGui::EndMenu();
+        }
+        ImGui::EndPopup();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Relire le dossier des projets et les dossiers de travail");
-    ImGui::SameLine();
-    ui::chip("?", &palp.dim);
-    if (ImGui::IsItemHovered() || optPanel_ == "projets:legende") {  // (capture de test : légende affichée)
+    if (optPanel_ == "projets:legende") {  // capture de test : légende affichée
         ImGui::BeginTooltip();
         drawIconLegend();
         ImGui::EndTooltip();
     }
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##filter", "Rechercher (titre, récap, fichier)…", &treeFilter_);
+    ImGui::InputTextWithHint("##filter", "Filtrer (titre, récap, fichier)…", &treeFilter_);
 
-    ImGui::BeginChild("##tree");
+    // « Reprendre » et « Détails » sous l'arbre quand quelque chose est sélectionné et que l'Inspecteur est fermé
+    const bool footer = !showInspector_ && !(selectedConv_.empty() && selectedFolder_.empty() && selectedFile_.empty());
+    ImGui::BeginChild("##tree", ImVec2(0, footer ? -(ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y) : 0));
     if (!util::trim(treeFilter_).empty()) {
         // Résultats à plat
         std::function<void(ws::Folder*)> search = [&](ws::Folder* f) {
@@ -220,7 +249,7 @@ void App::drawWorkspacePanel() {
         }
     }
     ImGui::EndChild();
-    ImGui::End();
+    if (footer) drawSelectionBar();
 }
 
 bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int session, int sessions,
@@ -332,6 +361,7 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
     }
     if (ImGui::BeginPopup("##convctx")) {
         if (ImGui::MenuItem("Ouvrir / reprendre")) openConversation(m.id);
+        if (ImGui::MenuItem("Résultats") && openConversation(m.id)) galleryConv_ = m.id;
         if (ImGui::MenuItem("Renommer")) {
             renameTarget_ = m.id;
             renameIsFolder_ = false;
@@ -553,6 +583,7 @@ void App::drawFileItem(const std::string& path, ws::Folder* owner) {
         dropZones_.push_back({a.x, a.y, b.x, b.y, util::pathToUtf8(owner->path)});
     }
     if (ImGui::IsItemClicked()) {
+        showInspector_ = true;  // l'aperçu du fichier s'y affiche
         selectedFile_ = path;
         selectedFileOwner_ = owner ? util::pathToUtf8(owner->path) : std::string();
         selectedConv_.clear();
@@ -986,6 +1017,25 @@ void App::drawFileInspector() {
         ImGui::PopFont();
         ImGui::EndChild();
     }
+}
+
+void App::drawSelectionBar() {
+    const auto& pal = ui::palette();
+    ImGui::Separator();
+    if (!selectedConv_.empty() && selectedFile_.empty()) {
+        auto [folder, m] = workspace_.findConversation(selectedConv_);
+        if (m) {
+            const std::string id = m->id;
+            ui::pushAccentButton();
+            const bool resume = ImGui::Button("Reprendre");
+            ui::popAccentButton();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rouvre la conversation avec tout son historique");
+            ImGui::SameLine();
+            if (resume) openConversation(id);
+        }
+    }
+    if (ui::chip("Détails ▸", &pal.dim)) showInspector_ = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspecteur : notes, mémoire, récap ou contenu de la sélection");
 }
 
 void App::drawInspector() {

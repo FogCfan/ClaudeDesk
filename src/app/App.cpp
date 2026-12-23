@@ -160,7 +160,17 @@ int App::run(int argc, char** argv) {
     if (optPanel_.rfind("import:", 0) == 0) openProjectImport(optPanel_.substr(7));
     if (optPanel_.rfind("import!:", 0) == 0) openProjectImport(optPanel_.substr(8), true);
     if (optPanel_ == "light") settings_.theme = 1, applyTheme();
-    if (optPanel_ == "dashboard" || optPanel_ == "dashboard:demandes") page_ = 1;
+    if (optPanel_.rfind("projets", 0) == 0) showWorkspace_ = true, projectsOverlay_ = projectsOverlayNew_ = true;
+    if (optPanel_ == "projets:fichiers") showInspector_ = true;
+    // Page d'ouverture ; les captures --panel et un message passé en ligne de commande gardent leur écran.
+    if (optPanel_.empty() && optSend_.empty()) {
+        dashReadSaved();
+        std::vector<DashRequest> requests;
+        std::vector<DashWork> works;
+        dashCollect(requests, works);
+        if (opensOnDashboard(requests.size(), dashSaved_.size() + orchRuns_.size(), open_.size())) page_ = 1;
+    }
+    if (optPanel_ == "dashboard" || optPanel_.rfind("dashboard:", 0) == 0) page_ = 1;
     if (optPanel_ == "detached") openDashboardWindow();
     if (optPanel_.rfind("guide", 0) == 0) {
         showGuide_ = true;
@@ -285,15 +295,46 @@ int App::run(int argc, char** argv) {
             if (!orch_ && p->name != "Divers" && !p->agents().empty()) loadOrchestrator(p.get());
         demoRequests();
     }
+    // --panel dashboard:deleguer[-saisi|-commencer] : formulaire « Déléguer » (vide, saisi, saisi puis « Commencer »).
+    if (optPanel_.rfind("dashboard:deleguer", 0) == 0) {
+        std::vector<DashRequest> requests;
+        std::vector<DashWork> works;
+        dashReadSaved();
+        dashCollect(requests, works);
+        openDelegateForm(false, works);
+        if (optPanel_ != "dashboard:deleguer") {
+            DelegateDraft& d = delegate_.drafts[delegate_.project];
+            d.objective = "Une page qui liste les recettes de la semaine, avec les tests qui passent.";
+            d.typed = true;
+            delegateRefresh();
+        }
+        if (optPanel_ == "dashboard:deleguer-commencer") delegateStart();
+    }
+    // --panel a-vous[:voir|:clics] : les mêmes demandes inventées, vues depuis le cockpit (ligne « À vous »).
+    if (optPanel_.rfind("a-vous", 0) == 0) {
+        for (auto& p : workspace_.projects())
+            if (!orch_ && p->name != "Divers" && !p->agents().empty()) loadOrchestrator(p.get());
+        demoRequests();
+        for (auto& oc : open_)
+            if (!oc->session->permissions.empty()) oc->hiddenTab = true;
+        active_ = firstVisibleTab();
+        if (optPanel_ == "a-vous:voir")
+            if (const auto all = barRequests(); !all.empty()) barKey_ = barDrawer_ = all.front().key;
+    }
     if (optPanel_ == "apilimit") showApiLimit_ = true;  // fenêtre « Limite de dépenses API » (capture)
     if (optPanel_ == "orchestrator:discussion") orchShowDiscussion_ = true;
-    // --panel orchestrator[:budget|:modeles|:execution|:discussion] : ouvre la page (et un onglet).
+    // --panel orchestrator[:budget|:modeles|:execution|:discussion] : ouvre la page (et un groupe des réglages).
     if (optPanel_.rfind("orchestrator", 0) == 0 || !optOrchestrate_.empty()) {
         if (optPanel_ == "orchestrator:reglages") orchSettingsTab_ = 0;
         if (optPanel_ == "orchestrator:budget") orchSettingsTab_ = 1;
         if (optPanel_ == "orchestrator:modeles") orchSettingsTab_ = 2;
         if (optPanel_ == "orchestrator:execution") orchSettingsTab_ = 3;
         if (optPanel_ == "orchestrator:economie") orchSettingsTab_ = 4;
+        // --panel orchestrator:chercher:<mots> : les réglages filtrés.
+        if (optPanel_.rfind("orchestrator:chercher:", 0) == 0) {
+            orchSettingsTab_ = 0;
+            orchSettingsSearch_ = optPanel_.substr(22);
+        }
         if (optPanel_ == "orchestrator:pilotage") orchShowPilotage_ = true;
         // Bandeau « nouvelle conversation en préparation », avec un message retenu (jamais envoyé : flush bloqué).
         if (optPanel_ == "orchestrator:rotation") orchForcePreparing_ = true;
@@ -305,6 +346,47 @@ int App::run(int argc, char** argv) {
                     break;
                 }
         if (optPanel_ == "orchestrator:demandes") demoRequests();
+        // --panel orchestrator:encours[:budget] : orchestration d'exemple avec une question, sans rien lancer.
+        if (orch_ && optPanel_.rfind("orchestrator:encours", 0) == 0) {
+            const int64_t t = util::nowUnix();
+            usage_.onRateLimitEvent({{"rateLimitType", "five_hour"}, {"utilization", 0.41}, {"resetsAt", t + 7200}});
+            auto& o = *orch_;
+            o.state = claude::OrchState::WaitingHuman;
+            o.cycle = 3;
+            o.settings.maxCycles = 8;
+            o.settings.sessionShare = 0.5;
+            o.subscription = true;
+            o.windowBase = 0.29;
+            o.windowSpent = 0.12;
+            o.spentUsd = 1.84;
+            claude::HumanQuestion q;
+            q.title = "Priorité de l'opérateur puissance";
+            q.text = "Quelle priorité pour l'opérateur puissance ?";
+            q.options = {"Plus haute que la multiplication", "Comme la multiplication"};
+            o.questions = {q};
+            orchBudgetOpen_ = optPanel_ == "orchestrator:encours:budget";
+        }
+        // --panel orchestrator:pause / :termine / :bloque : les autres états, sans rien lancer.
+        if (orch_ && (optPanel_ == "orchestrator:pause" || optPanel_ == "orchestrator:termine")) {
+            auto& o = *orch_;
+            const bool done = optPanel_ == "orchestrator:termine";
+            o.state = done ? claude::OrchState::Finished : claude::OrchState::Paused;
+            o.cycle = done ? 5 : 3;
+            o.settings.maxCycles = 8;
+            o.settings.sessionShare = 0.5;
+            o.subscription = true;
+            o.windowBase = 0.29;
+            o.windowSpent = 0.12;
+            o.spentUsd = 1.84;
+            if (done)
+                o.finalSummary = "**L'opérateur puissance est en place.**\n\n- `^` est plus prioritaire que la "
+                                 "multiplication et s'associe à droite.\n- 6 tests ajoutés, tous verts.\n- Reste : "
+                                 "documenter l'opérateur dans le README.";
+            else
+                o.pauseReason = "mise en pause par vous (les tours en cours se terminent)";
+        }
+        if (orch_ && optPanel_ == "orchestrator:bloque") orch_->settings.objective.clear();
+        if (optPanel_ == "orchestrator:detail") orchBudgetOpen_ = true;
         // --panel orchestrator:arreter : une tâche en file pour le premier agent, et la fenêtre « Interrompre un agent ».
         if (orch_ && optPanel_ == "orchestrator:arreter")
             if (ws::Folder* pf = orchProjectFolder(); pf && !pf->agents().empty()) {
@@ -491,6 +573,8 @@ bool App::init() {
         }
     }
     settings_.load(settingsPath_);
+    showWorkspace_ = settings_.panelProjects, showInspector_ = settings_.panelInspector;
+    showUsage_ = settings_.panelUsage, showConfig_ = settings_.panelConfig;
     // Facturation (abonnement / clé API) : avant tout lancement de processus claude.
     apiKeyPath_ = util::pathToUtf8(dataDir / "api_key.bin");
     apiKey_ = claude::loadApiKey(apiKeyPath_);
@@ -607,7 +691,15 @@ void App::reloadFontFamilies() {
 }
 
 // Toutes les 3 s : les réglages ont-ils changé depuis la dernière écriture ? (comparaison du JSON enregistré)
+bool App::narrow() const { return ImGui::GetMainViewport()->WorkSize.x < 900 * dpiScale_; }
+
+bool App::projectsCollapsed() const { return narrow() && !projectsPinned_ && tourStep_ < 0; }
+
 void App::autosaveSettings() {
+    if (!tourSaved_) {  // les panneaux ouverts sont retenus (sauf ceux que la visite guidée ouvre)
+        settings_.panelProjects = showWorkspace_, settings_.panelInspector = showInspector_;
+        settings_.panelUsage = showUsage_, settings_.panelConfig = showConfig_;
+    }
     if (now_ - settingsCheckedAt_ < 3.0 || settingsPath_.empty()) return;
     settingsCheckedAt_ = now_;
     std::string cur = settings_.dump();
@@ -857,6 +949,7 @@ void App::shutdown() {
         if (!oc->session->entries.empty() && !oc->hiddenTab) settings_.openTabs.push_back(oc->session->localId);
     if (auto* oc = active()) settings_.activeTab = oc->session->localId;
     bool detached = dash_ != nullptr;
+    settings_.dashSeenAt = util::nowUnix();
     closeDashboardWindow();
     settings_.dashDetached = detached;
     saveOrchestrations();
@@ -913,6 +1006,7 @@ void App::frame() {
     if (!optScreenshot_.empty()) scriptDesignerExchangeTest();
     if (!optScreenshot_.empty()) scriptProjectsClick();
     if (!optScreenshot_.empty()) scriptPlayer();
+    if (!optScreenshot_.empty()) scriptRequestBar();
     ImGui::NewFrame();
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
 
@@ -920,6 +1014,7 @@ void App::frame() {
     drawMenuBar();
     drawStatusBar();
     if (page_ == 1 && dash_) page_ = 0;  // tableau de bord déjà dans sa propre fenêtre
+    drawRequestBar();                    // « À vous », sous la barre de menus
     // Fondu à l'arrivée sur une page
     if (page_ != lastPage_) {
         lastPage_ = page_;
@@ -976,21 +1071,24 @@ void App::frame() {
         drawAccountsPage();
         ImGui::End();
     } else {
-        if (showWorkspace_) drawWorkspacePanel();
+        if (!narrow()) projectsPinned_ = projectsOverlay_ = false;
+        projectsRect_[2] = projectsRect_[0] - 1;  // aucune zone de dépôt tant que Projets n'est pas dessiné
+        if (showWorkspace_ && !projectsCollapsed()) drawWorkspacePanel();
         if (showInspector_) drawInspector();
         drawConversationArea();
         if (showUsage_) drawUsagePanel();
         if (showConfig_) drawConfigWindow();
         if (showLog_) drawLogWindow();
+        if (projectsOverlay_ && projectsCollapsed()) drawProjectsOverlay();
     }
     ImGui::PopStyleVar();  // fondu de page
     if (showGuide_) drawGuideWindow();
     drawWelcomeModal();
     drawGuideReminder();
     drawTour();
+    drawRequestDrawer();
     if (showShortcuts_) drawShortcutsWindow();
     if (showAbout_) drawAboutWindow();
-    if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     drawNewProjectPopup();
     drawTransferWindow();
     drawResumeWindow();
@@ -1004,15 +1102,15 @@ void App::frame() {
     if (!ui::tickDictation(now_)) toast("La dictée du système n'a pas pu s'ouvrir : cliquez d'abord dans un champ de saisie.", true);
     drawCliUpdateCard();
 
-    // Notifications éphémères en bas à droite.
+    // Notifications éphémères en haut à droite : en bas, elles couvriraient la saisie et son bouton d'envoi.
     while (!toasts_.empty() && toasts_.front().until < now_) toasts_.pop_front();
     if (!toasts_.empty()) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         // Glisse depuis la droite à l'arrivée du plus récent
         float slide = settings_.animations ? 1.0f - ui::anim::easeOutCubic((float)((now_ - toasts_.back().start) / 0.3)) : 0.0f;
         if (slide > 0) ui::anim::markBusy();
-        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 16 + slide * 60, vp->WorkPos.y + vp->WorkSize.y - 16),
-                                ImGuiCond_Always, ImVec2(1, 1));
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 16 + slide * 60, vp->WorkPos.y + 16 + ImGui::GetFrameHeight() * 2),
+                                ImGuiCond_Always, ImVec2(1, 0));
         ImGui::SetNextWindowBgAlpha(0.95f);
         ImGui::Begin("##toasts", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
@@ -2226,7 +2324,7 @@ void App::handleGlobalShortcuts() {
         if (dash_) closeDashboardWindow();
         else openDashboardWindow();
     }
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Comma, g)) showConfig_ = true, configTab_ = 0;
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Comma, g)) showConfig_ = true, configTab_ = 0, page_ = 0;
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_R, g) && oc) requestRecap(oc->session->localId);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C, g) && oc) {
         for (auto it = oc->session->entries.rbegin(); it != oc->session->entries.rend(); ++it)

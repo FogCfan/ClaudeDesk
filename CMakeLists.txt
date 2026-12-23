@@ -111,7 +111,9 @@ add_library(desk_core STATIC
     src/workspace/ProjectResume.cpp
     src/util/Zip.cpp
     src/util/DocText.cpp
-    src/app/Settings.cpp)
+    src/app/Settings.cpp
+    src/app/DashModel.cpp
+    src/app/OrchSettingsModel.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
 if(WIN32)
     target_sources(desk_core PRIVATE src/claude/Process.cpp)
@@ -155,6 +157,8 @@ add_executable(ClaudeDesk
     src/ui/WorkspacePanel.cpp
     src/ui/PermissionPanel.cpp
     src/ui/Dashboard.cpp
+    src/ui/DelegateForm.cpp
+    src/ui/RequestBar.cpp
     src/ui/Attention.cpp
     src/ui/OrchControl.cpp
     src/ui/OrchestratorPanel.cpp
@@ -213,6 +217,8 @@ if(CLAUDEDESK_BUILD_TESTS)
     add_executable(desk_tests
         tests/test_main.cpp
         tests/test_strings.cpp
+        tests/test_dashboard.cpp
+        tests/test_orch_settings.cpp
         tests/test_protocol.cpp
         tests/test_models.cpp
         tests/test_cli_update.cpp

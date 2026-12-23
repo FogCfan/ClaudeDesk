@@ -1,0 +1,109 @@
+#pragma once
+// Logique du tableau de bord, sans interface : file des demandes en attente (ordre d'arrivée, sélection par
+// identifiant, demande disparue) et résumé « depuis le dernier passage ».
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "claude/Orchestrator.h"
+
+namespace app {
+
+// Une demande en attente : d'une conversation (autorisation, question, plan) ou question du chef de projet
+// (convId vide).
+struct DashRequest {
+    std::string key, convId, requestId, who, what;
+    bool question = false;
+};
+
+struct PendingSource {  // les demandes d'une conversation
+    struct Item {
+        std::string requestId, action;  // action : « exécuter une commande »…
+        bool question = false, plan = false;
+    };
+    std::string convId, who;
+    std::vector<Item> items;
+};
+
+// La liste unique des demandes : tableau de bord, barre de titre et ligne « À vous » lisent celle-ci.
+// `questionSeq` < 0 : pas de question du chef de projet.
+std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations, const std::string& chefName,
+                                      int questionSeq);
+
+// Commande qui supprime ou envoie en ligne (ce qu'elle fait), sinon nullptr : jamais de bouton orange.
+const char* commandRisk(const std::string& command);
+
+class DashQueue {
+public:
+    static constexpr double kInert = 0.4;  // boutons inertes après un changement de demande (double-clic)
+
+    // `present` : clés des demandes en attente à cet instant. Les connues gardent leur rang, les nouvelles
+    // s'ajoutent en bas, les disparues sortent. Renvoie vrai si la demande choisie a disparu sans réponse d'ici.
+    bool sync(const std::vector<std::string>& present, double now, int64_t wall);
+    void select(const std::string& key) { selected_ = key; }  // demande ou travail, choisi par l'utilisateur
+    // Réponse envoyée pour `key` : la suivante est choisie, boutons inertes un instant.
+    void answered(const std::string& key, double now);
+    std::string next(const std::string& key) const;  // demande suivante (en boucle), "" s'il n'y en a pas d'autre
+    void skip(double now);
+    bool has(const std::string& key) const;
+    bool inert(double now) const { return now < armedAt_; }
+    int64_t since(const std::string& key) const;  // première apparition (secondes Unix)
+    const std::string& selected() const { return selected_; }
+    const std::vector<std::string>& keys() const { return keys_; }
+
+private:
+    void advance(size_t rank, double now);  // choisit la demande arrivée au rang `rank` (ou la première)
+    std::vector<std::string> keys_;
+    std::map<std::string, int64_t> since_;
+    std::string selected_;
+    double armedAt_ = 0;
+};
+
+// Page d'ouverture : le tableau de bord dès qu'il a quelque chose à montrer, sinon l'accueil.
+bool opensOnDashboard(size_t requests, size_t orchestrations, size_t conversations);
+
+// --- Formulaire « Déléguer » ---
+
+// Ce qui empêche de lancer une orchestration : une phrase, "" si rien. Le bouton « Démarrer » de la page
+// Orchestrateur et le formulaire « Déléguer » lisent la même règle.
+struct LaunchCheck {
+    bool claudeFound = true, hasProject = true, folderOk = true, ownActive = false, unreadable = false;
+    size_t agents = 0;
+    std::string objective;
+    std::string runningName;  // autre orchestration en cours, "" sinon
+};
+std::string launchBlock(const LaunchCheck& c);
+
+// Orchestration d'un projet telle qu'elle serait chargée, lue sans rien écrire ni renommer : enregistrement (ou
+// `live`, l'état en mémoire) puis consignes préparées.
+struct DelegatePreview {
+    claude::OrchestratorSettings settings;
+    claude::OrchState state = claude::OrchState::Idle;
+    bool unreadable = false;
+};
+DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const std::string& live = {});
+
+// Saisie gardée pendant la session, par projet. `preset` < 0 : budget laissé tel quel.
+struct DelegateDraft {
+    std::string objective;
+    bool typed = false;
+    int preset = -1;
+};
+// Texte du champ : ce qui a été tapé, sinon l'objectif enregistré.
+std::string delegateObjective(const DelegateDraft& d, const std::string& saved);
+// Projet proposé : le premier de `wanted` qui figure dans `projects`, sinon le premier projet ("" sans projet).
+std::string delegateDefault(const std::vector<std::string>& wanted, const std::vector<std::string>& projects);
+
+// Une ligne du journal d'une orchestration : tâche finie, échec, ou autre.
+enum class LogOutcome { None, Done, Failed };
+LogOutcome logOutcome(const std::string& text);
+
+// « Boutique 4 tâches finies, 1 échec » ; "" s'il n'y a rien à dire.
+std::string newsText(const std::string& project, int done, int failed, bool waiting);
+// « Depuis hier 18:10 », « Depuis 09:12 », « Depuis le 12/12 » (heure locale).
+std::string sinceLabel(int64_t since, int64_t now);
+
+}  // namespace app

@@ -4,12 +4,14 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <set>
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "app/OrchSettingsModel.h"
 #include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
@@ -394,10 +396,7 @@ public:
         const claude::RateWindow* w = app.usage_.find(window);
         return w ? w->resetsAt : 0;
     }
-    bool isSubscription() override {
-        if (app.auth_.known && app.auth_.loggedIn) return !app.auth_.apiKey();  // facturation réelle (auth status)
-        return !app.usage_.subscription.empty() || app.usage_.find("five_hour") != nullptr;
-    }
+    bool isSubscription() override { return app.subscriptionBilling(); }
     bool apiKeyBilling() override { return app.apiBilling(); }
     std::string planName() override { return app.usage_.subscription; }
     int64_t now() override { return util::nowUnix(); }
@@ -1072,6 +1071,32 @@ void App::drawBudgetGauge(double f, double tol, float width, float height) {
                           (int)std::lround(tol * 100));
 }
 
+namespace {
+// Dépense, limite et part utilisée d'une orchestration lancée. Session de 5 h tout juste réinitialisée (ou comptes
+// restés sur une session passée) : chiffres de la nouvelle session, estimés jusqu'à la prochaine mesure.
+struct BudgetNow {
+    bool limited = false, capped = false;
+    double spent = 0, allowance = 0, fraction = -1;
+};
+BudgetNow budgetNow(claude::Orchestrator& o, const claude::RateWindow* five, bool sub, int64_t now) {
+    BudgetNow b;
+    b.limited = sub ? o.settings.sessionShare > 0 : o.settings.maxCostUsd > 0;
+    const bool stale = sub && five && o.windowStale(five->resetsAt, now);
+    const bool fresh = sub && five && five->expired(now);
+    const double u = sub && five ? five->current(now) : -1;
+    b.spent = sub ? (stale ? 0.0 : o.windowSpent) : o.budgetSpentUsd();
+    b.allowance = sub ? o.sessionAllowance() : o.settings.maxCostUsd;
+    b.fraction = b.limited ? o.budgetFraction() : -1;
+    if (fresh || stale) {
+        b.spent = 0;
+        b.allowance = b.limited ? o.allowanceFor(fresh ? 0.0 : std::max(0.0, u)) : 0;
+        b.fraction = b.limited ? 0.0 : -1;
+    }
+    b.capped = sub && five && o.settings.usagePause > 0 && u >= o.settings.usagePause;
+    return b;
+}
+}  // namespace
+
 // Carte « Budget » : chiffres lisibles, jauge, quota du compte, relance.
 void App::drawOrchestratorBudgetCard(bool sub) {
     const auto& pal = ui::palette();
@@ -1187,18 +1212,11 @@ void App::drawOrchestratorBudgetCard(bool sub) {
             stat("Limite", util::formatUsd(o.settings.maxCostUsd), pal.accent, fs * 10, true);
         }
     } else {
-        double allowance = sub ? o.sessionAllowance() : o.settings.maxCostUsd;
-        double f = limited ? o.budgetFraction() : -1;
-        // Session de 5 h tout juste réinitialisée : chiffres de la nouvelle session (estimés jusqu'à la prochaine
-        // mesure), comme la barre — et non ceux de la précédente.
-        const bool freshWindow = sub && five && five->expired(nowT);
-        if (freshWindow || staleWindow) {
-            spent = 0;
-            allowance = limited ? o.allowanceFor(freshWindow ? 0.0 : std::max(0.0, u)) : 0;
-            f = limited ? 0.0 : -1;
-        }
+        const BudgetNow now = budgetNow(o, five, sub, nowT);
+        const double allowance = now.allowance, f = now.fraction;
+        spent = now.spent;
         ImVec4 vc = f >= 1.0 + tol ? pal.err : f >= 1.0 ? pal.warn : f >= 0.75 ? ImVec4(0.90f, 0.72f, 0.25f, 1) : pal.ok;
-        bool capped = sub && five && o.settings.usagePause > 0 && u >= o.settings.usagePause;
+        const bool capped = now.capped;
         int cols = (u >= 0 ? 1 : 0) + (limited ? 4 : 1);
         float colW = std::max(fs * 6.5f, avail / (float)cols);
         sessionStat(colW);
@@ -1649,54 +1667,23 @@ void App::applySessionBarEdit(const SessionBarEdit& e, double roomBase, double a
 
 // Avancement + budget, côte à côte quand la place le permet.
 // Démarrer / Pause / Reprendre / Arrêter (carte « Avancement » et en-tête réduit).
-void App::drawOrchestratorControls() {
-    AppOrchHost host(*this, *shownRun());
-    auto& o = *orch_;
+// Liste des projets (page Orchestrateur) : verrouillée pendant le travail.
+void App::drawOrchestratorProjectCombo(float width) {
     ws::Folder* proj = orchProjectFolder();
-    bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
-    if (!o.running() && !paused) {
-        ImGui::BeginDisabled(util::trim(o.settings.objective).empty() || !proj || proj->agents().empty() || claudeExe_.empty());
-        if (ImGui::Button(o.state == claude::OrchState::Idle && o.cycle == 0 ? "▶ Démarrer" : "▶ Relancer")) orchestratorStart();
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Lance l'orchestrateur sur l'objectif (onglet Réglages).\n"
-                              "Une orchestration relancée repart de zéro (cycles, budget, journal),\n"
-                              "mais la conversation « Orchestrateur » garde sa mémoire.");
-        ImGui::SameLine();
-    }
-    if (o.running()) {
-        if (ImGui::Button("⏸ Pause")) {
-            o.pause("mise en pause par vous (les tours en cours se terminent)");
-            saveOrchestrator();
+    const bool locked = orch_ && orch_->running();
+    ImGui::BeginDisabled(locked);
+    ImGui::SetNextItemWidth(width);
+    if (ImGui::BeginCombo("##orchproj", proj ? proj->name.c_str() : "Choisir un projet…")) {
+        for (auto& p : workspace_.projects()) {
+            if (p->name == "Divers") continue;
+            std::string label = p->name + "  (" + std::to_string(p->agents().size()) + " agents)";
+            if (ImGui::Selectable(label.c_str(), p.get() == proj)) loadOrchestrator(p.get());
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Aucune nouvelle tâche n'est envoyée ; les agents finissent leur tour en cours.");
-        ImGui::SameLine();
+        ImGui::EndCombo();
     }
-    if (paused) {
-        if (ImGui::Button("▶ Reprendre")) {
-            o.resume(host);
-            saveOrchestrator();
-        }
-        ImGui::SameLine();
-    }
-    if (o.state != claude::OrchState::Idle) {
-        if (ImGui::Button("■ Arrêter")) {
-            o.stop();
-            saveOrchestrator();
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Arrête l'orchestration. Les tours en cours ne sont pas interrompus.");
-    }
-    // Arrêt propre de l'équipe (aussi dans Fichier › Arrêter les agents)
-    if (o.running() || o.tasksWorking() > 0) {
-        ImGui::SameLine();
-        if (ImGui::Button("Arrêter les agents ▾")) ImGui::OpenPopup("##stopagents");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Interrompre maintenant, laisser finir la tâche en cours, ou suspendre pour reprendre plus tard.");
-        if (ImGui::BeginPopup("##stopagents")) {
-            drawStopAgentsItems(true);
-            ImGui::EndPopup();
-        }
-    }
+    ImGui::EndDisabled();
+    if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Mettez l'orchestration en pause pour changer de projet.");
 }
 
 // « cycle 18 / 20 » : en couleur d'alerte à l'avant-dernier cycle et au-delà (on voit venir l'arrêt).
@@ -1718,148 +1705,337 @@ void App::drawCycleCounter() {
                           max);
 }
 
-// En-tête réduit : état, question en attente, commandes — sur une seule ligne, pour laisser la place à la discussion.
-void App::drawOrchestratorHeaderLine() {
-    const auto& pal = ui::palette();
-    auto& o = *orch_;
-    ImVec4 sc = o.state == claude::OrchState::Finished                                            ? pal.ok
-                : o.state == claude::OrchState::WaitingHuman || o.state == claude::OrchState::Paused ||
-                          o.state == claude::OrchState::UsagePause                                ? pal.warn
-                : o.running()                                                                     ? pal.accent
-                                                                                                  : pal.dim;
-    if (o.state == claude::OrchState::Thinking || o.state == claude::OrchState::Working) {
-        ui::spinner((float)now_, pal.accent);
-        ImGui::SameLine();
-    }
-    ui::badge(o.brainPaused() ? "En pause jusqu'à la prochaine session" : claude::orchStateLabel(o.state), sc);
-    ImGui::SameLine();
-    drawCycleCounter();
-    if (o.state == claude::OrchState::WaitingHuman) {
-        ImGui::SameLine();
-        ImGui::TextColored(pal.warn, "Une question vous attend");
-        ImGui::SameLine();
-        if (ui::chip("Répondre…", &pal.link)) settings_.orchHeaderCollapsed = false;
-    } else if (o.state == claude::OrchState::Finished && !o.finalSummary.empty()) {
-        ImGui::SameLine();
-        if (ui::chip("Lire le bilan", &pal.link)) orchShowBilan_ = true;
-    }
-    ImGui::SameLine(0, ImGui::GetFontSize());
-    drawOrchestratorControls();
-    ImGui::NewLine();
-}
-
-void App::drawOrchestratorStatus() {
+// Orchestration lancée : tout l'en-tête tient sur une ligne (projet, état, cycle, budget, commandes).
+void App::drawOrchestratorHeaderLine(bool sub) {
     const auto& pal = ui::palette();
     AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
-    ws::Folder* proj = orchProjectFolder();
-    float fs = ImGui::GetFontSize();
-    bool sub = o.state == claude::OrchState::Idle ? claude::Orchestrator::resolveSubscription(o.settings, host.isSubscription())
-                                                  : o.subscription;
-    float avail = ImGui::GetContentRegionAvail().x;
-    bool wide = avail > fs * 62;
-    float gap = ImGui::GetStyle().ItemSpacing.x;
-    float budgetW = wide ? std::clamp(avail * 0.5f, fs * 36, fs * 58) : avail;
-    float progW = wide ? avail - budgetW - gap : avail;
-    float cardH = ImGui::GetTextLineHeightWithSpacing() * 9.6f;
-    auto beginCard = [&](const char* id, float w) {
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.cardBg);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ImGui::GetStyle().FrameRounding + 3);
-        ImGui::BeginChild(id, ImVec2(w, wide ? cardH : 0),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding | (wide ? 0 : ImGuiChildFlags_AutoResizeY));
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-    };
+    const float fs = ImGui::GetFontSize();
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float pad = ImGui::GetStyle().FramePadding.x * 2;
+    const int64_t nowT = util::nowUnix();
+    const bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
+    const bool finished = o.state == claude::OrchState::Finished;
+    const bool spinning = o.state == claude::OrchState::Thinking || o.state == claude::OrchState::Working;
+    const claude::RateWindow* five = usage_.find("five_hour");
+    const BudgetNow b = budgetNow(o, five, sub, nowT);
 
-    ImGui::Spacing();
-    // --- Avancement ---
-    beginCard("##progress", progW);
-    {
-        ImVec4 sc = o.state == claude::OrchState::Finished                                        ? pal.ok
-                    : o.state == claude::OrchState::WaitingHuman                                  ? pal.warn
-                    : o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause ? pal.warn
-                    : o.running()                                                                 ? pal.accent
-                                                                                                  : pal.dim;
-        ImGui::PushFont(fontBold, 0.0f);
-        ImGui::TextUnformatted("Avancement");
-        ImGui::PopFont();
+    const ImVec4 sc = finished                                                 ? pal.ok
+                      : o.state == claude::OrchState::WaitingHuman || paused   ? pal.warn
+                      : o.running()                                            ? pal.accent
+                                                                               : pal.dim;
+    const std::string state = o.brainPaused() ? "En pause" : claude::orchStateLabel(o.state);
+    // Valeur écrite à côté de la barre : part du budget, ou dépense quand il n'y a pas de limite.
+    std::string value = b.limited ? std::to_string((int)std::lround(std::max(0.0, b.fraction) * 100)) + " %"
+                                  : sub ? pctText(b.spent) : util::formatUsd(b.spent);
+    value += orchBudgetOpen_ ? " ▴" : " ▾";
+
+    // Boutons de droite : mesurés d'abord, le projet et la barre se partagent le reste.
+    float right = ui::buttonWidth("Arrêter ▾") + gap + ui::buttonWidth("…");
+    if (o.running()) right += ui::buttonWidth("Pause") + gap;
+    if (paused) right += ui::buttonWidth("Reprendre") + gap;
+    const std::string cycle = o.settings.maxCycles > 0
+                                  ? "cycle " + std::to_string(o.cycle) + " / " + std::to_string(o.settings.maxCycles)
+                                  : "cycle " + std::to_string(o.cycle);
+    const float stateW = ImGui::CalcTextSize(state.c_str()).x + gap + (spinning ? fs * 1.3f : 0.0f);
+    const float cycleW = ImGui::CalcTextSize(cycle.c_str()).x + gap;
+    const float valueW = ImGui::CalcTextSize(value.c_str()).x + pad + gap;
+    float flex = ImGui::GetContentRegionAvail().x - right - stateW - valueW - gap * 4;
+    const bool showCycle = flex - cycleW >= fs * 11;
+    if (showCycle) flex -= cycleW;
+    const float barW = std::clamp(flex * 0.4f, fs * 3, fs * 14);
+    const float comboW = std::clamp(flex - barW, fs * 7, fs * 15);
+
+    drawOrchestratorProjectCombo(comboW);
+    ImGui::SameLine(0, fs * 0.8f);
+    ImGui::AlignTextToFramePadding();
+    if (spinning) {
+        ui::spinner((float)now_, pal.accent);
         ImGui::SameLine();
-        if (o.state == claude::OrchState::Thinking || o.state == claude::OrchState::Working) {
-            ui::spinner((float)now_, pal.accent);
-            ImGui::SameLine();
-        }
-        ui::badge(o.brainPaused() ? "En pause jusqu'à la prochaine session" : claude::orchStateLabel(o.state), sc);
+    }
+    ImGui::TextColored(sc, "%s", state.c_str());
+    if (ImGui::IsItemHovered() && (!showCycle || o.brainPaused()))
+        ImGui::SetTooltip("%s%s%s", o.brainPaused() ? "En pause jusqu'à la prochaine session de 5 h" : state.c_str(),
+                          " · ", cycle.c_str());
+    if (showCycle) {
         ImGui::SameLine();
         drawCycleCounter();
-        if (o.finalPhase()) {
-            ImGui::SameLine();
-            ui::badge("conclusion demandée", pal.warn);
-        }
-        // Résumé de l'équipe
-        int working = 0, waiting = 0, done = 0, failed = 0, queued = 0;
-        if (proj)
-            for (ws::Folder* ch : proj->agents()) {
-                AgentView v = agentView(ch->name);
-                working += v.working;
-                waiting += v.attention;
-                if (v.task && v.task->done) (v.task->failed ? failed : done)++;
-                if (v.task && !v.task->sent && !v.task->done) ++queued;
-            }
-        std::string team = std::to_string(proj ? proj->agents().size() : 0) + " agents";
-        if (working) team += " · " + std::to_string(working) + " au travail";
-        if (waiting) team += " · " + std::to_string(waiting) + " vous attendent";
-        if (queued) team += " · " + std::to_string(queued) + " en file";
-        if (done) team += " · " + std::to_string(done) + " terminé(s)";
-        if (failed) team += " · " + std::to_string(failed) + " échec(s)";
-        ImGui::TextDisabled("Équipe : %s", team.c_str());
-        if (o.settings.isolation.enabled && o.state != claude::OrchState::Idle) drawIntegrationLine();
-        if (!o.log.empty()) {
-            std::string ev = o.log.back().text;
-            // Place réelle après l'étiquette : le texte ne déborde plus de la carte
-            float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Dernier événement :").x -
-                         ImGui::GetStyle().ItemSpacing.x - ImGui::CalcTextSize("…").x;
-            while (ev.size() > 8 && ImGui::CalcTextSize(ev.c_str()).x > room) ev = util::truncateUtf8(ev, ev.size() - 6);
-            ImGui::TextDisabled("Dernier événement :");
-            ImGui::SameLine();
-            ImGui::TextUnformatted(ev.c_str());  // truncateUtf8 ajoute déjà « … »
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", o.log.back().text.c_str());
-        }
-        if (!o.pauseReason.empty() && (o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause)) {
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextColored(pal.warn, "%s", o.pauseReasonAt(util::nowUnix()).c_str());  // compte à rebours
-            ImGui::PopTextWrapPos();
-        }
-        ImGui::Spacing();
-        drawOrchestratorControls();
     }
-    ImGui::EndChild();
-    if (wide) ImGui::SameLine(0, gap);
+    ImGui::SameLine(0, fs * 0.8f);
+    const float barH = fs * 0.55f;
+    const float y = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosY(y + (ImGui::GetFrameHeight() - barH) * 0.5f);
+    drawBudgetGauge(std::max(0.0, b.fraction), b.limited ? o.tolerance() : 0.0, barW, barH);
+    if (ImGui::IsItemClicked()) orchBudgetOpen_ = !orchBudgetOpen_;
+    ImGui::SameLine();
+    ImGui::SetCursorPosY(y);
+    const ImVec4 vc = b.capped || b.fraction >= 1.0 ? pal.warn : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    if (ui::chip((value + "###orchbudgetchip").c_str(), &vc)) orchBudgetOpen_ = !orchBudgetOpen_;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s\nCliquer : repères, limite, équivalent API, relance du budget.",
+                          b.capped    ? "Plafond du compte atteint."
+                          : b.limited ? "Part du budget utilisée."
+                                      : "Dépense de l'orchestration (sans limite).");
 
-    // --- Budget ---
-    beginCard("##budgetcard", budgetW);
-    drawOrchestratorBudgetCard(sub);
-    ImGui::EndChild();
-
-    if (o.state == claude::OrchState::Finished && !o.finalSummary.empty()) {
-        std::string first;
-        for (auto& l : util::splitLines(o.finalSummary)) {
-            std::string t = util::trim(l);
-            util::replaceAll(t, "**", "");
-            if (!t.empty()) {
-                first = t;
-                break;
-            }
+    ImGui::SameLine();
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - right));
+    if (o.running()) {
+        if (ImGui::Button("Pause")) {
+            o.pause("mise en pause par vous (les tours en cours se terminent)");
+            saveOrchestrator();
         }
-        ImGui::TextColored(pal.ok, "✓");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Aucune nouvelle tâche n'est envoyée ; les agents finissent leur tour en cours.");
         ImGui::SameLine();
-        float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Lire le bilan").x - fs * 3;
-        std::string line = first;
+    }
+    if (paused) {
+        ui::pushAccentButton();
+        if (ImGui::Button("Reprendre")) {
+            o.resume(host);
+            saveOrchestrator();
+        }
+        ui::popAccentButton();
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Arrêter ▾")) ImGui::OpenPopup("##orchstop");
+    if (ImGui::BeginPopup("##orchstop")) {
+        if (ImGui::MenuItem("Arrêter l'orchestration")) {
+            o.stop();
+            saveOrchestrator();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Les tours en cours ne sont pas interrompus.");
+        if (o.running() || o.tasksWorking() > 0) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Les agents");
+            drawStopAgentsItems(true);
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("…")) ImGui::OpenPopup("##orchmore");
+    if (ImGui::BeginPopup("##orchmore")) {
+        if (ImGui::MenuItem(("Journal (" + std::to_string(o.log.size()) + ")").c_str())) orchShowJournal_ = true;
+        ImGui::EndPopup();
+    }
+    // Détail déplié : juste sous la barre qui l'ouvre.
+    if (orchBudgetOpen_) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.cardBg);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ImGui::GetStyle().FrameRounding + 3);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(fs * 10, ImGui::GetMainViewport()->WorkSize.y * 0.40f)));
+        ImGui::BeginChild("##orchbudget", ImVec2(0, 0),
+                          ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
+        drawOrchestratorBudgetCard(sub);
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+    }
+}
+
+// Sous la ligne et la question : ce qui ne doit pas être manqué.
+void App::drawOrchestratorHeaderNotes() {
+    const auto& pal = ui::palette();
+    auto& o = *orch_;
+    const float fs = ImGui::GetFontSize();
+    const float maxH = std::max(fs * 10, ImGui::GetMainViewport()->WorkSize.y * 0.40f);
+    const bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
+    if (paused && !o.brainPaused() && !o.cyclesExhausted() && !o.pauseReason.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(pal.warn, "%s", o.pauseReasonAt(util::nowUnix()).c_str());  // compte à rebours
+        ImGui::PopTextWrapPos();
+    }
+    if (o.finalPhase()) ImGui::TextColored(pal.warn, "Conclusion demandée.");
+    if (integrationBlocked()) drawIntegrationLine();
+    if (o.state != claude::OrchState::WaitingHuman && o.brainPaused()) {
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, maxH));
+        ImGui::BeginChild("##brainnote", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY);
+        drawOrchestratorPauseNote();
+        ImGui::EndChild();
+    }
+}
+
+bool App::integrationBlocked() const {
+    if (!orch_ || !orch_->settings.isolation.enabled || orch_->state == claude::OrchState::Idle) return false;
+    const auto& in = orch_->integ;
+    return in.repo == claude::Integrator::Repo::Error || (in.ready() && in.pendingForTarget > 0);
+}
+
+// Résumé de l'équipe et dernier événement, en haut de l'onglet « Équipe ».
+void App::drawOrchestratorActivity() {
+    auto& o = *orch_;
+    ws::Folder* proj = orchProjectFolder();
+    int working = 0, waiting = 0, done = 0, failed = 0, queued = 0;
+    if (proj)
+        for (ws::Folder* ch : proj->agents()) {
+            AgentView v = agentView(ch->name);
+            working += v.working;
+            waiting += v.attention;
+            if (v.task && v.task->done) (v.task->failed ? failed : done)++;
+            if (v.task && !v.task->sent && !v.task->done) ++queued;
+        }
+    std::string team = std::to_string(proj ? proj->agents().size() : 0) + " agents";
+    if (working) team += " · " + std::to_string(working) + " au travail";
+    if (waiting) team += " · " + std::to_string(waiting) + " vous attendent";
+    if (queued) team += " · " + std::to_string(queued) + " en file";
+    if (done) team += " · " + std::to_string(done) + " terminé(s)";
+    if (failed) team += " · " + std::to_string(failed) + " échec(s)";
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextDisabled("Équipe : %s", team.c_str());
+    ImGui::PopTextWrapPos();
+    if (o.settings.isolation.enabled && o.state != claude::OrchState::Idle && !integrationBlocked()) drawIntegrationLine();
+    if (!o.log.empty()) {
+        std::string ev = o.log.back().text;
+        float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Dernier événement :").x -
+                     ImGui::GetStyle().ItemSpacing.x - ImGui::CalcTextSize("…").x;
+        while (ev.size() > 8 && ImGui::CalcTextSize(ev.c_str()).x > room) ev = util::truncateUtf8(ev, ev.size() - 6);
+        ImGui::TextDisabled("Dernier événement :");
+        ImGui::SameLine();
+        ImGui::TextUnformatted(ev.c_str());  // truncateUtf8 ajoute déjà « … »
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", o.log.back().text.c_str());
+    }
+}
+
+// Au repos (avant le départ, et après la fin) : objectif, budget, équipe, réglages et le bouton de lancement.
+void App::drawOrchestratorRest() {
+    const auto& pal = ui::palette();
+    auto& o = *orch_;
+    ws::Folder* proj = orchProjectFolder();
+    const float fs = ImGui::GetFontSize();
+    const float width = std::min(ImGui::GetContentRegionAvail().x, fs * 52);
+    const std::string project = util::pathToUtf8(proj->path);
+    if (rest_.project != project) rest_.error.clear();
+    if (rest_.project != project || now_ - rest_.readAt > 1.0) {
+        rest_.project = project;
+        rest_.readAt = now_;
+        rest_.check = launchCheckFor(proj);
+    }
+    auto heading = [&](const char* text) {
+        ImGui::PushFont(fontBold, 0.0f);
+        ImGui::TextUnformatted(text);
+        ImGui::PopFont();
+    };
+    const bool again = o.cycle > 0;
+
+    ImGui::Spacing();
+    heading(o.state == claude::OrchState::Finished ? "Que faut-il obtenir ensuite ?" : "Que faut-il obtenir ?");
+    // Même saisie que « Déléguer » : ce qui y a été tapé sans lancer s'affiche ici, mais rien n'est écrit dans le
+    // projet tant qu'on n'agit pas sur cette page.
+    const auto kept = delegate_.drafts.find(project);
+    const DelegateDraft draft = kept != delegate_.drafts.end() ? kept->second : DelegateDraft{};
+    std::string text = delegateObjective(draft, o.settings.objective);
+    if (launchObjectiveField("##objectif", text, width, 3, false)) {
+        o.settings.objective = text;
+        o.changed = true;
+        if (kept != delegate_.drafts.end()) kept->second.typed = false;
+    }
+    const int preset = draft.preset;
+
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    heading("Budget");
+    ImGui::SameLine(0, fs);
+    const int picked = launchBudgetCombo(o.settings, preset, std::min(fs * 20, ImGui::GetContentRegionAvail().x));
+    if (picked >= 0) {
+        if (!claude::budgetPresetMatches(o.settings, claude::kBudgetPresets[picked])) {
+            claude::applyBudgetPreset(o.settings, claude::kBudgetPresets[picked]);
+            o.changed = true;
+        }
+        if (auto it = delegate_.drafts.find(project); it != delegate_.drafts.end()) it->second.preset = -1;
+    }
+    const char* detail = orchBudgetOpen_ ? "Détail ▴###restbudget" : "Détail ▾###restbudget";
+    ui::sameLineIfFits(ui::buttonWidth("Détail ▾"));
+    if (ui::chip(detail)) orchBudgetOpen_ = !orchBudgetOpen_;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Limite, repères de la session, équivalent API.");
+    if (const std::string hint = budgetHint(o.settings, picked < 0 ? preset : -1); !hint.empty()) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+        ImGui::TextDisabled("%s", hint.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    if (orchBudgetOpen_) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.cardBg);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ImGui::GetStyle().FrameRounding + 3);
+        ImGui::BeginChild("##orchbudget", ImVec2(width, 0),
+                          ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
+        drawOrchestratorBudgetCard(claude::Orchestrator::resolveSubscription(o.settings, subscriptionBilling()));
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+    }
+
+    // Équipe et réglages, une ligne chacun.
+    std::string names;
+    const auto agents = proj->agents();
+    for (auto* a : agents) names += (names.empty() ? " : " : ", ") + a->name;
+    const std::string team = std::to_string(agents.size()) + (agents.size() > 1 ? " agents" : " agent") + names;
+    auto oneLine = [&](std::string line, float room) {
+        const std::string full = line;
         while (line.size() > 8 && ImGui::CalcTextSize(line.c_str()).x > room) line = util::truncateUtf8(line, line.size() - 6);
-        ImGui::TextUnformatted((line + (line != first ? "…" : "")).c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Lire le bilan")) orchShowBilan_ = true;
+        ImGui::TextDisabled("%s", line.c_str());
+        if (line != full && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", full.c_str());
+    };
+    heading("Équipe");
+    ImGui::SameLine(0, fs);
+    oneLine(team, width - ImGui::GetCursorPosX());
+
+    namespace page = orchpage;
+    std::string changes;
+    claude::OrchestratorSettings shownSettings = o.settings;
+    shownSettings.objective = claude::OrchestratorSettings{}.objective;  // déjà écrit au-dessus
+    const bool sub = claude::Orchestrator::resolveSubscription(o.settings, subscriptionBilling());
+    for (auto [g, title] : {std::pair{page::Group::Goal, "Objectif et budget"}, std::pair{page::Group::Models, "Modèles"},
+                            std::pair{page::Group::Exec, "Exécution"}, std::pair{page::Group::Economy, "Économie"}}) {
+        const std::string sum = page::summary(shownSettings, settings_.localLlm, g, sub);
+        if (sum != "tout est au défaut") changes += (changes.empty() ? "" : " · ") + std::string(title) + " : " + sum;
+    }
+    ImGui::AlignTextToFramePadding();
+    heading("Réglages");
+    ImGui::SameLine(0, fs);
+    oneLine(changes.empty() ? "tout est au défaut" : changes,
+            width - ImGui::GetCursorPosX() - ui::buttonWidth("Modifier") - fs);
+    ImGui::SameLine();
+    if (ui::chip("Modifier", &pal.link)) orchSettingsTab_ = 0;
+
+    ImGui::Spacing();
+    LaunchCheck check = rest_.check;
+    check.objective = text;
+    const std::string block = launchBlock(check);
+    ImGui::BeginDisabled(!block.empty());
+    ui::pushAccentButton();
+    const bool go = ImGui::Button(again ? "Relancer" : "Démarrer", ImVec2(fs * 8, 0));
+    ui::popAccentButton();
+    ImGui::EndDisabled();
+    if (again && ImGui::IsItemHovered())
+        ImGui::SetTooltip("Repart de zéro (cycles, budget, journal) ;\nla conversation « Orchestrateur » garde sa mémoire.");
+    const std::string& why = block.empty() ? rest_.error : block;
+    if (!why.empty()) {
+        ui::sameLineIfFits(ImGui::CalcTextSize(why.c_str()).x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(pal.warn, "%s", why.c_str());
+        ImGui::PopTextWrapPos();
     }
     ImGui::Spacing();
+    if (go && block.empty()) {
+        rest_.error.clear();
+        if (launchOrchestration(proj, text, preset, rest_.error)) delegate_.drafts.erase(project);
+    }
+}
+
+void App::drawOrchestratorBilan() {
+    const auto& pal = ui::palette();
+    const float fs = ImGui::GetFontSize();
+    ImGui::Spacing();
+    ImGui::PushFont(fontBold, 0.0f);
+    ImGui::TextColored(pal.ok, "✓ Bilan");
+    ImGui::PopFont();
+    ImGui::SameLine();
+    if (ui::chip("Tout lire", &pal.link)) orchShowBilan_ = true;
+    // Hauteur du texte, bornée : au-delà il défile, et l'onglet « Bilan » le montre en entier.
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0),
+                                        ImVec2(FLT_MAX, std::max(fs * 6, ImGui::GetMainViewport()->WorkSize.y * 0.24f)));
+    ImGui::BeginChild("##bilanhaut", ImVec2(std::min(ImGui::GetContentRegionAvail().x, fs * 52), 0),
+                      ImGuiChildFlags_AutoResizeY);
+    ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
+    ui::renderMarkdown(ui::parseMarkdown(orch_->finalSummary), md, 890000);
+    ImGui::EndChild();
 }
 
 // Pause décidée par l'orchestrateur lui-même (@@PAUSE) : une information, pas une question.
@@ -1974,8 +2150,8 @@ void App::drawOrchestratorStalledNote() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Retire le plafond de cycles (le budget reste la limite) et reprend.");
         ImGui::SameLine();
-        if (ui::chip("Régler…", &pal.link)) orchSettingsTab_ = 3;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Réglages › Exécution : « Cycles maximum ».");
+        if (ui::chip("Régler…", &pal.link)) orchSettingsTab_ = 5;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Réglages › Exécution › Suivi : « Cycles maximum ».");
     } else {
         if (ImGui::Button("▶ Reprendre")) {
             o.resume(host);
@@ -2014,7 +2190,7 @@ void App::drawOrchestratorQuestion() {
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
         // Hauteur limitée (défilement au-delà) : l'équipe et la discussion restent visibles en dessous.
         ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 10,
-                                                                                  ImGui::GetMainViewport()->WorkSize.y * 0.40f)));
+                                                                                  ImGui::GetMainViewport()->WorkSize.y * 0.47f)));
         ImGui::BeginChild("##question", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
         ImGui::PushFont(fontBold, 0.0f);
         ImGui::TextColored(pal.warn, qs.size() > 1 ? "❓ L'orchestrateur a %d questions pour vous" : "❓ L'orchestrateur a besoin de vous",
@@ -2124,14 +2300,83 @@ void App::drawOrchestratorQuestion() {
 
 // Réglages : page simple (niveaux de budget) ou avancée (onglets).
 void App::drawOrchestratorSettings() {
+    namespace page = app::orchpage;
     const auto& pal = ui::palette();
     AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
-    ws::Folder* proj = orchProjectFolder();
-    (void)proj;
-    (void)pal;
-    // --- Réglages ------------------------------------------------------------------------------
-    if (orchSettingsTab_ > 0) orchAdvanced_ = true;
+    // --- Réglages : une page, des groupes repliés et résumés, une recherche (OrchSettingsModel) -----------------
+    // Lien vers un groupe (--panel, « Régler… », « Tous les réglages ») : il s'ouvre et vient en haut.
+    int jump = -1;
+    if (orchSettingsTab_ > 0) {
+        jump = orchSettingsTab_;
+        orchSettingsSearch_.clear();
+        ++orchGroupSeq_[jump == 5 ? (int)page::Group::Exec : jump - 1];
+        if (jump == 5) ++orchFollowSeq_;
+    }
+    orchSettingsTab_ = -1;
+
+    const bool clearable = !orchSettingsSearch_.empty();
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x - (clearable ? ImGui::GetFrameHeight() * 2 : 0.0f),
+                                     ImGui::GetFontSize() * 22));
+    ImGui::InputTextWithHint("##chercher", "Chercher un réglage", &orchSettingsSearch_);
+    if (clearable) {
+        ImGui::SameLine();
+        if (ui::chip("Effacer")) orchSettingsSearch_.clear();
+    }
+    ImGui::Spacing();
+    const std::string query = util::trim(orchSettingsSearch_);
+    const std::set<std::string> hits = page::search(query);
+    if (!query.empty() && hits.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("Aucun réglage ne correspond à « %s ».", query.c_str());
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    const std::function<bool(const char*)> show = [&](const char* id) { return query.empty() || hits.count(id) > 0; };
+    auto shows = [&](page::Sub s) {
+        for (const page::Entry& e : page::entries())
+            if (e.sub == s && show(e.id)) return true;
+        return false;
+    };
+    auto help = [&](const char* id) {
+        ImGui::SameLine();
+        ui::helpMarker(page::entry(id).help);
+    };
+    // Bloc repliable. Pendant une recherche, l'identifiant dépend du texte : les blocs trouvés s'ouvrent, sans toucher
+    // à ce qui était ouvert avant. Renvoie true : dessiner puis ui::endDisclosure() ; endSection() dans tous les cas.
+    auto block = [&](const char* id, const char* title, const std::string& summary, bool visible, int seq, bool target) {
+        ImGui::PushID(query.c_str());
+        ImGui::PushID(seq);
+        if (!visible) return false;
+        if (target) ImGui::SetScrollHereY(0.0f);
+        return ui::beginDisclosure(id, title, query.empty() ? summary.c_str() : nullptr, !query.empty() || seq > 0);
+    };
+    auto endSection = [] {
+        ImGui::PopID();
+        ImGui::PopID();
+    };
+    struct Section {
+        decltype(block)& blockFn;
+        decltype(shows)& showsFn;
+        const std::function<bool(const char*)>& showFn;
+        const claude::OrchestratorSettings& s;
+        const claude::LocalLlmSettings& llm;
+        bool subscription;
+        int* seq;
+        int followSeq, jump;
+        bool operator()(const char* id, const char* title, page::Group g) const {
+            bool visible = false;
+            for (const page::Entry& e : page::entries()) visible |= e.group == g && showFn(e.id);
+            return blockFn(id, title, page::summary(s, llm, g, subscription), visible, seq[(int)g],
+                           jump == (int)g + 1 && g != page::Group::Goal);  // le premier reste sous la recherche
+        }
+        bool operator()(const char* id, const char* title, page::Sub sub) const {
+            return blockFn(id, title, page::summary(s, llm, sub), showsFn(sub), sub == page::Sub::Follow ? followSeq : 0,
+                           sub == page::Sub::Follow && jump == 5);
+        }
+    } section{block, shows, show, o.settings, settings_.localLlm,
+              o.running() ? o.subscription : claude::Orchestrator::resolveSubscription(o.settings, host.isSubscription()),
+              orchGroupSeq_, orchFollowSeq_, jump};
     {
         float w = ImGui::GetFontSize() * 10;
         auto changedIf = [&](bool c) {
@@ -2144,243 +2389,205 @@ void App::drawOrchestratorSettings() {
         double rem = five ? std::max(0.0, (o.settings.usagePause > 0 ? o.settings.usagePause : 1.0) - five->current(nowT)) : 1.0;
         std::string resetIn = five && five->resetsAt > nowT ? util::humanDuration(five->resetsAt - nowT) : std::string();
 
-        if (!orchAdvanced_) {
-            // ---------------- Page simple : objectif + niveau de budget ----------------
-            ImGui::PushFont(fontBold, 0.0f);
-            ImGui::TextUnformatted("Objectif");
-            ImGui::PopFont();
-            ImGui::BeginDisabled(o.running());
-            changedIf(ui::withMic("##objective", 0, [&](float w) {
-                return ImGui::InputTextMultiline("##objective", &o.settings.objective, ImVec2(w, ImGui::GetTextLineHeight() * 4),
-                                                 ImGuiInputTextFlags_WordWrap);
-            }));
-            ImGui::EndDisabled();
-            ImGui::TextDisabled("Un objectif vérifiable donne de meilleurs résultats : « … avec les tests qui passent ».");
-
-            ImGui::Spacing();
-            ImGui::PushFont(fontBold, 0.0f);
-            ImGui::TextUnformatted("Budget");
-            ImGui::PopFont();
-            ImGui::SameLine();
-            if (subNow)
-                ImGui::TextDisabled("— abonnement%s : part de votre quota",
-                                    usage_.subscription.empty() ? "" : (" " + usage_.subscription).c_str());
-            else
-                ImGui::TextDisabled("— facturation API : en dollars");
-            ImGui::SameLine();
-            ui::helpMarker("Le budget est la contrainte principale d'une orchestration : chaque niveau règle d'un coup\n"
-                           "la dépense autorisée, les modèles permis, l'effort maximal, le nombre d'agents en parallèle\n"
-                           "et le nombre de cycles. L'orchestrateur est prévenu à 75 % du budget et doit conclure\n"
-                           "quand il est épuisé. Les réglages avancés permettent d'ajuster chaque paramètre.");
-
-            // Cartes des niveaux
-            float avail = ImGui::GetContentRegionAvail().x;
-            float gap = ImGui::GetStyle().ItemSpacing.x;
-            int cols = avail > ImGui::GetFontSize() * 46 ? 4 : 2;
-            float cw = (avail - gap * (cols - 1)) / cols;
-            ImVec2 pad = ImGui::GetStyle().FramePadding;
-            // Hauteur commune : celle du résumé le plus long une fois renvoyé à la ligne.
-            float ch = 0;
-            for (claude::BudgetPreset p : claude::kBudgetPresets) {
-                std::string sum = claude::budgetPresetSummary(p, subNow, five ? rem : -1.0);
-                float th = fontUi->CalcTextSizeA(ImGui::GetFontSize() * 0.92f, FLT_MAX, cw - pad.x * 3, sum.c_str()).y;
-                ch = std::max(ch, th);
+        if (section("goal", "Objectif et budget", page::Group::Goal)) {
+            const bool detected = host.isSubscription();
+            const bool sub = o.running() ? o.subscription : claude::Orchestrator::resolveSubscription(o.settings, detected);
+            if (show("objective")) {
+                ImGui::TextUnformatted("Objectif");
+                help("objective");
+                ImGui::BeginDisabled(o.running());
+                const bool typed = ui::withMic("##objective", 0, [&](float w) {
+                    return ImGui::InputTextMultiline("##objective", &o.settings.objective, ImVec2(w, ImGui::GetTextLineHeight() * 4),
+                                                     ImGuiInputTextFlags_WordWrap);
+                });
+                changedIf(typed);
+                // Cette saisie l'emporte sur ce qui avait été tapé dans « Déléguer » sans lancer.
+                if (typed && orchProjectFolder())
+                    delegate_.drafts.erase(util::pathToUtf8(orchProjectFolder()->path));
+                ImGui::EndDisabled();
             }
-            ch += ImGui::GetTextLineHeightWithSpacing() * 1.15f + pad.y * 5;
-            bool anyMatch = false;
-            int idx = 0;
-            for (claude::BudgetPreset p : claude::kBudgetPresets) {
-                if (idx % cols) ImGui::SameLine(0, gap);
-                ImGui::PushID(idx++);
-                ImVec2 p0 = ImGui::GetCursorScreenPos();
-                bool clicked = ImGui::InvisibleButton("##preset", ImVec2(cw, ch));
-                bool hov = ImGui::IsItemHovered();
-                bool active = claude::budgetPresetMatches(o.settings, p);
-                anyMatch |= active;
-                ImVec2 p1(p0.x + cw, p0.y + ch);
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                ImVec4 bg = active ? ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.20f) : pal.cardBg;
-                if (hov && !active) bg.w = std::min(1.0f, bg.w + 0.15f);
-                dl->AddRectFilled(p0, p1, ui::col(bg), 8.0f);
-                dl->AddRect(p0, p1, ui::col(active ? pal.accent : hov ? pal.dim : ImGui::GetStyleColorVec4(ImGuiCol_Border)), 8.0f, 0,
-                            active ? 2.0f : 1.0f);
-                ImVec2 tp(p0.x + pad.x * 1.5f, p0.y + pad.y * 2);
-                std::string title = std::string(active ? "● " : "") + claude::budgetPresetLabel(p, subNow);
-                dl->AddText(fontBold, ImGui::GetFontSize(), tp, ui::col(active ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)),
-                            title.c_str());
-                std::string sum = claude::budgetPresetSummary(p, subNow, five ? rem : -1.0);
-                dl->AddText(fontUi, ImGui::GetFontSize() * 0.92f, ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f),
-                            ui::col(pal.dim), sum.c_str(), nullptr, cw - pad.x * 3);
-                if (hov) ImGui::SetTooltip("%s\nCliquez pour appliquer ce niveau.", sum.c_str());
-                if (clicked) {
-                    claude::applyBudgetPreset(o.settings, p);
-                    o.changed = true;
-                }
-                ImGui::PopID();
-            }
-            if (!anyMatch)
-                ImGui::TextColored(pal.link, "Réglages personnalisés (ajustés dans les réglages avancés). Cliquez un niveau pour y revenir.");
-
-            // État du quota et conséquences du niveau choisi
-            ImGui::PushTextWrapPos(0);
-            if (subNow && five) {
-                // Où en est la session de 5 h, et où s'arrêterait l'orchestration avec le niveau choisi
-                double u5 = five->current(nowT);
-                ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.2f);
-                ImGui::Text("Session de 5 h : %s", pctText(u5).c_str());
+            if (show("level")) {
+                                ImGui::PushFont(fontBold, 0.0f);
+                ImGui::TextUnformatted("Niveau de budget");
                 ImGui::PopFont();
                 ImGui::SameLine();
-                ImGui::TextDisabled("%s · semaine à %s", resetIn.empty() ? "" : ("réinitialisation dans " + resetIn).c_str(),
-                                    week ? pctText(week->current(nowT)).c_str() : "?");
-                bool running = o.state != claude::OrchState::Idle && o.windowBase >= 0 &&
-                               !o.windowStale(five->resetsAt, nowT);  // comptes d'une session passée : ignorés
-                double base = running ? o.windowBase : u5;
-                double allowance = o.settings.sessionShare > 0 ? (running ? o.sessionAllowance() : o.allowanceFor(u5)) : 0;
-                drawSessionBar(u5, base, running ? o.windowSpent : 0, allowance, running ? o.tolerance() : o.toleranceFor(u5),
-                               o.ceiling(), -1, ImGui::GetFontSize() * 1.35f);
-                if (rem < 0.05)
-                    ImGui::TextColored(pal.warn, "Il ne reste que %s avant le plafond de %s : l'orchestration se mettra vite en "
-                                                 "pause, puis reprendra seule à la réinitialisation%s.",
-                                       pctText(rem).c_str(), pctText(o.settings.usagePause).c_str(),
-                                       resetIn.empty() ? "" : (" (dans " + resetIn + ")").c_str());
-                else if (o.settings.sessionShare > 0)
-                    ImGui::TextDisabled("Pour cette session : ≈ %s de la fenêtre alloués à l'orchestration (%s des %s qui "
-                                        "restent avant le plafond). Le budget se renouvelle à chaque nouvelle session de 5 h.",
-                                        pctText(o.settings.sessionShare * rem).c_str(), pctText(o.settings.sessionShare).c_str(),
-                                        pctText(rem).c_str());
+                if (subNow)
+                    ImGui::TextDisabled("— abonnement%s : part de votre quota",
+                                        usage_.subscription.empty() ? "" : (" " + usage_.subscription).c_str());
                 else
-                    ImGui::TextDisabled("Sans limite : l'orchestration enchaîne les sessions, en pause à %s de chaque fenêtre.",
-                                        pctText(o.settings.usagePause).c_str());
-            } else if (subNow) {
-                ImGui::TextDisabled("Votre quota sera mesuré dès la première réponse de Claude.");
-            }
-            if (o.settings.budgetEnd >= 0 && o.settings.toleranceEnd >= 0)
-                ImGui::TextDisabled("Dépassement toléré jusqu'à %s de la session (repère posé à la main) pour finir "
-                                    "proprement plutôt que de bâcler la fin.",
-                                    pctText(std::min(1.0, o.settings.toleranceEnd)).c_str());
-            else if (o.settings.budgetTolerance > 0)
-                ImGui::TextDisabled("Dépassement toléré : +%s du budget pour finir proprement plutôt que de bâcler la fin "
-                                    "(réglable dans les réglages avancés).",
-                                    pctText(o.settings.budgetTolerance).c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::Spacing();
-            drawLocalModesChoice();
-            ImGui::Spacing();
-            if (ImGui::Button("Réglages avancés ▸")) orchAdvanced_ = true;
-            ImGui::SameLine();
-            ImGui::TextDisabled("budget détaillé, modèles, parallélisme, modes de permission");
-        } else if (ImGui::Button("◂ Réglages simples")) {
-            orchAdvanced_ = false;
-        }
+                    ImGui::TextDisabled("— facturation API : en dollars");
+                help("level");
 
-        auto tabFlags = [&](int i) {
-            if (orchSettingsTab_ != i) return ImGuiTabItemFlags_None;
-            orchSettingsTab_ = -1;
-            return ImGuiTabItemFlags_SetSelected;
-        };
-        if (orchAdvanced_ && ImGui::BeginTabBar("##orchtabs")) {
-        if (ImGui::BeginTabItem("Budget détaillé", nullptr, tabFlags(1))) {
-            bool detected = host.isSubscription();
-            ImGui::BeginDisabled(o.running());
-            ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("Type de budget").x + ImGui::GetStyle().ItemInnerSpacing.x * 2));
-            std::string autoLabel = std::string("Automatique — ") +
-                                    (detected ? "abonnement détecté" + (usage_.subscription.empty() ? std::string() : " (" + usage_.subscription + ")")
-                                              : "facturation API");
-            const char* modes[] = {"auto", "subscription", "api"};
-            std::string labels[] = {autoLabel, "Abonnement : part du quota", "API : dollars"};
-            int cur = o.settings.budgetMode == "subscription" ? 1 : o.settings.budgetMode == "api" ? 2 : 0;
-            if (ImGui::BeginCombo("Type de budget", labels[cur].c_str())) {
-                for (int i = 0; i < 3; ++i)
-                    if (ImGui::Selectable(labels[i].c_str(), cur == i)) {
-                        o.settings.budgetMode = modes[i];
+                // Cartes des niveaux
+                float avail = ImGui::GetContentRegionAvail().x;
+                float gap = ImGui::GetStyle().ItemSpacing.x;
+                int cols = avail > ImGui::GetFontSize() * 46 ? 4 : 2;
+                float cw = (avail - gap * (cols - 1)) / cols;
+                ImVec2 pad = ImGui::GetStyle().FramePadding;
+                // Hauteur commune : celle du résumé le plus long une fois renvoyé à la ligne.
+                float ch = 0;
+                for (claude::BudgetPreset p : claude::kBudgetPresets) {
+                    std::string sum = claude::budgetPresetSummary(p, subNow, five ? rem : -1.0);
+                    float th = fontUi->CalcTextSizeA(ImGui::GetFontSize() * 0.92f, FLT_MAX, cw - pad.x * 3, sum.c_str()).y;
+                    ch = std::max(ch, th);
+                }
+                ch += ImGui::GetTextLineHeightWithSpacing() * 1.15f + pad.y * 5;
+                bool anyMatch = false;
+                int idx = 0;
+                for (claude::BudgetPreset p : claude::kBudgetPresets) {
+                    if (idx % cols) ImGui::SameLine(0, gap);
+                    ImGui::PushID(idx++);
+                    ImVec2 p0 = ImGui::GetCursorScreenPos();
+                    bool clicked = ImGui::InvisibleButton("##preset", ImVec2(cw, ch));
+                    bool hov = ImGui::IsItemHovered();
+                    bool active = claude::budgetPresetMatches(o.settings, p);
+                    anyMatch |= active;
+                    ImVec2 p1(p0.x + cw, p0.y + ch);
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    ImVec4 bg = active ? ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.20f) : pal.cardBg;
+                    if (hov && !active) bg.w = std::min(1.0f, bg.w + 0.15f);
+                    dl->AddRectFilled(p0, p1, ui::col(bg), 8.0f);
+                    dl->AddRect(p0, p1, ui::col(active ? pal.accent : hov ? pal.dim : ImGui::GetStyleColorVec4(ImGuiCol_Border)), 8.0f, 0,
+                                active ? 2.0f : 1.0f);
+                    ImVec2 tp(p0.x + pad.x * 1.5f, p0.y + pad.y * 2);
+                    std::string title = std::string(active ? "● " : "") + claude::budgetPresetLabel(p, subNow);
+                    dl->AddText(fontBold, ImGui::GetFontSize(), tp, ui::col(active ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)),
+                                title.c_str());
+                    std::string sum = claude::budgetPresetSummary(p, subNow, five ? rem : -1.0);
+                    dl->AddText(fontUi, ImGui::GetFontSize() * 0.92f, ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f),
+                                ui::col(pal.dim), sum.c_str(), nullptr, cw - pad.x * 3);
+                    if (hov) ImGui::SetTooltip("%s\nCliquez pour appliquer ce niveau.", sum.c_str());
+                    if (clicked) {
+                        claude::applyBudgetPreset(o.settings, p);
                         o.changed = true;
                     }
-                ImGui::EndCombo();
+                    ImGui::PopID();
+                }
+                if (!anyMatch)
+                    ImGui::TextColored(pal.link, "Réglages personnalisés. Cliquez un niveau pour y revenir.");
+
             }
-            ImGui::EndDisabled();
-            bool sub = o.running() ? o.subscription : claude::Orchestrator::resolveSubscription(o.settings, detected);
-            ImGui::Spacing();
+            if (query.empty()) {
+                ImGui::PushTextWrapPos(0);
+                ImGui::PushTextWrapPos(0);
+                if (subNow && five) {
+                    // Où en est la session de 5 h, et où s'arrêterait l'orchestration avec le niveau choisi
+                    double u5 = five->current(nowT);
+                    ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.2f);
+                    ImGui::Text("Session de 5 h : %s", pctText(u5).c_str());
+                    ImGui::PopFont();
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s · semaine à %s", resetIn.empty() ? "" : ("réinitialisation dans " + resetIn).c_str(),
+                                        week ? pctText(week->current(nowT)).c_str() : "?");
+                    bool running = o.state != claude::OrchState::Idle && o.windowBase >= 0 &&
+                                   !o.windowStale(five->resetsAt, nowT);  // comptes d'une session passée : ignorés
+                    double base = running ? o.windowBase : u5;
+                    double allowance = o.settings.sessionShare > 0 ? (running ? o.sessionAllowance() : o.allowanceFor(u5)) : 0;
+                    drawSessionBar(u5, base, running ? o.windowSpent : 0, allowance, running ? o.tolerance() : o.toleranceFor(u5),
+                                   o.ceiling(), -1, ImGui::GetFontSize() * 1.35f);
+                    if (rem < 0.05)
+                        ImGui::TextColored(pal.warn, "Il ne reste que %s avant le plafond de %s : l'orchestration se mettra vite en "
+                                                     "pause, puis reprendra seule à la réinitialisation%s.",
+                                           pctText(rem).c_str(), pctText(o.settings.usagePause).c_str(),
+                                           resetIn.empty() ? "" : (" (dans " + resetIn + ")").c_str());
+                    else if (o.settings.sessionShare > 0)
+                        ImGui::TextDisabled("Pour cette session : ≈ %s de la fenêtre alloués à l'orchestration (%s des %s qui "
+                                            "restent avant le plafond). Le budget se renouvelle à chaque nouvelle session de 5 h.",
+                                            pctText(o.settings.sessionShare * rem).c_str(), pctText(o.settings.sessionShare).c_str(),
+                                            pctText(rem).c_str());
+                    else
+                        ImGui::TextDisabled("Sans limite : l'orchestration enchaîne les sessions, en pause à %s de chaque fenêtre.",
+                                            pctText(o.settings.usagePause).c_str());
+                } else if (subNow) {
+                    ImGui::TextDisabled("Votre quota sera mesuré dès la première réponse de Claude.");
+                }
+                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+            }
+            if (show("budgetMode")) {
+                ImGui::BeginDisabled(o.running());
+                ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("Type de budget").x + ImGui::GetStyle().ItemInnerSpacing.x * 2));
+                std::string autoLabel = std::string("Automatique — ") +
+                                        (detected ? "abonnement détecté" + (usage_.subscription.empty() ? std::string() : " (" + usage_.subscription + ")")
+                                                  : "facturation API");
+                const char* modes[] = {"auto", "subscription", "api"};
+                std::string labels[] = {autoLabel, "Abonnement : part du quota", "API : dollars"};
+                int cur = o.settings.budgetMode == "subscription" ? 1 : o.settings.budgetMode == "api" ? 2 : 0;
+                if (ImGui::BeginCombo("Type de budget", labels[cur].c_str())) {
+                    for (int i = 0; i < 3; ++i)
+                        if (ImGui::Selectable(labels[i].c_str(), cur == i)) {
+                            o.settings.budgetMode = modes[i];
+                            o.changed = true;
+                        }
+                    ImGui::EndCombo();
+                }
+                ImGui::EndDisabled();
+            }
             if (sub) {
-                if (!five) {
-                    ImGui::TextWrapped("Pas encore de mesure du quota : elle arrive avec la première réponse de Claude.");
-                    if (ImGui::SmallButton("Mesurer maintenant")) refreshUsage();
-                } else {
-                    std::string reset = five->resetsAt > nowT ? " · réinitialisation dans " + util::humanDuration(five->resetsAt - nowT) : "";
-                    ImGui::Text("Fenêtre de 5 h : %s utilisés%s", pctText(five->current(nowT)).c_str(), reset.c_str());
-                    if (week) ImGui::TextDisabled("Semaine : %s utilisés", pctText(week->current(nowT)).c_str());
+                if (!five && query.empty() && ImGui::SmallButton("Mesurer maintenant")) refreshUsage();
+                if (show("share")) {
+                    ImGui::TextUnformatted("Part de ce qui reste dans la session, allouée à l'orchestration");
+                    int share = (int)std::lround(o.settings.sessionShare * 100);
+                    ImGui::SetNextItemWidth(-1);
+                    if (ImGui::SliderInt("##share", &share, 0, 100, share == 0 ? "sans limite" : "%d %% du restant")) {
+                        o.settings.sessionShare = share / 100.0;
+                        o.settings.budgetEnd = o.settings.toleranceEnd = -1;  // la part remplace les repères ancrés
+                        o.changed = true;
+                    }
+                    if (o.settings.budgetEnd >= 0) {
+                        ImGui::TextColored(ui::palette().link, "Repères posés à la main : fin du budget à %s, tolérance jusqu'à %s "
+                                                               "de la session.",
+                                           pctText(o.settings.budgetEnd).c_str(),
+                                           pctText(std::max(o.settings.budgetEnd, o.settings.toleranceEnd)).c_str());
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Revenir à la part")) {
+                            o.settings.budgetEnd = o.settings.toleranceEnd = -1;
+                            o.changed = true;
+                        }
+                    }
+                    auto quick = [&](const char* label, double v) {
+                        std::string l = std::string(label) + (v > 0 && five ? " (≈ " + pctText(v * rem) + ")" : std::string());
+                        if (ImGui::SmallButton(l.c_str())) {
+                            o.settings.sessionShare = v;
+                            o.settings.budgetEnd = o.settings.toleranceEnd = -1;
+                            o.changed = true;
+                        }
+                        ImGui::SameLine();
+                    };
+                    quick("Tout le restant", 1.0);
+                    quick("La moitié", 0.5);
+                    quick("Un quart", 0.25);
+                    quick("Sans limite", 0.0);
+                    ImGui::NewLine();
+                    ImGui::NewLine();
+                    if (o.windowSpent > 0 || o.windowBase >= 0) {
+                        if (ImGui::SmallButton("Relancer le budget (compteur à 0, même limite)")) {
+                            o.resetBudget(host);
+                            saveOrchestrator();
+                        }
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Considère que l'orchestration n'a encore rien consommé dans cette session de 5 h\n"
+                                              "et recalcule sa part sur ce qui reste maintenant.");
+                    }
                 }
-
-                ImGui::Spacing();
-                ImGui::TextUnformatted("Part de ce qui reste dans la session, allouée à l'orchestration");
-                int share = (int)std::lround(o.settings.sessionShare * 100);
-                ImGui::SetNextItemWidth(-1);
-                if (ImGui::SliderInt("##share", &share, 0, 100, share == 0 ? "sans limite" : "%d %% du restant")) {
-                    o.settings.sessionShare = share / 100.0;
-                    o.settings.budgetEnd = o.settings.toleranceEnd = -1;  // la part remplace les repères ancrés
-                    o.changed = true;
+                if (show("usagePause")) {
+                    int p5 = (int)std::lround(o.settings.usagePause * 100);
+                    ImGui::SetNextItemWidth(w);
+                    if (ImGui::SliderInt("Plafond de la fenêtre de 5 h", &p5, 0, 100, p5 == 0 ? "aucun" : "%d %%")) {
+                        o.settings.usagePause = p5 / 100.0;
+                        o.changed = true;
+                    }
+                    help("usagePause");
                 }
-                if (o.settings.budgetEnd >= 0) {
-                    ImGui::TextColored(ui::palette().link, "Repères posés à la main : fin du budget à %s, tolérance jusqu'à %s "
-                                                           "de la session.",
-                                       pctText(o.settings.budgetEnd).c_str(),
-                                       pctText(std::max(o.settings.budgetEnd, o.settings.toleranceEnd)).c_str());
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton("Revenir à la part")) {
-                        o.settings.budgetEnd = o.settings.toleranceEnd = -1;
+                if (show("weeklyPause")) {
+                    int p7 = (int)std::lround(o.settings.weeklyPause * 100);
+                    ImGui::SetNextItemWidth(w);
+                    if (ImGui::SliderInt("Plafond hebdomadaire", &p7, 0, 100, p7 == 0 ? "aucun" : "%d %%")) {
+                        o.settings.weeklyPause = p7 / 100.0;
                         o.changed = true;
                     }
                 }
-                auto quick = [&](const char* label, double v) {
-                    std::string l = std::string(label) + (v > 0 && five ? " (≈ " + pctText(v * rem) + ")" : std::string());
-                    if (ImGui::SmallButton(l.c_str())) {
-                        o.settings.sessionShare = v;
-                        o.settings.budgetEnd = o.settings.toleranceEnd = -1;
-                        o.changed = true;
-                    }
-                    ImGui::SameLine();
-                };
-                quick("Tout le restant", 1.0);
-                quick("La moitié", 0.5);
-                quick("Un quart", 0.25);
-                quick("Sans limite", 0.0);
-                ImGui::NewLine();
-                if (o.windowSpent > 0 || o.windowBase >= 0) {
-                    if (ImGui::SmallButton("Relancer le budget (compteur à 0, même limite)")) {
-                        o.resetBudget(host);
-                        saveOrchestrator();
-                    }
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Considère que l'orchestration n'a encore rien consommé dans cette session de 5 h\n"
-                                          "et recalcule sa part sur ce qui reste maintenant.");
-                }
-                ImGui::PushTextWrapPos(0);
-                if (o.settings.sessionShare <= 0)
-                    ImGui::TextDisabled("Sans limite : seuls les plafonds ci-dessous arrêtent l'orchestration, qui enchaîne les sessions.");
-                else if (five)
-                    ImGui::TextDisabled("Pour cette session : ≈ %s de la fenêtre (il reste %s avant le plafond). Le budget se "
-                                        "renouvelle à chaque nouvelle session de 5 h.",
-                                        pctText(o.settings.sessionShare * rem).c_str(), pctText(rem).c_str());
-                ImGui::PopTextWrapPos();
-
-                ImGui::Spacing();
-                int p5 = (int)std::lround(o.settings.usagePause * 100), p7 = (int)std::lround(o.settings.weeklyPause * 100);
-                ImGui::SetNextItemWidth(w);
-                if (ImGui::SliderInt("Plafond de la fenêtre de 5 h", &p5, 0, 100, p5 == 0 ? "aucun" : "%d %%")) {
-                    o.settings.usagePause = p5 / 100.0;
-                    o.changed = true;
-                }
-                ImGui::SameLine();
-                ui::helpMarker("Au-delà, l'orchestration se met en pause et reprend seule à la réinitialisation\n"
-                               "de la fenêtre : vous gardez de la marge pour travailler à côté.");
-                ImGui::SetNextItemWidth(w);
-                if (ImGui::SliderInt("Plafond hebdomadaire", &p7, 0, 100, p7 == 0 ? "aucun" : "%d %%")) {
-                    o.settings.weeklyPause = p7 / 100.0;
-                    o.changed = true;
-                }
-                ImGui::PushTextWrapPos(0);
-                ImGui::TextDisabled("Le quota est mesuré pour tout le compte : vos autres conversations comptent aussi.");
-                ImGui::PopTextWrapPos();
-            } else {
+            } else if (show("maxCost")) {
                 ImGui::SetNextItemWidth(w);
                 if (ImGui::InputDouble("Budget en $ (0 = illimité)", &o.settings.maxCostUsd, 1.0, 10.0, "%.2f")) {
                     o.settings.maxCostUsd = std::max(0.0, o.settings.maxCostUsd);
@@ -2400,8 +2607,7 @@ void App::drawOrchestratorSettings() {
                 }
                 ImGui::TextDisabled("Coût cumulé des tours, tel que rapporté par Claude Code.");
             }
-            ImGui::Spacing();
-            {
+            if (show("tolerance")) {
                 int tolPct = (int)std::lround(o.settings.budgetTolerance * 100);
                 ImGui::SetNextItemWidth(w);
                 if (ImGui::SliderInt("Dépassement toléré", &tolPct, 0, 50, tolPct == 0 ? "aucun" : "+%d %%")) {
@@ -2417,31 +2623,24 @@ void App::drawOrchestratorSettings() {
                         ImGui::SetTooltip("Fin de la tolérance posée à la main sur la barre de la carte Budget.\n"
                                           "Régler le curseur la remplace par une part du budget.");
                 }
-                ImGui::SameLine();
-                ui::helpMarker("Marge au-delà de la cible, pour que l'orchestrateur ne bâcle pas la fin :\n"
-                               "- en approchant de la cible, il sait qu'il peut finir sans se précipiter (il réduit\n"
-                               "  le périmètre plutôt que la qualité) ;\n"
-                               "- une fois la cible atteinte, il termine proprement ce qui est en cours, sans lancer\n"
-                               "  de nouveau chantier ;\n"
-                               "- l'arrêt ferme n'intervient qu'à cible + tolérance.");
+                help("tolerance");
             }
-            changedIf(ImGui::Checkbox("Obtenir un résultat dans ce budget", &o.settings.strictBudget));
-            ImGui::SameLine();
-            ui::helpMarker("Activé : à 75 % du budget, l'orchestrateur passe en « phase finale » (l'essentiel,\n"
-                           "des modèles économiques) ; une fois le budget épuisé, plus aucune tâche n'est\n"
-                           "envoyée et il doit conclure avec un bilan de ce qui marche et de ce qui manque.\n"
-                           "Ce dernier tour de conclusion peut dépasser légèrement le budget.\n\n"
-                           "Désactivé : l'orchestration se met simplement en pause à la limite.");
-            ImGui::EndTabItem();
+            if (show("strict")) {
+                changedIf(ImGui::Checkbox("Obtenir un résultat dans ce budget", &o.settings.strictBudget));
+                help("strict");
+            }
+            ui::endDisclosure();
         }
-
-        if (ImGui::BeginTabItem("Modèles", nullptr, tabFlags(2))) {
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextDisabled("L'orchestrateur choisit le modèle et l'effort de chaque tâche "
-                                "(« @@DELEGUER agent | modele=%s effort=medium »), dans les limites ci-dessous.",
-                                o.settings.excellence() ? "opus" : "sonnet");
-            ImGui::PopTextWrapPos();
-            {
+        endSection();
+        if (section("models", "Modèles", page::Group::Models)) {
+            if (query.empty()) {
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextDisabled("L'orchestrateur choisit le modèle et l'effort de chaque tâche "
+                                    "(« @@DELEGUER agent | modele=%s effort=medium »), dans les limites ci-dessous.",
+                                    o.settings.excellence() ? "opus" : "sonnet");
+                ImGui::PopTextWrapPos();
+            }
+            if (show("quality")) {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted("Qualité");
                 ImGui::SameLine();
@@ -2471,27 +2670,29 @@ void App::drawOrchestratorSettings() {
                 }
                 ImGui::PopTextWrapPos();
             }
-            ImGui::TextUnformatted("Modèles autorisés");
-            for (auto& m : kModels) {
-                auto& al = o.settings.allowedModels;
-                bool on = std::find(al.begin(), al.end(), m.value) != al.end();
-                ImGui::SameLine();
-                bool usable = modelUsable(m.value);
-                const bool below = o.settings.excellence() && claude::modelTier(m.value) < 3;
-                ImGui::BeginDisabled(below);
-                if (!usable) ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
-                if (ImGui::Checkbox(m.label, &on)) {
-                    if (on) al.push_back(m.value);
-                    else if (al.size() > 1) al.erase(std::remove(al.begin(), al.end(), std::string(m.value)), al.end());
-                    o.changed = true;
+            if (show("allowedModels")) {
+                ImGui::TextUnformatted("Modèles autorisés");
+                for (auto& m : kModels) {
+                    auto& al = o.settings.allowedModels;
+                    bool on = std::find(al.begin(), al.end(), m.value) != al.end();
+                    ImGui::SameLine();
+                    bool usable = modelUsable(m.value);
+                    const bool below = o.settings.excellence() && claude::modelTier(m.value) < 3;
+                    ImGui::BeginDisabled(below);
+                    if (!usable) ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
+                    if (ImGui::Checkbox(m.label, &on)) {
+                        if (on) al.push_back(m.value);
+                        else if (al.size() > 1) al.erase(std::remove(al.begin(), al.end(), std::string(m.value)), al.end());
+                        o.changed = true;
+                    }
+                    if (!usable) ImGui::PopStyleColor();
+                    ImGui::EndDisabled();
+                    if (!usable && ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s n'est pas utilisable avec votre abonnement (%s) : l'orchestrateur ne le choisira\n"
+                                          "pas, même coché. Il prend à la place le meilleur modèle inclus.",
+                                          m.label,
+                                          claude::modelAccessLabel(settings_.modelAccess.access(m.value, accountPlan())));
                 }
-                if (!usable) ImGui::PopStyleColor();
-                ImGui::EndDisabled();
-                if (!usable && ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s n'est pas utilisable avec votre abonnement (%s) : l'orchestrateur ne le choisira\n"
-                                      "pas, même coché. Il prend à la place le meilleur modèle inclus.",
-                                      m.label,
-                                      claude::modelAccessLabel(settings_.modelAccess.access(m.value, accountPlan())));
             }
             auto effortCombo = [&](const char* label, std::string& v, const char* emptyLabel) {
                 ImGui::SetNextItemWidth(w);
@@ -2521,223 +2722,445 @@ void App::drawOrchestratorSettings() {
                     ImGui::EndCombo();
                 }
             };
-            effortCombo("Effort maximal", o.settings.maxEffort, "Aucun plafond");
-            ImGui::SeparatorText("Agents (si l'orchestrateur ne précise rien)");
-            modelCombo("Modèle##agents", o.settings.defaultWorkerModel, "Celui de la conversation");
-            effortCombo("Effort##agents", o.settings.defaultWorkerEffort, "Celui de la conversation");
-            ImGui::SeparatorText("Orchestrateur");
-            modelCombo("Modèle##brain", o.settings.brainModel, "Celui de la conversation");
-            effortCombo("Effort##brain", o.settings.brainEffort, "Celui de la conversation");
-            ImGui::SameLine();
-            ui::helpMarker("L'orchestrateur relit toute sa discussion à chaque tour. Opus se justifie pour un projet\n"
-                           "flou ou une architecture à trancher ; une fois le plan et les contrats posés, Sonnet\n"
-                           "suffit souvent pour déléguer et contrôler, pour bien moins de quota.");
-            changedIf(ImGui::Checkbox("Il change lui-même de modèle selon la phase", &o.settings.brainSelfModel));
-            ImGui::SameLine();
-            ui::helpMarker("L'orchestrateur peut se mettre sur Sonnet pour les phases mécaniques (synchroniser,\n"
-                           "committer, pousser, relayer) et revenir sur Opus pour concevoir ou diagnostiquer\n"
-                           "(directive @@CERVEAU), dans les modèles autorisés. Chaque changement est noté au journal.\n\n"
-                           "Audit d'AIDGE : sur Opus du début à la fin, l'orchestrateur pesait ~25 % du coût total.");
-            if (o.brainSpentUsd > 0) {
-                ImGui::TextDisabled("Dépensé par l'orchestrateur : %s sur %s (équivalent API)",
-                                    util::formatUsd(o.brainSpentUsd).c_str(), util::formatUsd(o.spentUsd).c_str());
+            if (show("maxEffort")) {
+                effortCombo("Effort maximal", o.settings.maxEffort, "Aucun plafond");
             }
-            if (o.settings.allowedModels.size() < 4) {
-                ImGui::PushTextWrapPos(0);
-                ImGui::TextDisabled("Liste restreinte : une conversation sans modèle précisé utilisera le plus capable des "
-                                    "modèles autorisés.");
-                ImGui::PopTextWrapPos();
+            if (show("workerModel")) {
+                ImGui::SeparatorText("Agents (si le chef de projet ne précise rien)");
+                modelCombo("Modèle##agents", o.settings.defaultWorkerModel, "Celui de la conversation");
+                effortCombo("Effort##agents", o.settings.defaultWorkerEffort, "Celui de la conversation");
             }
-            ImGui::EndTabItem();
+            if (show("brain")) {
+                ImGui::SeparatorText("Chef de projet");
+                modelCombo("Modèle##brain", o.settings.brainModel, "Celui de la conversation");
+                effortCombo("Effort##brain", o.settings.brainEffort, "Celui de la conversation");
+                help("brain");
+            }
+            if (show("selfModel")) {
+                changedIf(ImGui::Checkbox("Il change lui-même de modèle selon la phase", &o.settings.brainSelfModel));
+                help("selfModel");
+            }
+            if (query.empty()) {
+                if (o.brainSpentUsd > 0) {
+                    ImGui::TextDisabled("Dépensé par l'orchestrateur : %s sur %s (équivalent API)",
+                                        util::formatUsd(o.brainSpentUsd).c_str(), util::formatUsd(o.spentUsd).c_str());
+                }
+                if (o.settings.allowedModels.size() < 4) {
+                    ImGui::PushTextWrapPos(0);
+                    ImGui::TextDisabled("Liste restreinte : une conversation sans modèle précisé utilisera le plus capable des "
+                                        "modèles autorisés.");
+                    ImGui::PopTextWrapPos();
+                }
+            }
+            ui::endDisclosure();
         }
-
-        if (ImGui::BeginTabItem("Exécution", nullptr, tabFlags(3))) {
-            ImGui::SetNextItemWidth(w);
-            changedIf(ImGui::SliderInt("Agents en parallèle", &o.settings.maxParallel, 1, 6));
-            changedIf(ImGui::Checkbox("L'orchestrateur peut proposer de nouveaux agents", &o.settings.allowNewAgents));
-            ImGui::SameLine();
-            ui::helpMarker("Quand un besoin durable n'est couvert par aucun agent (une interface graphique distincte, un\n"
-                           "nouveau sous-système…), l'orchestrateur peut proposer un nouvel agent avec sa fiche de rôle.\n"
-                           "Rien n'est créé sans votre accord : chaque proposition vous est soumise comme une question\n"
-                           "(Créer / Ne pas créer / Autre : vos précisions, qu'il intègre avant de la soumettre de nouveau).\n"
-                           "Accepté, l'agent devient un nouveau thème du projet, sa fiche dans les notes.");
-            if (o.settings.allowNewAgents) {
-                ImGui::SetNextItemWidth(w);
-                if (ImGui::InputInt("Agents au plus (0 = sans plafond)", &o.settings.maxAgents)) {
-                    o.settings.maxAgents = std::max(0, o.settings.maxAgents);
-                    o.changed = true;
-                }
-            }
-            changedIf(ImGui::Checkbox("L'orchestrateur peut interrompre un agent", &o.settings.brainInterrupts));
-            ImGui::SameLine();
-            ui::helpMarker("Activé : l'orchestrateur peut arrêter la tâche d'un agent (@@INTERROMPRE) quand elle est\n"
-                           "devenue inutile, part dans une mauvaise direction ou s'emballe (durée, appels, coût).\n"
-                           "Le travail partiel n'est pas intégré ; le journal note chaque interruption et sa raison.\n"
-                           "Vous pouvez toujours interrompre un agent vous-même : bouton « Arrêter » de sa carte.");
-            changedIf(ImGui::Checkbox("Tâches de fond (commandes longues)", &o.settings.backgroundJobs));
-            ImGui::SameLine();
-            ui::helpMarker("Activé : l'orchestrateur peut confier une longue commande (entraînement, évaluation…) à\n"
-                           "ClaudeDesk (@@TACHE_DE_FOND), qui la lance dans le dossier d'un agent, écrit sa sortie dans\n"
-                           "_fond/ et lui rend le résultat à la fin. Aucun agent n'attend des heures.\n"
-                           "La commande tourne sans demande d'autorisation : chaque lancement est noté au journal.");
-            if (o.settings.backgroundJobs) {
-                ImGui::SetNextItemWidth(ui::fitItemWidth(160));
-                if (ImGui::SliderInt("Délai maximal par défaut", &o.settings.jobTimeoutHours, 1, 48, "%d h")) o.changed = true;
-            }
-            changedIf(ImGui::Checkbox("Comptes rendus au fil de l'eau", &o.settings.rollingReports));
-            ImGui::SameLine();
-            ui::helpMarker("Activé : dès qu'un agent termine alors que d'autres travaillent encore, l'orchestrateur reçoit\n"
-                           "son compte rendu et peut aussitôt confier une nouvelle tâche aux agents libres (ou répondre\n"
-                           "@@ATTENDRE). L'équipe reste occupée, au prix de quelques tours de plus pour l'orchestrateur.\n"
-                           "Désactivé : il attend que toute l'équipe ait fini avant de décider de la suite.");
-            changedIf(ImGui::Checkbox("Vérification visuelle (captures d'écran)", &o.settings.visualChecks));
-            ImGui::SameLine();
-            ui::helpMarker("Tout changement visible (interface, page web, graphique) est livré avec une capture PNG dans\n"
-                           "_captures/ à la racine du dépôt (ignoré par git). L'agent l'examine lui-même, et l'orchestrateur\n"
-                           "peut l'ouvrir pour juger — même en lecture seule : Claude lit les images avec Read.\n"
-                           "Coût : environ 1,5 k jetons par image regardée.");
-            if (ws::Folder* proj = orchProjectFolder(); proj && !proj->agents().empty()) {
-                std::string head = "Agents équipés du navigateur (" + std::to_string(o.settings.browserAgents.size()) + ")###browserAgents";
-                if (ImGui::TreeNode(head.c_str())) {
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::TextDisabled("Ils reçoivent les outils Claude in Chrome (--chrome) : ouvrir une page, cliquer, lire la "
-                                        "console, capturer. Il faut Chrome ouvert avec l'extension Claude. Cocher ou décocher "
-                                        "relance la conversation de l'agent à sa prochaine tâche (cache relu une fois).");
-                    ImGui::PopTextWrapPos();
-                    for (ws::Folder* ch : proj->agents()) {
-                        bool on = o.isBrowserAgent(ch->name);
-                        if (ImGui::Checkbox((ch->name + "##br").c_str(), &on)) {
-                            auto& v = o.settings.browserAgents;
-                            v.erase(std::remove(v.begin(), v.end(), ch->name), v.end());
-                            if (on) v.push_back(ch->name);
-                            o.changed = true;
-                        }
-                    }
-                    ImGui::TreePop();
-                }
-            }
-            if (ws::Folder* proj = orchProjectFolder(); proj && proj->agents().size() >= 3) {
-                std::string head = "Super agents (" + std::to_string(o.settings.superAgents.size()) + ")###superAgents";
-                if (ImGui::TreeNode(head.c_str())) {
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::TextDisabled("Un super agent reçoit une mission de l'orchestrateur, la fait réaliser par sa "
-                                        "sous-équipe, relit et fait corriger, puis rend un seul compte rendu. Il ne modifie "
-                                        "rien lui-même. Utile quand un domaine de plusieurs agents enchaîne beaucoup "
-                                        "d'allers-retours ; inutile dans une petite équipe (une conversation de plus).");
-                    ImGui::PopTextWrapPos();
-                    changedIf(ImGui::Checkbox("L'orchestrateur peut en proposer (avec votre accord)", &o.settings.allowSuperAgents));
-                    ImGui::SetNextItemWidth(ui::fitItemWidth(160));
-                    if (ImGui::SliderInt("Séries de comptes rendus par mission", &o.settings.superMaxRounds, 1, 20))
-                        o.changed = true;
-                    ImGui::SameLine();
-                    ui::helpMarker("Au-delà, le super agent doit conclure sa mission (garde-fou contre une boucle sans\n"
-                                   "fin entre lui et sa sous-équipe). L'orchestrateur peut lui confier la suite.");
-                    {
-                        const char* models[] = {"haiku", "sonnet", "opus"};
-                        int mi = 1;
-                        for (int k = 0; k < 3; ++k)
-                            if (o.settings.superModel == models[k]) mi = k;
-                        const char* labels[] = {"Haiku", "Sonnet", "Opus"};
-                        ImGui::TextUnformatted("Modèle par défaut");
-                        ImGui::SameLine();
-                        if (ui::segmented("##supmodel", &mi, labels, 3)) {
-                            o.settings.superModel = models[mi];
-                            o.changed = true;
-                        }
-                    }
-                    // Super agents existants : sous-équipe modifiable ; « Nommer » un thème super agent.
-                    auto hasDef = [&](const std::string& n) {
-                        for (auto& d : o.settings.superAgents)
-                            if (d.name == n) return true;
-                        return false;
-                    };
-                    int removeAt = -1;
-                    for (size_t si = 0; si < o.settings.superAgents.size(); ++si) {
-                        auto& sa = o.settings.superAgents[si];
-                        ImGui::PushID((int)si);
-                        ImGui::Separator();
-                        ImGui::PushFont(fontBold, 0.0f);
-                        ImGui::TextUnformatted(sa.name.c_str());
-                        ImGui::PopFont();
-                        ImGui::SameLine();
-                        if (o.activeMission(sa.name)) ImGui::TextDisabled("en mission");
-                        else if (ui::chip("Retirer")) removeAt = (int)si;
-                        for (ws::Folder* ch : proj->agents()) {
-                            if (ch->name == sa.name || hasDef(ch->name)) continue;
-                            std::string leader = o.leaderOf(ch->name);
-                            bool on = leader == sa.name;
-                            ImGui::BeginDisabled(!on && !leader.empty());
-                            std::string cl = ch->name + (!on && !leader.empty() ? "  (dirigé par " + leader + ")" : "") + "##t";
-                            if (ImGui::Checkbox(cl.c_str(), &on)) {
-                                auto& t = sa.team;
-                                t.erase(std::remove(t.begin(), t.end(), ch->name), t.end());
-                                if (on) t.push_back(ch->name);
-                                o.changed = true;
-                            }
-                            ImGui::EndDisabled();
-                        }
-                        ImGui::PopID();
-                    }
-                    if (removeAt >= 0) {
-                        o.settings.superAgents.erase(o.settings.superAgents.begin() + removeAt);
-                        o.changed = true;
-                    }
-                    // Faire d'un agent existant (ni dirigé, ni déjà super agent) un super agent.
-                    ImGui::Separator();
+        endSection();
+        if (section("exec", "Exécution", page::Group::Exec)) {
+            if (section("team", "Équipe", page::Sub::Team)) {
+                if (show("maxParallel")) {
                     ImGui::SetNextItemWidth(w);
-                    if (ImGui::BeginCombo("##newsuper", "Faire d'un agent un super agent…")) {
-                        for (ws::Folder* ch : proj->agents()) {
-                            if (hasDef(ch->name) || !o.leaderOf(ch->name).empty()) continue;
-                            if (ImGui::Selectable(ch->name.c_str())) {
-                                o.settings.superAgents.push_back({ch->name, {}});
+                    changedIf(ImGui::SliderInt("Agents en parallèle", &o.settings.maxParallel, 1, 6));
+                }
+                if (show("newAgents")) {
+                    changedIf(ImGui::Checkbox("L'orchestrateur peut proposer de nouveaux agents", &o.settings.allowNewAgents));
+                    help("newAgents");
+                }
+                if (show("maxAgents")) {
+                    if (o.settings.allowNewAgents) {
+                        ImGui::SetNextItemWidth(w);
+                        if (ImGui::InputInt("Agents au plus (0 = sans plafond)", &o.settings.maxAgents)) {
+                            o.settings.maxAgents = std::max(0, o.settings.maxAgents);
+                            o.changed = true;
+                        }
+                    }
+                }
+                if (show("interrupts")) {
+                    changedIf(ImGui::Checkbox("L'orchestrateur peut interrompre un agent", &o.settings.brainInterrupts));
+                    help("interrupts");
+                }
+                if (show("browserAgents")) {
+                    if (ws::Folder* proj = orchProjectFolder(); proj && !proj->agents().empty()) {
+                        std::string head = "Agents équipés du navigateur (" + std::to_string(o.settings.browserAgents.size()) + ")###browserAgents";
+                        if (!query.empty()) ImGui::SetNextItemOpen(true);
+                        if (ImGui::TreeNode(head.c_str())) {
+                            ImGui::PushTextWrapPos(0);
+                            ImGui::TextDisabled("Ils reçoivent les outils Claude in Chrome (--chrome) : ouvrir une page, cliquer, lire la "
+                                                "console, capturer. Il faut Chrome ouvert avec l'extension Claude. Cocher ou décocher "
+                                                "relance la conversation de l'agent à sa prochaine tâche (cache relu une fois).");
+                            ImGui::PopTextWrapPos();
+                            for (ws::Folder* ch : proj->agents()) {
+                                bool on = o.isBrowserAgent(ch->name);
+                                if (ImGui::Checkbox((ch->name + "##br").c_str(), &on)) {
+                                    auto& v = o.settings.browserAgents;
+                                    v.erase(std::remove(v.begin(), v.end(), ch->name), v.end());
+                                    if (on) v.push_back(ch->name);
+                                    o.changed = true;
+                                }
+                            }
+                            ImGui::TreePop();
+                        }
+                    }
+                }
+                if (show("superAgents")) {
+                    if (ws::Folder* proj = orchProjectFolder(); proj && proj->agents().size() >= 3) {
+                        std::string head = "Super agents (" + std::to_string(o.settings.superAgents.size()) + ")###superAgents";
+                        if (!query.empty()) ImGui::SetNextItemOpen(true);
+                        if (ImGui::TreeNode(head.c_str())) {
+                            ImGui::PushTextWrapPos(0);
+                            ImGui::TextDisabled("Un super agent reçoit une mission de l'orchestrateur, la fait réaliser par sa "
+                                                "sous-équipe, relit et fait corriger, puis rend un seul compte rendu. Il ne modifie "
+                                                "rien lui-même. Utile quand un domaine de plusieurs agents enchaîne beaucoup "
+                                                "d'allers-retours ; inutile dans une petite équipe (une conversation de plus).");
+                            ImGui::PopTextWrapPos();
+                            changedIf(ImGui::Checkbox("L'orchestrateur peut en proposer (avec votre accord)", &o.settings.allowSuperAgents));
+                            ImGui::SetNextItemWidth(ui::fitItemWidth(160));
+                            if (ImGui::SliderInt("Séries de comptes rendus par mission", &o.settings.superMaxRounds, 1, 20))
+                                o.changed = true;
+                            help("superRounds");
+                            {
+                                const char* models[] = {"haiku", "sonnet", "opus"};
+                                int mi = 1;
+                                for (int k = 0; k < 3; ++k)
+                                    if (o.settings.superModel == models[k]) mi = k;
+                                const char* labels[] = {"Haiku", "Sonnet", "Opus"};
+                                ImGui::TextUnformatted("Modèle par défaut");
+                                ImGui::SameLine();
+                                if (ui::segmented("##supmodel", &mi, labels, 3)) {
+                                    o.settings.superModel = models[mi];
+                                    o.changed = true;
+                                }
+                            }
+                            // Super agents existants : sous-équipe modifiable ; « Nommer » un thème super agent.
+                            auto hasDef = [&](const std::string& n) {
+                                for (auto& d : o.settings.superAgents)
+                                    if (d.name == n) return true;
+                                return false;
+                            };
+                            int removeAt = -1;
+                            for (size_t si = 0; si < o.settings.superAgents.size(); ++si) {
+                                auto& sa = o.settings.superAgents[si];
+                                ImGui::PushID((int)si);
+                                ImGui::Separator();
+                                ImGui::PushFont(fontBold, 0.0f);
+                                ImGui::TextUnformatted(sa.name.c_str());
+                                ImGui::PopFont();
+                                ImGui::SameLine();
+                                if (o.activeMission(sa.name)) ImGui::TextDisabled("en mission");
+                                else if (ui::chip("Retirer")) removeAt = (int)si;
+                                for (ws::Folder* ch : proj->agents()) {
+                                    if (ch->name == sa.name || hasDef(ch->name)) continue;
+                                    std::string leader = o.leaderOf(ch->name);
+                                    bool on = leader == sa.name;
+                                    ImGui::BeginDisabled(!on && !leader.empty());
+                                    std::string cl = ch->name + (!on && !leader.empty() ? "  (dirigé par " + leader + ")" : "") + "##t";
+                                    if (ImGui::Checkbox(cl.c_str(), &on)) {
+                                        auto& t = sa.team;
+                                        t.erase(std::remove(t.begin(), t.end(), ch->name), t.end());
+                                        if (on) t.push_back(ch->name);
+                                        o.changed = true;
+                                    }
+                                    ImGui::EndDisabled();
+                                }
+                                ImGui::PopID();
+                            }
+                            if (removeAt >= 0) {
+                                o.settings.superAgents.erase(o.settings.superAgents.begin() + removeAt);
                                 o.changed = true;
                             }
+                            // Faire d'un agent existant (ni dirigé, ni déjà super agent) un super agent.
+                            ImGui::Separator();
+                            ImGui::SetNextItemWidth(w);
+                            if (ImGui::BeginCombo("##newsuper", "Faire d'un agent un super agent…")) {
+                                for (ws::Folder* ch : proj->agents()) {
+                                    if (hasDef(ch->name) || !o.leaderOf(ch->name).empty()) continue;
+                                    if (ImGui::Selectable(ch->name.c_str())) {
+                                        o.settings.superAgents.push_back({ch->name, {}});
+                                        o.changed = true;
+                                    }
+                                }
+                                ImGui::EndCombo();
+                            }
+                            help("superAgents");
+                            ImGui::TreePop();
+                        }
+                    }
+                }
+                ui::endDisclosure();
+            }
+            endSection();
+            if (section("follow", "Suivi", page::Sub::Follow)) {
+                if (show("jobs")) {
+                    changedIf(ImGui::Checkbox("Tâches de fond (commandes longues)", &o.settings.backgroundJobs));
+                    help("jobs");
+                    if (o.settings.backgroundJobs) {
+                        ImGui::SetNextItemWidth(ui::fitItemWidth(160));
+                        if (ImGui::SliderInt("Délai maximal par défaut", &o.settings.jobTimeoutHours, 1, 48, "%d h")) o.changed = true;
+                    }
+                }
+                if (show("rolling")) {
+                    changedIf(ImGui::Checkbox("Comptes rendus au fil de l'eau", &o.settings.rollingReports));
+                    help("rolling");
+                }
+                if (show("visual")) {
+                    changedIf(ImGui::Checkbox("Vérification visuelle (captures d'écran)", &o.settings.visualChecks));
+                    help("visual");
+                }
+                if (show("maxCycles")) {
+                    ImGui::SetNextItemWidth(w);
+                    if (ImGui::InputInt("Cycles maximum (0 = illimité)", &o.settings.maxCycles)) {
+                        o.settings.maxCycles = std::max(0, o.settings.maxCycles);
+                        o.changed = true;
+                    }
+                }
+                if (show("retry")) {
+                    changedIf(ImGui::Checkbox("Relancer d'office un compte rendu vide", &o.settings.retryEmptyReports));
+                    help("retry");
+                }
+                if (show("warnKb")) {
+                    ImGui::SetNextItemWidth(w);
+                    if (ImGui::SliderInt("Alerte : consignes chargées (CLAUDE.md…)", &o.settings.contextFileWarnKb, 0, 100,
+                                         o.settings.contextFileWarnKb == 0 ? "jamais" : "%d Ko"))
+                        o.changed = true;
+                    help("warnKb");
+                }
+                if (show("reportMax")) {
+                    ImGui::SetNextItemWidth(w);
+                    if (ImGui::SliderInt("Compte rendu transmis (max)", &o.settings.reportMaxChars, 1000, 8000, "%d caractères"))
+                        o.changed = true;
+                }
+                if (show("maxCalls")) {
+                    ImGui::SetNextItemWidth(w);
+                    if (ImGui::SliderInt("Garde-fou : appels par tâche", &o.settings.maxCallsPerTask, 0, 400,
+                                         o.settings.maxCallsPerTask == 0 ? "aucun" : "%d"))
+                        o.changed = true;
+                    help("maxCalls");
+                }
+                if (show("taskContext")) {
+                    int k = (int)(o.settings.taskContextLimit / 1000);
+                    ImGui::SetNextItemWidth(w);
+                    if (ImGui::SliderInt("Garde-fou : contexte d'une tâche", &k, 0, 800, k == 0 ? "aucun" : "%d k jetons")) {
+                        o.settings.taskContextLimit = (int64_t)k * 1000;
+                        o.changed = true;
+                    }
+                }
+                ui::endDisclosure();
+            }
+            endSection();
+            if (section("rights", "Droits du chef de projet", page::Sub::Rights)) {
+                if (show("readOnly")) {
+                    changedIf(ImGui::Checkbox("Orchestrateur en lecture seule (Read, Glob, Grep)", &o.settings.brainReadOnly));
+                    help("readOnly");
+                }
+                if (show("editDocs")) {
+                    ImGui::Indent();
+                    ImGui::BeginDisabled(!o.settings.brainReadOnly || o.settings.isolation.enabled);
+                    changedIf(ImGui::Checkbox("Il tient lui-même les documents de coordination (docs/)", &o.settings.brainEditDocs));
+                    ImGui::EndDisabled();
+                    help("editDocs");
+                    ImGui::Unindent();
+                }
+                if (show("extraDirs")) {
+                    // Dossiers lisibles en plus du projet (--add-dir), un par ligne.
+                    std::string dirs;
+                    for (auto& d : o.settings.brainExtraDirs) dirs += d + "\n";
+                    ImGui::TextUnformatted("Dossiers qu'il peut lire en plus du projet (un par ligne)");
+                    help("extraDirs");
+                    if (ImGui::InputTextMultiline("##brainDirs", &dirs, ImVec2(-1, ImGui::GetTextLineHeight() * 2.6f))) {
+                        o.settings.brainExtraDirs.clear();
+                        for (const std::string& l : util::splitLines(dirs))
+                            if (!util::trim(l).empty()) o.settings.brainExtraDirs.push_back(util::trim(l));
+                        o.changed = true;
+                    }
+                }
+                ui::endDisclosure();
+            }
+            endSection();
+            if (section("isolation", "Isolation", page::Sub::Isolation)) {
+                if (show("worktree")) {
+                    changedIf(ImGui::Checkbox("Un worktree git par agent", &o.settings.isolation.enabled));
+                    help("worktree");
+                }
+                if (o.settings.isolation.enabled) {
+                    ImGui::Indent();
+                    if (show("verify")) {
+                        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+                        if (ImGui::InputTextWithHint("Vérification après fusion", "vide = CMake (build + ctest) si CMakeLists.txt",
+                                                     &o.settings.isolation.verifyCommand))
+                            o.changed = true;
+                        help("verify");
+                    }
+                    if (show("setup")) {
+                        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+                        if (ImGui::InputTextWithHint("Préparation d'un worktree neuf", "vide = aucune",
+                                                     &o.settings.isolation.setupCommand))
+                            o.changed = true;
+                        help("setup");
+                    }
+                    if (show("shared")) {
+                        {
+                            // Dossiers partagés : édités comme une liste séparée par des virgules.
+                            // Le texte saisi n'est appliqué qu'en quittant le champ (une virgule tapée ne doit pas disparaître).
+                            static std::string shared;
+                            static bool editing = false;
+                            if (!editing) {
+                                shared.clear();
+                                for (auto& d : o.settings.isolation.sharedDirs) shared += (shared.empty() ? "" : ", ") + d;
+                            }
+                            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+                            ImGui::InputTextWithHint("Dossiers partagés", "ex. _captures, docs/rapport/sortie", &shared);
+                            editing = ImGui::IsItemActive();
+                            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                o.settings.isolation.sharedDirs.clear();
+                                for (const std::string& p : util::split(shared, ','))
+                                    if (!util::trim(p).empty()) o.settings.isolation.sharedDirs.push_back(util::trim(p));
+                                o.changed = true;
+                            }
+                            help("shared");
+                        }
+                    }
+                    if (show("fixRounds")) {
+                        ImGui::SetNextItemWidth(w);
+                        if (ImGui::SliderInt("Corrections renvoyées à l'agent", &o.settings.isolation.maxFixRounds, 0, 5))
+                            o.changed = true;
+                    }
+                    if (show("autoResolve")) {
+                        changedIf(ImGui::Checkbox("Résoudre les conflits simples (fusion union, vérifiée)", &o.settings.isolation.autoResolve));
+                        help("autoResolve");
+                    }
+                    if (show("pushTarget")) {
+                        changedIf(ImGui::Checkbox("Pousser la branche après chaque avance (git push)", &o.settings.isolation.pushTarget));
+                    }
+                    ImGui::Unindent();
+                }
+                ui::endDisclosure();
+            }
+            endSection();
+            if (section("approvals", "Autorisations", page::Sub::Approvals)) {
+                auto modeCombo = [&](const char* label, std::string& v) {
+                    ImGui::SetNextItemWidth(w);
+                    const char* cur = v.c_str();
+                    for (auto& c : claude::permissionModeChoices())
+                        if (v == c.value) cur = c.label;
+                    if (ImGui::BeginCombo(label, cur)) {
+                        for (auto& c : claude::permissionModeChoices()) {
+                            if (ImGui::Selectable(c.label, v == c.value)) {
+                                v = c.value;
+                                o.changed = true;
+                            }
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", c.help);
                         }
                         ImGui::EndCombo();
                     }
-                    ImGui::SameLine();
-                    ui::helpMarker("Choisissez un agent dont le rôle est de coordonner (sa fiche dans les notes de son\n"
-                                   "thème), puis cochez sa sous-équipe. Il ne garde pas de fichiers à lui : ses tâches\n"
-                                   "passent à sa sous-équipe. Sans sous-équipe, il reste un agent ordinaire.");
-                    ImGui::TreePop();
+                };
+                if (show("workerMode")) {
+                    modeCombo("Mode des agents", o.settings.workerMode);
                 }
+                if (show("approvals")) {
+                    // Ce que le mode des agents n'a pas tranché seul (fichier hors du dossier, commande jugée à confirmer…)
+                    const char* items[] = {"Me demander", "Accepter les modifs", "Tout accepter"};
+                    const char* ids[] = {"ask", "edits", "all"};
+                    int cur = o.settings.agentApprovals == "ask" ? 0 : o.settings.agentApprovals == "all" ? 2 : 1;
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Demandes des agents");
+                    ui::sameLineIfFits(ImGui::GetFontSize() * 22);
+                    if (ui::segmented("##approvals", &cur, items, 3)) {
+                        o.settings.agentApprovals = ids[cur];
+                        o.changed = true;
+                    }
+                    help("approvals");
+                }
+                if (show("brainMode")) {
+                    if (o.settings.brainReadOnly) {  // mode réellement appliqué (brainPermissionMode), réglage conservé
+                        std::string forced = "dontAsk";
+                        ImGui::BeginDisabled();
+                        modeCombo("Mode de l'orchestrateur", forced);
+                        ImGui::EndDisabled();
+                    } else {
+                        modeCombo("Mode de l'orchestrateur", o.settings.brainMode);
+                    }
+                    help("brainMode");
+                }
+                ui::endDisclosure();
             }
-            ImGui::SetNextItemWidth(w);
-            if (ImGui::InputInt("Cycles maximum (0 = illimité)", &o.settings.maxCycles)) {
-                o.settings.maxCycles = std::max(0, o.settings.maxCycles);
-                o.changed = true;
-            }
-            auto modeCombo = [&](const char* label, std::string& v) {
-                ImGui::SetNextItemWidth(w);
-                const char* cur = v.c_str();
-                for (auto& c : claude::permissionModeChoices())
-                    if (v == c.value) cur = c.label;
-                if (ImGui::BeginCombo(label, cur)) {
-                    for (auto& c : claude::permissionModeChoices()) {
-                        if (ImGui::Selectable(c.label, v == c.value)) {
-                            v = c.value;
+            endSection();
+            if (section("git", "Git", page::Sub::Git)) {
+                if (show("agentGit")) {
+                    static const char* const kGit[] = {"Ni commit ni push", "Commit", "Commit + push"};
+                    int g = o.settings.agentGit == "push" ? 2 : o.settings.agentGit == "commit" ? 1 : 0;
+                    ImGui::TextUnformatted("Git des agents");
+                    help("agentGit");
+                    ImGui::BeginDisabled(o.settings.isolation.enabled);
+                    if (ui::segmented("##agentgit", &g, kGit, 3)) {
+                        o.settings.agentGit = g == 2 ? "push" : g == 1 ? "commit" : "";
+                        o.changed = true;
+                    }
+                    ImGui::EndDisabled();
+                    if (o.settings.isolation.enabled)
+                        ImGui::TextDisabled("Isolation active : ClaudeDesk committe et fusionne lui-même.");
+                }
+                if (o.settings.agentGit == "commit" && !o.settings.isolation.enabled) {
+                    if (show("brainPush")) {
+                        changedIf(ImGui::Checkbox("L'orchestrateur pousse quand c'est pertinent", &o.settings.brainPush));
+                        help("brainPush");
+                    }
+                    if (o.settings.brainPush) {
+                        ImGui::Indent();
+                        if (show("createRemote")) {
+                            changedIf(ImGui::Checkbox("Créer un dépôt GitHub privé s'il n'y en a pas", &o.settings.createRemote));
+                            help("createRemote");
+                        }
+                        if (show("remoteName")) {
+                            if (o.settings.createRemote) {
+                                ImGui::SetNextItemWidth(220);
+                                changedIf(ImGui::InputTextWithHint("Nom du dépôt", "nom du dossier de travail", &o.settings.remoteName));
+                            }
+                        }
+                        ImGui::Unindent();
+                    }
+                }
+                if (show("clean")) {
+                    changedIf(ImGui::Checkbox("Aucune trace du pilotage dans le produit", &o.settings.cleanProduct));
+                    help("clean");
+                }
+                if (show("steering")) {
+                    if (o.settings.cleanProduct) {
+                        ImGui::Indent();
+                        std::string allowed;
+                        for (auto& a : o.settings.steeringAllowed) allowed += (allowed.empty() ? "" : ", ") + a;
+                        ImGui::SetNextItemWidth(-1);
+                        if (ImGui::InputTextWithHint("##steeringAllowed", "Chemins où ces mentions sont permises", &allowed)) {
+                            o.settings.steeringAllowed.clear();
+                            for (const std::string& a : util::split(allowed, ','))
+                                if (!util::trim(a).empty()) o.settings.steeringAllowed.push_back(util::trim(a));
                             o.changed = true;
                         }
-                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", c.help);
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Chemins où nommer les agents est normal (fiches d'agents, plan de pilotage),\n"
+                                              "séparés par des virgules ; « ** » = tous les sous-dossiers.");
+                        ImGui::Unindent();
                     }
-                    ImGui::EndCombo();
                 }
-            };
-            ImGui::SeparatorText("Contexte");
-            changedIf(ImGui::Checkbox("Alléger régulièrement le contexte (récap + nouvelle conversation)", &o.settings.contextRotation));
-            ImGui::SameLine();
-            ui::helpMarker("Comme dans le reste de ClaudeDesk : plutôt que de laisser une conversation grossir (chaque tour\n"
-                           "relit tout son contexte, ce qui consomme du quota), ClaudeDesk en fait le récap, ouvre une\n"
-                           "conversation neuve dans le même dossier et y injecte la mémoire du projet (notes, synthèse,\n"
-                           "récaps). Vaut pour les agents et pour l'orchestrateur.");
-            changedIf(ImGui::Checkbox("Récaps de l'équipe en fin de phase", &o.settings.recapOnPhaseEnd));
-            ImGui::SameLine();
-            ui::helpMarker("Quand l'orchestrateur conclut (@@TERMINE) ou se met en pause jusqu'à la session suivante\n"
-                           "(sa pause ou celle du budget), ClaudeDesk fait le récap des conversations de l'équipe (modèle\n"
-                           "des récaps, 3 à la fois), sans les fermer. La mémoire du projet suit le travail fait, et à la\n"
-                           "reprise, cache expiré, une conversation trop lourde repart aussitôt de ce récap au lieu de\n"
-                           "l'attendre. Pas lors d'une pause sur le plafond du compte, pour préserver le quota.");
-            ImGui::BeginDisabled(!o.settings.contextRotation);
+                if (show("noAttr")) {
+                    changedIf(ImGui::Checkbox("Commits sans « Co-Authored-By »", &o.settings.noAttribution));
+                    help("noAttr");
+                }
+                ui::endDisclosure();
+            }
+            endSection();
+            ui::endDisclosure();
+        }
+        endSection();
+        if (section("economy", "Économie", page::Group::Economy)) {
+            drawLocalModesSettings(show);
+            if (shows(page::Sub::Context)) ImGui::SeparatorText("Contexte");
+            if (show("rotation")) {
+                changedIf(ImGui::Checkbox("Alléger régulièrement le contexte (récap + nouvelle conversation)", &o.settings.contextRotation));
+                help("rotation");
+            }
+            if (show("recap")) {
+                changedIf(ImGui::Checkbox("Récaps de l'équipe en fin de phase", &o.settings.recapOnPhaseEnd));
+                help("recap");
+            }
             // Seuils en milliers de jetons (k)
             auto kSlider = [&](const char* label, int64_t& v, int lo, int hi) {
                 int k = (int)(v / 1000);
@@ -2747,303 +3170,52 @@ void App::drawOrchestratorSettings() {
                     o.changed = true;
                 }
             };
-            kSlider("Seuil de contexte", o.settings.rotateAtTokens, 40, 400);
-            ImGui::SameLine();
-            ui::helpMarker("Au-delà, la prochaine tâche part dans une conversation neuve (avec le récap).\n"
-                           "Chaque appel d'outil relit tout le contexte : 100 k plutôt que 300 k, c'est ~3× moins\n"
-                           "de jetons relus à chaque appel. Le contexte fixe de départ d'un agent est d'environ 35 k.");
-            ImGui::SetNextItemWidth(w);
-            if (ImGui::SliderInt("Ou après N tâches par conversation", &o.settings.rotateAfterTasks, 0, 12,
-                                 o.settings.rotateAfterTasks == 0 ? "jamais" : "%d"))
-                o.changed = true;
-            changedIf(ImGui::Checkbox("Repartir du récap quand le cache a expiré", &o.settings.rotateWhenCold));
-            ImGui::SameLine();
-            ui::helpMarker("Le cache de prompt expire (≈ 1 h sous abonnement, 5 min en API). Reprendre une grosse\n"
-                           "conversation froide réécrit TOUT son contexte au prix fort (≈ 2× le prix normal) : après une\n"
-                           "pause ou une longue attente, mieux vaut repartir d'une conversation neuve avec le récap.");
-            ImGui::BeginDisabled(!o.settings.rotateWhenCold);
-            kSlider("si le contexte dépasse##cold", o.settings.coldRotateTokens, 20, 300);
-            ImGui::EndDisabled();
-            changedIf(ImGui::Checkbox("Clé API : cache d'1 h pour l'orchestrateur", &o.settings.brainLongCache));
-            ImGui::SameLine();
-            ui::helpMarker("En clé API, le cache ne dure que 5 min. L'orchestrateur attend ses agents plus longtemps que\n"
-                           "ça : sans cette option, presque chaque compte rendu le relance depuis un récap. Avec, son cache\n"
-                           "tient 1 h (écriture 2× au lieu de 1,25× le prix d'entrée, relecture toujours à 0,1×).\n"
-                           "Pris en compte au prochain démarrage de sa conversation. Sans effet sous abonnement (déjà 1 h).");
-            changedIf(ImGui::Checkbox("Repartir du récap avant un changement de modèle ou d'effort", &o.settings.rotateOnSwitch));
-            ImGui::SameLine();
-            ui::helpMarker("Le cache est propre à chaque modèle : passer une conversation de 160 k de Sonnet à Haiku\n"
-                           "relit les 160 k sans cache — la « petite tâche Haiku » coûte alors plus cher que sur Sonnet.");
-            ImGui::BeginDisabled(!o.settings.rotateOnSwitch);
-            kSlider("si le contexte dépasse##switch", o.settings.switchRotateTokens, 20, 300);
-            ImGui::EndDisabled();
-            ImGui::EndDisabled();
-
-            ImGui::SeparatorText("Économie");
-            changedIf(ImGui::Checkbox("Conversations allégées (sans skills, sous-agents ni serveurs MCP)", &o.settings.leanAgents));
-            ImGui::SameLine();
-            ui::helpMarker("Chaque conversation Claude Code reçoit la liste de tous vos skills, des sous-agents du dépôt et\n"
-                           "les instructions des serveurs MCP — relue à chaque appel. Les agents de l'orchestrateur n'en\n"
-                           "ont pas besoin : mesuré sur E7 Twin, le contexte fixe passe de 29,7 k à 17,6 k jetons.\n"
-                           "S'applique aux conversations neuves (après une rotation), pour ne pas casser le cache des autres.");
-            changedIf(ImGui::Checkbox("Orchestrateur en lecture seule (Read, Glob, Grep)", &o.settings.brainReadOnly));
-            ImGui::SameLine();
-            ui::helpMarker("L'orchestrateur est le modèle le plus cher et son contexte vit toute l'orchestration :\n"
-                           "en lecture seule, il ne lance ni tests ni build lui-même et délègue les vérifications à un\n"
-                           "agent économique. Il garde quelques commandes de consultation (git status, git log,\n"
-                           "git diff --stat, gh run list/view) pour voir lui-même l'état du dépôt et de la CI ; toute\n"
-                           "autre commande est refusée (mode « Ne pas demander »). S'applique à son prochain message.");
-            ImGui::Indent();
-            ImGui::BeginDisabled(!o.settings.brainReadOnly || o.settings.isolation.enabled);
-            changedIf(ImGui::Checkbox("Il tient lui-même les documents de coordination (docs/)", &o.settings.brainEditDocs));
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            ui::helpMarker("Edit et Write limités au dossier docs/ : cocher un jalon du plan, préciser une fiche\n"
-                           "d'agent, corriger un contrat, noter une mesure de référence, sans tâche d'agent (qui\n"
-                           "relirait CLAUDE.md, sa fiche et les contrats). Le code, les tests et le build restent\n"
-                           "délégués ; tout autre chemin est refusé.\n\n"
-                           "Sans effet avec l'isolation des agents (worktrees) : ses modifications non commitées\n"
-                           "empêcheraient d'avancer votre branche.");
-            ImGui::Unindent();
-            {
-                // Dossiers lisibles en plus du projet (--add-dir), un par ligne.
-                std::string dirs;
-                for (auto& d : o.settings.brainExtraDirs) dirs += d + "\n";
-                ImGui::TextUnformatted("Dossiers qu'il peut lire en plus du projet (un par ligne)");
-                ImGui::SameLine();
-                ui::helpMarker("Un second dépôt à contrôler, des données de référence… Sans cela, Read, Glob et Grep\n"
-                               "y sont refusés à l'orchestrateur (audit d'AIDGE : il n'avait pas pu relire le README du\n"
-                               "nouveau dépôt qu'il venait de faire créer). S'applique à son prochain message.");
-                if (ImGui::InputTextMultiline("##brainDirs", &dirs, ImVec2(-1, ImGui::GetTextLineHeight() * 2.6f))) {
-                    o.settings.brainExtraDirs.clear();
-                    for (const std::string& l : util::splitLines(dirs))
-                        if (!util::trim(l).empty()) o.settings.brainExtraDirs.push_back(util::trim(l));
-                    o.changed = true;
-                }
-            }
-            changedIf(ImGui::Checkbox("Relancer d'office un compte rendu vide", &o.settings.retryEmptyReports));
-            ImGui::SameLine();
-            ui::helpMarker("Un agent qui finit sans aucun compte rendu est relancé une fois, sans passer par\n"
-                           "l'orchestrateur ; sur Claude si un compte gratuit l'avait servi. Un compte gratuit qui ne\n"
-                           "lance aucune commande n'est plus choisi d'office pour les tâches qui en demandent.\n"
-                           "Toujours vide ensuite : la tâche est comptée en échec.");
-            {
-                ImGui::SetNextItemWidth(w);
-                if (ImGui::SliderInt("Alerte : consignes chargées (CLAUDE.md…)", &o.settings.contextFileWarnKb, 0, 100,
-                                     o.settings.contextFileWarnKb == 0 ? "jamais" : "%d Ko"))
-                    o.changed = true;
-                ImGui::SameLine();
-                ui::helpMarker("CLAUDE.md, CLAUDE.local.md et les fichiers qu'ils importent (« @AGENTS.md ») sont relus\n"
-                               "par chaque agent à chaque appel. Au-delà de ce poids, ClaudeDesk prévient l'orchestrateur\n"
-                               "(au départ, puis s'ils grossissent) pour qu'il sépare les faits stables du journal.\n\n"
-                               "Audit d'AIDGE : un AGENTS.md devenu journal de mesures (51 Ko) chargé partout.");
-            }
-            ImGui::SetNextItemWidth(w);
-            if (ImGui::SliderInt("Compte rendu transmis (max)", &o.settings.reportMaxChars, 1000, 8000, "%d caractères"))
-                o.changed = true;
-            ImGui::SetNextItemWidth(w);
-            if (ImGui::SliderInt("Garde-fou : appels par tâche", &o.settings.maxCallsPerTask, 0, 400,
-                                 o.settings.maxCallsPerTask == 0 ? "aucun" : "%d"))
-                o.changed = true;
-            ImGui::SameLine();
-            ui::helpMarker("Une tâche qui dépasse ce nombre d'appels API (boucle d'essais, exploration sans fin) est\n"
-                           "interrompue ; l'orchestrateur reçoit le travail partiel et redécoupe la suite.");
-            {
-                int k = (int)(o.settings.taskContextLimit / 1000);
-                ImGui::SetNextItemWidth(w);
-                if (ImGui::SliderInt("Garde-fou : contexte d'une tâche", &k, 0, 800, k == 0 ? "aucun" : "%d k jetons")) {
-                    o.settings.taskContextLimit = (int64_t)k * 1000;
-                    o.changed = true;
-                }
-            }
-            ImGui::SeparatorText("Produit propre");
-            changedIf(ImGui::Checkbox("Aucune trace du pilotage dans le produit", &o.settings.cleanProduct));
-            ImGui::SameLine();
-            ui::helpMarker("Les agents datent par date ou version (jamais par cycle) et écrivent des messages de commit\n"
-                           "neutres au format conventionnel ; les commits de l'intégration ne portent plus le nom de\n"
-                           "l'agent. ClaudeDesk relit ce que chaque tâche a ajouté : une mention d'agent numéroté, de\n"
-                           "cycle, de ClaudeDesk ou d'une branche orch/ est renvoyée une fois à l'agent, puis signalée\n"
-                           "à l'orchestrateur si elle reste.\n\n"
-                           "Audit d'AIDGE : 757 traces à effacer à la fin, en 7 tâches de nettoyage.");
-            if (o.settings.cleanProduct) {
-                ImGui::Indent();
-                std::string allowed;
-                for (auto& a : o.settings.steeringAllowed) allowed += (allowed.empty() ? "" : ", ") + a;
-                ImGui::SetNextItemWidth(-1);
-                if (ImGui::InputTextWithHint("##steeringAllowed", "Chemins où ces mentions sont permises", &allowed)) {
-                    o.settings.steeringAllowed.clear();
-                    for (const std::string& a : util::split(allowed, ','))
-                        if (!util::trim(a).empty()) o.settings.steeringAllowed.push_back(util::trim(a));
-                    o.changed = true;
-                }
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Chemins où nommer les agents est normal (fiches d'agents, plan de pilotage),\n"
-                                      "séparés par des virgules ; « ** » = tous les sous-dossiers.");
-                ImGui::Unindent();
-            }
-            changedIf(ImGui::Checkbox("Commits sans « Co-Authored-By »", &o.settings.noAttribution));
-            ImGui::SameLine();
-            ui::helpMarker("Réglage de Claude Code passé aux agents et à l'orchestrateur (includeCoAuthoredBy,\n"
-                           "attribution) : il ne leur demande plus d'ajouter une ligne Co-Authored-By ni « Generated\n"
-                           "with Claude Code ». Pris en compte au prochain démarrage de chaque conversation.");
-            ImGui::SeparatorText("Isolation des agents");
-            changedIf(ImGui::Checkbox("Un worktree git par agent", &o.settings.isolation.enabled));
-            ImGui::SameLine();
-            ui::helpMarker("Chaque agent travaille dans sa propre copie du dépôt (worktree git, à côté du dépôt :\n"
-                           "<dépôt>.agents/<agent>), sur sa branche : il ne voit pas le travail inachevé des autres et\n"
-                           "son build lui est propre. À la fin de chaque tâche, ClaudeDesk committe son travail, le\n"
-                           "fusionne dans orch/integration et lance la vérification (build + tests) ; un conflit ou des\n"
-                           "tests rouges sont renvoyés à l'agent. Votre branche avance seule quand votre arbre est propre.\n"
-                           "Projets git seulement. S'applique aux tâches suivantes.");
-            if (o.settings.isolation.enabled) {
-                ImGui::Indent();
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
-                if (ImGui::InputTextWithHint("Vérification après fusion", "vide = CMake (build + ctest) si CMakeLists.txt",
-                                             &o.settings.isolation.verifyCommand))
-                    o.changed = true;
-                ImGui::SameLine();
-                ui::helpMarker("Commande lancée dans le worktree d'intégration après chaque fusion (shell ; code 0 =\n"
-                               "réussite), ex. « npm test » ou « python -m pytest -q ». Vide : un projet CMake est\n"
-                               "configuré, compilé et testé (ctest) ; le cerveau peut ne lancer que les tests de la tâche\n"
-                               "(tests=… dans la délégation). Sans commande ni CMake, la fusion est acceptée « non vérifiée ».");
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
-                if (ImGui::InputTextWithHint("Préparation d'un worktree neuf", "vide = aucune",
-                                             &o.settings.isolation.setupCommand))
-                    o.changed = true;
-                ImGui::SameLine();
-                ui::helpMarker("Commande lancée une fois dans chaque worktree neuf (agents et intégration), juste\n"
-                               "après sa création (shell ; code 0 attendu), pour ce que git ne recrée pas : environnement\n"
-                               "Python, liens vers des données ou des modèles non versionnés, réglages locaux (ex. « python\n"
-                               "scripts/dev/preparer_worktree.py »). En échec, la tâche n'est pas envoyée et l'erreur est\n"
-                               "remontée.");
-                {
-                    // Dossiers partagés : édités comme une liste séparée par des virgules.
-                    // Le texte saisi n'est appliqué qu'en quittant le champ (une virgule tapée ne doit pas disparaître).
-                    static std::string shared;
-                    static bool editing = false;
-                    if (!editing) {
-                        shared.clear();
-                        for (auto& d : o.settings.isolation.sharedDirs) shared += (shared.empty() ? "" : ", ") + d;
-                    }
-                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
-                    ImGui::InputTextWithHint("Dossiers partagés", "ex. _captures, docs/rapport/sortie", &shared);
-                    editing = ImGui::IsItemActive();
-                    if (ImGui::IsItemDeactivatedAfterEdit()) {
-                        o.settings.isolation.sharedDirs.clear();
-                        for (const std::string& p : util::split(shared, ','))
-                            if (!util::trim(p).empty()) o.settings.isolation.sharedDirs.push_back(util::trim(p));
-                        o.changed = true;
-                    }
-                    ImGui::SameLine();
-                    ui::helpMarker("Dossiers non versionnés communs au projet et aux worktrees des agents (un lien dans\n"
-                                   "chaque worktree, une jonction sous Windows) : captures, documents générés… se lisent\n"
-                                   "alors à la racine du projet, par vous comme par l'orchestrateur. Exclus de git.\n"
-                                   "Pris en compte à la préparation suivante de chaque worktree.");
-                }
-                ImGui::SetNextItemWidth(w);
-                if (ImGui::SliderInt("Corrections renvoyées à l'agent", &o.settings.isolation.maxFixRounds, 0, 5))
-                    o.changed = true;
-                changedIf(ImGui::Checkbox("Résoudre les conflits simples (fusion union, vérifiée)", &o.settings.isolation.autoResolve));
-                ImGui::SameLine();
-                ui::helpMarker("Deux agents qui ajoutent des lignes au même endroit (liste, table, README) : ClaudeDesk\n"
-                               "garde les lignes des deux côtés, puis lance la vérification. Si elle échoue, le conflit\n"
-                               "est renvoyé à l'agent comme d'habitude.");
-                changedIf(ImGui::Checkbox("Pousser la branche après chaque avance (git push)", &o.settings.isolation.pushTarget));
-                ImGui::Unindent();
-            }
-            ImGui::SeparatorText("Permissions");
-            modeCombo("Mode des agents", o.settings.workerMode);
-            {
-                // Ce que le mode des agents n'a pas tranché seul (fichier hors du dossier, commande jugée à confirmer…)
-                const char* items[] = {"Me demander", "Accepter les modifs", "Tout accepter"};
-                const char* ids[] = {"ask", "edits", "all"};
-                int cur = o.settings.agentApprovals == "ask" ? 0 : o.settings.agentApprovals == "all" ? 2 : 1;
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted("Demandes des agents");
-                ui::sameLineIfFits(ImGui::GetFontSize() * 22);
-                if (ui::segmented("##approvals", &cur, items, 3)) {
-                    o.settings.agentApprovals = ids[cur];
-                    o.changed = true;
-                }
-                ImGui::SameLine();
-                ui::helpMarker("Quand un agent demande une autorisation (ce que son mode n'a pas décidé seul : un fichier\n"
-                               "hors de son dossier, une commande jugée à confirmer…) :\n"
-                               "  • Me demander : l'agent attend votre décision (zone « À traiter » de cette page,\n"
-                               "    tableau de bord, conversation).\n"
-                               "  • Accepter les modifs : les modifications de fichiers sont accordées d'office ;\n"
-                               "    les commandes attendent encore votre décision.\n"
-                               "  • Tout accepter : toute demande est accordée d'office.\n"
-                               "Hors « Me demander », une question d'agent lui est renvoyée : il décide seul et la signale\n"
-                               "dans son compte rendu. Chaque accord est noté au journal. Les refus du mode auto et des\n"
-                               "hooks du projet (garde-fous) restent des refus.");
-            }
-            if (o.settings.brainReadOnly) {  // mode réellement appliqué (brainPermissionMode), réglage conservé
-                std::string forced = "dontAsk";
-                ImGui::BeginDisabled();
-                modeCombo("Mode de l'orchestrateur", forced);
+            if (show("rotateAt")) {
+                ImGui::BeginDisabled(!o.settings.contextRotation);
+                kSlider("Seuil de contexte", o.settings.rotateAtTokens, 40, 400);
+                help("rotateAt");
                 ImGui::EndDisabled();
-            } else {
-                modeCombo("Mode de l'orchestrateur", o.settings.brainMode);
             }
-            ImGui::SameLine();
-            ui::helpMarker("« Auto » : Claude exécute seul ce qui est sûr et ne demande que pour le reste.\n"
-                           "Les demandes restantes apparaissent dans la conversation concernée et le tableau de bord ;\n"
-                           "l'orchestration attend votre décision.\n"
-                           "Orchestrateur en lecture seule : toujours « Ne pas demander » (seules ses commandes de\n"
-                           "consultation passent).");
-            {
-                static const char* const kGit[] = {"Ni commit ni push", "Commit", "Commit + push"};
-                int g = o.settings.agentGit == "push" ? 2 : o.settings.agentGit == "commit" ? 1 : 0;
-                ImGui::TextUnformatted("Git des agents");
-                ImGui::SameLine();
-                ui::helpMarker("Ce que les agents peuvent faire de leur propre travail dans ce projet. Les consignes de\n"
-                               "l'orchestrateur et celles de chaque tâche suivent ce réglage : jamais de contradiction\n"
-                               "entre les deux (un agent suit toujours la plus restrictive).\n"
-                               "Commit : chaque agent committe ses fichiers, ajoutés nommément (jamais git add -A),\n"
-                               "sans ligne Co-Authored-By. Commit + push : il pousse aussi ; un seul agent suit la CI.\n"
-                               "S'applique aux tâches suivantes.\n\n"
-                               "Défaut : Commit, et l'orchestrateur décide du push (case ci-dessous).");
-                ImGui::BeginDisabled(o.settings.isolation.enabled);
-                if (ui::segmented("##agentgit", &g, kGit, 3)) {
-                    o.settings.agentGit = g == 2 ? "push" : g == 1 ? "commit" : "";
+            if (show("rotateTasks")) {
+                ImGui::BeginDisabled(!o.settings.contextRotation);
+                ImGui::SetNextItemWidth(w);
+                if (ImGui::SliderInt("Ou après N tâches par conversation", &o.settings.rotateAfterTasks, 0, 12,
+                                     o.settings.rotateAfterTasks == 0 ? "jamais" : "%d"))
                     o.changed = true;
-                }
                 ImGui::EndDisabled();
-                if (o.settings.isolation.enabled)
-                    ImGui::TextDisabled("Isolation active : ClaudeDesk committe et fusionne lui-même.");
-                if (o.settings.agentGit == "commit" && !o.settings.isolation.enabled) {
-                    changedIf(ImGui::Checkbox("L'orchestrateur pousse quand c'est pertinent", &o.settings.brainPush));
-                    ImGui::SameLine();
-                    ui::helpMarker("Il décide quand une étape vérifiée part sur le dépôt distant (directive @@POUSSER),\n"
-                                   "par exemple pour déclencher la CI GitHub ; il en lit ensuite le résultat (gh run list).\n"
-                                   "ClaudeDesk lance lui-même « git push », jamais forcé, et lui rend le résultat.\n"
-                                   "Sans dépôt distant configuré, rien n'est poussé (voir la case suivante).");
-                    if (o.settings.brainPush) {
-                        ImGui::Indent();
-                        changedIf(ImGui::Checkbox("Créer un dépôt GitHub privé s'il n'y en a pas", &o.settings.createRemote));
-                        ImGui::SameLine();
-                        ui::helpMarker("Au premier @@POUSSER, si le projet n'a aucun dépôt distant, ClaudeDesk crée un dépôt\n"
-                                       "GitHub PRIVÉ sur ton compte (gh repo create --private), le relie sous « origin »\n"
-                                       "puis pousse. Nécessite GitHub CLI (gh) connecté. Rien n'est jamais rendu public.");
-                        if (o.settings.createRemote) {
-                            ImGui::SetNextItemWidth(220);
-                            changedIf(ImGui::InputTextWithHint("Nom du dépôt", "nom du dossier de travail", &o.settings.remoteName));
-                        }
-                        ImGui::Unindent();
-                    }
-                }
             }
-            ImGui::EndTabItem();
+            if (show("rotateCold")) {
+                ImGui::BeginDisabled(!o.settings.contextRotation);
+                changedIf(ImGui::Checkbox("Repartir du récap quand le cache a expiré", &o.settings.rotateWhenCold));
+                help("rotateCold");
+                ImGui::BeginDisabled(!o.settings.rotateWhenCold);
+                kSlider("si le contexte dépasse##cold", o.settings.coldRotateTokens, 20, 300);
+                ImGui::EndDisabled();
+                ImGui::EndDisabled();
+            }
+            if (show("longCache")) {
+                ImGui::BeginDisabled(!o.settings.contextRotation);
+                changedIf(ImGui::Checkbox("Clé API : cache d'1 h pour l'orchestrateur", &o.settings.brainLongCache));
+                help("longCache");
+                ImGui::EndDisabled();
+            }
+            if (show("rotateSwitch")) {
+                ImGui::BeginDisabled(!o.settings.contextRotation);
+                changedIf(ImGui::Checkbox("Repartir du récap avant un changement de modèle ou d'effort", &o.settings.rotateOnSwitch));
+                help("rotateSwitch");
+                ImGui::BeginDisabled(!o.settings.rotateOnSwitch);
+                kSlider("si le contexte dépasse##switch", o.settings.switchRotateTokens, 20, 300);
+                ImGui::EndDisabled();
+                ImGui::EndDisabled();
+            }
+            if (show("lean")) {
+                changedIf(ImGui::Checkbox("Conversations allégées (sans skills, sous-agents ni serveurs MCP)", &o.settings.leanAgents));
+                help("lean");
+            }
+            ui::endDisclosure();
         }
-        if (ImGui::BeginTabItem("Économie", nullptr, tabFlags(4))) {
-            drawLocalModesSettings();
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
-        }
-        if (orchSettingsTab_ == 0) orchSettingsTab_ = -1;
+        endSection();
     }
-
 }
 
 // Journal des décisions + questions passées.
@@ -3609,39 +3781,17 @@ void App::drawOrchestratorPage() {
     }
 
     // --- En-tête ---
-    ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.45f);
-    ImGui::TextColored(pal.accent, "Orchestrateur");
-    ImGui::PopFont();
-    ImGui::SameLine(0, fs);
+    // Orchestration lancée : une ligne. Avant le départ : choix du projet, puis de quoi lancer.
+    const bool launched = orch_ && orchProjectFolder() && orch_->state != claude::OrchState::Idle;
+    const bool finished = launched && orch_->state == claude::OrchState::Finished;
+    if (!launched) {
+        drawOrchestratorProjectCombo(fs * 16);
+        ui::helpMarker("L'orchestrateur est un chef de projet automatique. Chaque thème (dossier) du projet est un agent\n"
+                       "de son équipe ; il examine le dépôt, confie des tâches aux agents (plusieurs en parallèle, avec le\n"
+                       "modèle adapté), lit leurs comptes rendus, vérifie, et recommence jusqu'à atteindre l'objectif.\n"
+                       "Il s'arrête sur une question pour vous, le budget, le nombre de cycles ou les limites d'usage.");
+    }
     ws::Folder* proj = orchProjectFolder();
-    bool locked = orch_ && orch_->running();
-    ImGui::BeginDisabled(locked);
-    ImGui::SetNextItemWidth(fs * 16);
-    if (ImGui::BeginCombo("##orchproj", proj ? proj->name.c_str() : "Choisir un projet…")) {
-        for (auto& p : workspace_.projects()) {
-            if (p->name == "Divers") continue;
-            std::string label = p->name + "  (" + std::to_string(p->agents().size()) + " agents)";
-            if (ImGui::Selectable(label.c_str(), p.get() == proj)) loadOrchestrator(p.get());
-        }
-        ImGui::EndCombo();
-    }
-    ImGui::EndDisabled();
-    if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Mettez l'orchestration en pause pour changer de projet.");
-    ImGui::SameLine();
-    ui::helpMarker("L'orchestrateur est un chef de projet automatique. Chaque thème (dossier) du projet est un agent\n"
-                   "de son équipe ; il examine le dépôt, confie des tâches aux agents (plusieurs en parallèle, avec le\n"
-                   "modèle adapté), lit leurs comptes rendus, vérifie, et recommence jusqu'à atteindre l'objectif.\n"
-                   "Il s'arrête sur une question pour vous, le budget, le nombre de cycles ou les limites d'usage.");
-    if (orch_ && proj) {
-        const char* tog = settings_.orchHeaderCollapsed ? "▼ Déplier l'en-tête" : "▲ Réduire l'en-tête";
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + fs,
-                                 ImGui::GetWindowContentRegionMax().x - ui::buttonWidth(tog)));
-        if (ui::chip(tog)) settings_.orchHeaderCollapsed = !settings_.orchHeaderCollapsed;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Réduit l'avancement, le budget et les notes à une ligne pour agrandir la discussion.\n"
-                              "La séparation sous l'en-tête se glisse aussi (double-clic : taille par défaut).");
-    }
 
     if (!orch_ || !proj) {
         ImGui::Spacing();
@@ -3652,33 +3802,32 @@ void App::drawOrchestratorPage() {
     if (proj->agents().empty())
         ImGui::TextColored(pal.warn, "Ce projet n'a aucun thème : créez un dossier par agent (avec son rôle dans les notes).");
 
-    // Demandes en attente : en tête de page, quel que soit l'onglet ouvert ; rien à traiter, rien d'affiché.
-    drawOrchestratorRequests();
-
-    // --- En-tête (avancement, budget, question, note de pause) : hauteur réglable, défile s'il déborde ---
-    // Il ne peut plus envahir la page : la discussion garde toujours au moins une dizaine de lignes.
-    if (settings_.orchHeaderCollapsed) {
-        drawOrchestratorHeaderLine();
+    if (launched) {
+        AppOrchHost host(*this, *shownRun());
+        const bool sub = orch_->subscription;
+        drawOrchestratorHeaderLine(sub);
+        // La question suit la ligne ; sa hauteur est bornée (défilement au-delà).
+        if (orch_->state == claude::OrchState::WaitingHuman) drawOrchestratorQuestion();
+        else if (orch_->cyclesExhausted() || orch_->directivesWaiting()) drawOrchestratorStalledNote();
+        drawOrchestratorHeaderNotes();
+        // Demandes en attente : visibles quel que soit l'onglet ; rien à traiter, rien d'affiché.
+        drawOrchestratorRequests();
         ImGui::Separator();
     } else {
-        const float total = ImGui::GetContentRegionAvail().y;
-        const float minH = fs * 4, maxH = std::max(minH, total - fs * 10);
-        float headH = std::clamp(settings_.orchHeaderFrac * total, minH, maxH);
-        ImGui::BeginChild("##orchhead", ImVec2(0, headH));
-        drawOrchestratorStatus();
-        if (orch_->state != claude::OrchState::WaitingHuman && orch_->brainPaused()) drawOrchestratorPauseNote();
-        ImGui::EndChild();
-        if (ui::splitter("##orchsplitH", true, &headH, minH, maxH, std::clamp(total * 0.36f, minH, maxH)) && total > 0)
-            settings_.orchHeaderFrac = headH / total;
+        drawOrchestratorRequests();
+        drawOrchestratorRest();
+        ImGui::Separator();
     }
-    // La question est HORS de l'en-tête : dedans, elle était coupée par sa hauteur (seul l'avancement restait visible)
-    // et disparaissait avec l'en-tête réduit. Sa propre hauteur est bornée (défilement au-delà).
-    if (orch_->state == claude::OrchState::WaitingHuman) drawOrchestratorQuestion();
-    else if (orch_->cyclesExhausted() || orch_->directivesWaiting()) drawOrchestratorStalledNote();
+    if (finished) {
+        if (!orch_->finalSummary.empty()) drawOrchestratorBilan();
+        drawOrchestratorRest();
+        ImGui::Separator();
+    }
 
     // --- Corps : panneau de gauche (équipe / réglages / journal) + discussion à droite ---
     ImVec2 avail = ImGui::GetContentRegionAvail();
     bool wide = avail.x > fs * 62;
+    const bool talk = !orch_->brainConvId.empty();
     bool showDisc = orchShowDiscussion_;
     orchShowDiscussion_ = false;
     bool showBilan = orchShowBilan_;
@@ -3689,8 +3838,10 @@ void App::drawOrchestratorPage() {
     bool wantSettings = orchSettingsTab_ >= 0;
     auto leftTabs = [&](bool withDiscussion) {
         if (!ImGui::BeginTabBar("##orchpage")) return;
-        if (!orch_->finalSummary.empty() &&
-            ImGui::BeginTabItem("Bilan ✓", nullptr, tabFlags(showBilan))) {
+        // Terminée, le bilan est déjà en tête : son onglet ne s'ouvre qu'à la demande et se referme.
+        if (showBilan) orchBilanOpen_ = true;
+        if (!orch_->finalSummary.empty() && (!finished || orchBilanOpen_) &&
+            ImGui::BeginTabItem("Bilan ✓", finished ? &orchBilanOpen_ : nullptr, tabFlags(showBilan))) {
             ImGui::BeginChild("##bilanscroll");
             ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
             ui::renderMarkdown(ui::parseMarkdown(orch_->finalSummary), md, 889000);
@@ -3707,6 +3858,7 @@ void App::drawOrchestratorPage() {
         std::string team = "Équipe (" + std::to_string(proj->agents().size()) + ")";
         if (ImGui::BeginTabItem(team.c_str(), nullptr, tabFlags(false))) {
             ImGui::BeginChild("##teamscroll");
+            if (launched || orch_->cycle > 0) drawOrchestratorActivity();
             drawOrchestratorTeam(false);
             ImGui::EndChild();
             ImGui::EndTabItem();
@@ -3722,7 +3874,7 @@ void App::drawOrchestratorPage() {
                 ImGui::EndTabItem();
             }
         }
-        if (withDiscussion && ImGui::BeginTabItem("Discussion", nullptr, tabFlags(showDisc))) {
+        if (withDiscussion && talk && ImGui::BeginTabItem("Discussion", nullptr, tabFlags(showDisc))) {
             drawOrchestratorDiscussion();
             ImGui::EndTabItem();
         }
@@ -3732,18 +3884,32 @@ void App::drawOrchestratorPage() {
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
-        std::string journal = "Journal (" + std::to_string(orch_->log.size()) + ")";
-        if (ImGui::BeginTabItem((journal + "###journal").c_str())) {
-            drawOrchestratorLog();
-            ImGui::EndTabItem();
+        // Orchestration lancée : le journal s'ouvre depuis le menu « … » et se referme.
+        if (orchShowJournal_) orchJournalOpen_ = true;
+        if (!launched || orchJournalOpen_) {
+            std::string journal = "Journal (" + std::to_string(orch_->log.size()) + ")";
+            if (ImGui::BeginTabItem((journal + "###journal").c_str(), launched ? &orchJournalOpen_ : nullptr,
+                                    tabFlags(orchShowJournal_))) {
+                drawOrchestratorLog();
+                ImGui::EndTabItem();
+            }
         }
+        orchShowJournal_ = false;
         ImGui::EndTabBar();
     };
-    if (wide) {
+    if (!talk && !launched) {
+        // Rien à lire avant le premier démarrage : une ligne, pas la moitié de la page.
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("La discussion avec le chef de projet s'ouvrira au démarrage : vous pourrez lui écrire.");
+        ImGui::PopTextWrapPos();
+    }
+    // Sous un formulaire haut, les onglets gardent une hauteur lisible : la page défile.
+    const float bodyH = launched && !finished ? 0.0f : std::max(ImGui::GetContentRegionAvail().y, fs * 14);
+    if (wide && talk) {
         // Séparation gauche / discussion glissable (double-clic : 42 %)
         const float minW = fs * 18, maxW = std::max(minW, avail.x - fs * 26);
         float leftW = std::clamp(settings_.orchLeftFrac * avail.x, minW, maxW);
-        ImGui::BeginChild("##orchleft", ImVec2(leftW, 0));
+        ImGui::BeginChild("##orchleft", ImVec2(leftW, bodyH));
         leftTabs(false);
         ImGui::EndChild();
         ImGui::SameLine(0, 0);
@@ -3751,7 +3917,7 @@ void App::drawOrchestratorPage() {
             settings_.orchLeftFrac = leftW / avail.x;
         ImGui::SameLine(0, 0);
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.45f));
-        ImGui::BeginChild("##orchright", ImVec2(0, 0), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##orchright", ImVec2(0, bodyH), ImGuiChildFlags_Borders);
         ImGui::PopStyleColor();
         ImGui::PushFont(fontBold, 0.0f);
         ImGui::TextColored(pal.accent, "Discussion avec l'orchestrateur");
@@ -3761,7 +3927,9 @@ void App::drawOrchestratorPage() {
         drawOrchestratorDiscussion();
         ImGui::EndChild();
     } else {
-        leftTabs(true);
+        ImGui::BeginChild("##orchbody", ImVec2(0, bodyH));
+        leftTabs(talk);
+        ImGui::EndChild();
     }
 }
 

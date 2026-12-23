@@ -4,6 +4,7 @@
 #include <cfloat>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
@@ -169,7 +170,8 @@ void App::drawRequestDetail(const claude::PermissionRequest& p) {
     }
 }
 
-void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionRequest& p, const std::string& who) {
+void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionRequest& p, const std::string& who,
+                             bool dashboard) {
     const auto& pal = ui::palette();
     ImGui::PushID(oc.session->localId.c_str());
     ImGui::PushID(p.requestId.c_str());
@@ -199,7 +201,24 @@ void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionReque
         for (const char* k : {"description", "command", "file_path", "notebook_path", "path", "url", "pattern"})
             if (!(sum = jstr(p.input, k)).empty()) break;
         if (sum.empty() && !plan) sum = p.description.empty() ? p.toolName : p.description;
-        if (!sum.empty()) {
+        const std::string command = dashboard ? jstr(p.input, "command") : std::string();
+        if (!command.empty()) {  // la commande à autoriser se lit avant de répondre
+            auto lines = util::splitLines(command);
+            std::string shown;
+            for (size_t i = 0; i < lines.size() && i < 6; ++i) shown += (i ? "\n" : "") + lines[i];
+            if (sum != command) {
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextUnformatted(util::firstLine(sum, 160).c_str());
+                ImGui::PopTextWrapPos();
+            }
+            ImGui::PushFont(fontMono, 0.0f);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(pal.codeText, "%s", shown.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopFont();
+            if (lines.size() > 6) ImGui::TextDisabled("%d lignes de plus : voir « Détails »", (int)lines.size() - 6);
+            ImGui::TextDisabled("dossier : %s", ui::shortPath(oc.session->cwd, 3).c_str());
+        } else if (!sum.empty()) {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(util::firstLine(sum, 160).c_str());
             ImGui::PopTextWrapPos();
@@ -210,21 +229,30 @@ void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionReque
         }
         const char* yes = plan ? "Approuver" : "Autoriser";
         const char* no = plan ? "Continuer à planifier" : "Refuser";
+        // Au tableau de bord, chaque raccourci est écrit sur son bouton ; muet tant que la demande vient de changer.
+        const bool keys = dashboard && !(ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled);
+        auto hot = [&](ImGuiKey k) { return keys && ImGui::Shortcut(ImGuiMod_Alt | k, ImGuiInputFlags_RouteGlobal); };
+        const std::string yesLbl = dashboard ? yes + std::string("  Alt+A") : std::string(yes);
+        const std::string noLbl = dashboard ? no + std::string("  Alt+R") : std::string(no);
+        const char* alwaysLbl = dashboard ? "Toujours autoriser  Alt+T" : "Toujours autoriser";
         ui::pushAccentButton();
-        const bool allow = ImGui::Button(yes);
+        bool allow = ImGui::Button(yesLbl.c_str());
+        allow = hot(ImGuiKey_A) || allow;
         ui::popAccentButton();
         bool always = false;
         if (!plan && p.suggestions.is_array() && !p.suggestions.empty()) {
-            ui::sameLineIfFits(ui::buttonWidth("Toujours autoriser"));
-            always = ui::smallButton("Toujours autoriser");
+            ui::sameLineIfFits(ui::buttonWidth(alwaysLbl));
+            always = ui::smallButton(alwaysLbl);
             if (ImGui::IsItemHovered()) {
                 ImGui::BeginTooltip();
                 for (auto& sg : p.suggestions) ImGui::BulletText("%s", describeSuggestion(sg).c_str());
                 ImGui::EndTooltip();
             }
+            always = hot(ImGuiKey_T) || always;
         }
-        ui::sameLineIfFits(ui::buttonWidth(no));
-        const bool deny = ui::smallButton(no);
+        ui::sameLineIfFits(ui::buttonWidth(noLbl.c_str()));
+        bool deny = ui::smallButton(noLbl.c_str());
+        deny = hot(ImGuiKey_R) || deny;
         ui::sameLineIfFits(ImGui::GetFontSize() * 14);
         ImGui::SetNextItemWidth(-1);
         ui::withMic("##why", ImGui::CalcItemWidth(), [&](float w) {
@@ -272,6 +300,12 @@ void App::demoRequests() {
                         {"options", json::array({{{"label", "CSV"}, {"description", "Lisible dans un tableur"}},
                                                  {{"label", "JSON"}, {"description", "Reprise par les scripts"}}})}}})}},
         json::array());
+    if (page_ == 1 || optPanel_.rfind("a-vous", 0) == 0) {  // et une question du chef de projet
+        orch_->state = claude::OrchState::WaitingHuman;
+        orch_->cycle = 2;
+        orch_->humanQuestion = "Faut-il publier la version d'essai dès ce soir, ou attendre la relecture ?";
+        ++orch_->questionSeq;
+    }
     active_ = firstVisibleTab();
     selectTab_ = -1;
 }

@@ -1,0 +1,171 @@
+#include <doctest/doctest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
+#include "app/DashModel.h"
+
+using app::DashQueue;
+using V = std::vector<std::string>;
+
+TEST_CASE("tableau de bord : ordre d'arrivée et sélection stable") {
+    DashQueue q;
+    CHECK_FALSE(q.sync({"a", "b"}, 0, 100));
+    CHECK(q.selected() == "a");
+    // Une nouvelle demande, même lue en premier, s'ajoute en bas et ne déplace pas la sélection.
+    CHECK_FALSE(q.sync({"c", "a", "b"}, 1, 200));
+    CHECK(q.keys() == V{"a", "b", "c"});
+    CHECK(q.selected() == "a");
+    CHECK(q.since("a") == 100);
+    CHECK(q.since("c") == 200);
+    // Un travail choisi à la main le reste, même si des demandes attendent.
+    q.select("travail");
+    CHECK_FALSE(q.sync({"a", "b", "c"}, 2, 300));
+    CHECK(q.selected() == "travail");
+}
+
+TEST_CASE("tableau de bord : répondre passe à la suivante, boutons inertes 0,4 s") {
+    DashQueue q;
+    q.sync({"a", "b", "c"}, 0, 0);
+    q.select("b");
+    q.answered("b", 10);
+    CHECK(q.selected() == "c");
+    CHECK(q.inert(10.3));
+    CHECK_FALSE(q.inert(10.5));
+    q.answered("c", 20);  // dernière de la file : retour à la première
+    CHECK(q.selected() == "a");
+    q.answered("a", 30);
+    CHECK(q.selected().empty());
+    CHECK_FALSE(q.sync({}, 31, 0));
+}
+
+TEST_CASE("tableau de bord : identifiant périmé") {
+    DashQueue q;
+    q.sync({"a", "b", "c"}, 0, 0);
+    q.select("b");
+    CHECK(q.sync({"a", "c"}, 5, 0));  // « b » réglée ailleurs : signalée, rien envoyé
+    CHECK(q.selected() == "c");
+    CHECK(q.inert(5.1));
+    q.answered("b", 6);  // réponse tardive sur un identifiant disparu : sans effet
+    CHECK(q.selected() == "c");
+    CHECK(q.keys() == V{"a", "c"});
+}
+
+TEST_CASE("tableau de bord : passer") {
+    DashQueue q;
+    q.sync({"a"}, 0, 0);
+    CHECK(q.next("a").empty());
+    q.sync({"a", "b"}, 1, 0);
+    q.skip(2);
+    CHECK(q.selected() == "b");
+    q.skip(3);
+    CHECK(q.selected() == "a");
+}
+
+TEST_CASE("tableau de bord : depuis le dernier passage") {
+    using app::LogOutcome;
+    CHECK(app::logOutcome("✓ Tests a terminé.") == LogOutcome::Done);
+    CHECK(app::logOutcome("Tests : processus arrêté.") == LogOutcome::Failed);
+    CHECK(app::logOutcome("✗ Tests : intégration abandonnée après 2 essais") == LogOutcome::Failed);
+    CHECK(app::logOutcome("Cycle 2 lancé") == LogOutcome::None);
+    CHECK(app::newsText("Boutique", 4, 1, false) == "Boutique : 4 tâches finies, 1 échec");
+    CHECK(app::newsText("Atlas", 0, 0, true) == "Atlas : attend une réponse");
+    CHECK(app::newsText("Vide", 0, 0, false).empty());
+    CHECK(app::sinceLabel(1000000, 1000000).rfind("Depuis ", 0) == 0);
+    CHECK(app::sinceLabel(1000000, 1000000 + 30 * 86400).rfind("Depuis le ", 0) == 0);
+}
+
+TEST_CASE("tableau de bord : page d'ouverture") {
+    CHECK_FALSE(app::opensOnDashboard(0, 0, 0));
+    CHECK(app::opensOnDashboard(1, 0, 0));
+    CHECK(app::opensOnDashboard(0, 1, 0));
+    CHECK(app::opensOnDashboard(0, 0, 1));
+}
+
+TEST_CASE("demandes en attente : une seule liste, une ligne par demande et la question du chef") {
+    // Deux demandes dans une même conversation comptent deux ; la question du chef de projet compte aussi.
+    const std::vector<app::PendingSource> convs = {
+        {"c1", "Boutique › Code", {{"r1", "exécuter une commande"}, {"r2", "", true}}},
+        {"c2", "Boutique › Tests", {}},
+    };
+    const auto list = app::listRequests(convs, "Boutique › Chef", 4);
+    REQUIRE(list.size() == 3);
+    CHECK(list[0].key == "c1\nr1");
+    CHECK(list[0].what == "autorisation : exécuter une commande");
+    CHECK(list[1].question);
+    CHECK(list[2].convId.empty());
+    CHECK(list[2].key == "question:4");
+    CHECK(app::listRequests(convs, "", -1).size() == 2);
+}
+
+TEST_CASE("demandes en attente : suppression et envoi en ligne repérés") {
+    CHECK(app::commandRisk("rm -rf build") != nullptr);
+    CHECK(app::commandRisk("git push origin main") != nullptr);
+    CHECK(app::commandRisk("cmake --build --preset debug") == nullptr);
+}
+
+TEST_CASE("déléguer : chaque raison de blocage") {
+    const app::LaunchCheck ok{.agents = 2, .objective = "Une page de paiement"};
+    CHECK(app::launchBlock(ok).empty());
+    auto why = [&](auto change) {
+        app::LaunchCheck c = ok;
+        change(c);
+        return app::launchBlock(c);
+    };
+    CHECK(why([](auto& c) { c.claudeFound = false; }) == "Claude Code est introuvable sur cet ordinateur.");
+    CHECK(why([](auto& c) { c.runningName = "Boutique"; }) ==
+          "Une seule orchestration à la fois : « Boutique » est en cours.");
+    CHECK(why([](auto& c) { c.hasProject = false; }) == "Choisissez un projet.");
+    CHECK(why([](auto& c) { c.unreadable = true; }) ==
+          "L'orchestration enregistrée est illisible : voyez « Tous les réglages ».");
+    CHECK(why([](auto& c) { c.ownActive = true; }) == "Ce projet a déjà une orchestration en cours ou en pause.");
+    CHECK(why([](auto& c) { c.folderOk = false; }) == "Le dossier de travail du projet est introuvable.");
+    CHECK(why([](auto& c) { c.agents = 0; }) == "Ce projet n'a pas encore d'équipe : ajoutez-lui un thème.");
+    CHECK(why([](auto& c) { c.objective = "  \n"; }) == "Écrivez ce qu'il faut obtenir.");
+}
+
+TEST_CASE("déléguer : préremplissage et projet proposé") {
+    app::DelegateDraft d;
+    CHECK(app::delegateObjective(d, "enregistré") == "enregistré");
+    d.typed = true;
+    d.objective = "tapé";
+    CHECK(app::delegateObjective(d, "enregistré") == "tapé");
+    d.objective.clear();  // effacé à la main : le champ reste vide
+    CHECK(app::delegateObjective(d, "enregistré").empty());
+    CHECK(app::delegateDefault({"", "b"}, {"a", "b"}) == "b");
+    CHECK(app::delegateDefault({"inconnu"}, {"a", "b"}) == "a");
+    CHECK(app::delegateDefault({"a"}, {}).empty());
+}
+
+TEST_CASE("déléguer : lire un projet n'écrit rien avant « Commencer »") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "desk_test_deleguer";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    auto files = [&] { return std::distance(fs::directory_iterator(dir), fs::directory_iterator()); };
+    auto read = [](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    // Projet neuf : budget moyen, pas d'objectif, aucun fichier créé.
+    const auto fresh = app::delegatePreview(dir);
+    CHECK(claude::budgetPresetMatches(fresh.settings, claude::BudgetPreset::Medium));
+    CHECK(fresh.settings.objective.empty());
+    CHECK(files() == 0);
+    // Objectif enregistré prérempli, consignes préparées prises en compte mais laissées en place.
+    claude::Orchestrator o;
+    o.settings.objective = "Objectif enregistré";
+    const std::string saved = o.toJson().dump(1);
+    std::ofstream(dir / "_orchestrateur.json", std::ios::binary) << saved;
+    CHECK(app::delegatePreview(dir).settings.objective == "Objectif enregistré");
+    const std::string prepared = R"({"settings":{"objective":"Objectif préparé"}})";
+    std::ofstream(dir / "_orchestrateur.suite.json", std::ios::binary) << prepared;
+    CHECK(app::delegatePreview(dir).settings.objective == "Objectif préparé");
+    CHECK(read(dir / "_orchestrateur.json") == saved);
+    CHECK(read(dir / "_orchestrateur.suite.json") == prepared);
+    CHECK(files() == 2);
+    std::ofstream(dir / "_orchestrateur.json", std::ios::binary) << "{ illisible";
+    CHECK(app::delegatePreview(dir).unreadable);
+    fs::remove_all(dir);
+}

@@ -965,6 +965,8 @@ void App::drawConfigGeneral() {
         ImGui::TreePop();
     }
 
+    if (ImGui::Button("Compte Claude et connexion…")) openLogin();
+
     ImGui::SeparatorText("Clé API");
     drawApiKeyEditor();
     ImGui::PushTextWrapPos(0.0f);

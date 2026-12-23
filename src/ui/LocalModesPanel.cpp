@@ -1,6 +1,7 @@
 // Modes d'économie (slow / ultra low) dans la page Orchestrateur : choix du mode, carte « Pilotage » (forfait, courbe,
 // voie locale, part locale, bilan) et réglages. docs/local-modes/01-plan.md, lot 11.
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <imgui.h>
@@ -87,7 +88,6 @@ void App::drawLocalModesChoice(bool settingsLink) {
     if (lm.active() && settingsLink) {
         ImGui::SameLine();
         if (ui::chip("Réglages ▸")) {
-            orchAdvanced_ = true;
             orchSettingsTab_ = 4;
         }
     }
@@ -258,7 +258,7 @@ void App::drawPilotageBody(int64_t nowT) {
     }
 }
 
-void App::drawLocalModesSettings() {
+void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
     if (!orch_) return;
     auto& o = *orch_;
     auto& lm = o.settings.localModes;
@@ -266,37 +266,52 @@ void App::drawLocalModesSettings() {
     auto ch = [&](bool c) {
         if (c) o.changed = true;
     };
-    drawLocalModesChoice(false);
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("Mode, pilotage et voie locale : lisez docs/local-modes/02-utilisation.md. Le pilotage se règle à chaud "
-                        "(effet à la décision suivante).");
-    ImGui::PopTextWrapPos();
-
-    ImGui::SeparatorText("Serveur local (tous les projets)");
-    auto& llm = settings_.localLlm;
-    ImGui::TextDisabled("%s · %s", llm.model.c_str(), llm.baseUrl.c_str());
-    ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 9);
-    ImGui::InputText("Script de démarrage", &llm.startScript);
-    ImGui::SetNextItemWidth(w);
-    ImGui::SliderInt("Contexte d'une tâche", &llm.maxTaskContextTokens, 4000, 48000, "%d jetons");
-    ImGui::SetNextItemWidth(w);
-    ImGui::SliderInt("Réflexion par requête", &llm.thinkingBudget, 0, 16000, llm.thinkingBudget == 0 ? "désactivée" : "%d jetons");
-    ImGui::SameLine();
-    ui::helpMarker("Sans plafond, Qwen remplit son contexte de réflexion (mesuré dans le benchmark) : 8 000 jetons\n"
-                   "laissent la place d'écrire le code.");
-
-    ImGui::SeparatorText("Vérification (ce projet)");
-    std::string frozen = joinList(lm.verification.frozenPaths);
-    ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 9);
-    if (ImGui::InputText("Chemins figés", &frozen)) {
-        lm.verification.frozenPaths = splitList(frozen);
-        o.changed = true;
+    if (show("economy")) {
+        drawLocalModesChoice(false);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("Mode, pilotage et voie locale : lisez docs/local-modes/02-utilisation.md. Le pilotage se règle à chaud "
+                            "(effet à la décision suivante).");
+        ImGui::PopTextWrapPos();
     }
-    ImGui::SameLine();
-    ui::helpMarker("Séparés par des virgules. Aucun exécutant ne peut les modifier : leurs empreintes SHA-256 sont\n"
-                   "comparées avant et après chaque tentative, toute modification est un rejet.");
-    ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 9);
-    ch(ImGui::InputText("Tests cachés", &lm.verification.hiddenTestsDir));
+
+    auto& llm = settings_.localLlm;
+    if (show("llmScript") || show("llmContext") || show("llmThinking")) {
+        ImGui::SeparatorText("Serveur local (tous les projets)");
+        ImGui::TextDisabled("%s · %s", llm.model.c_str(), llm.baseUrl.c_str());
+    }
+    if (show("llmScript")) {
+        ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 9);
+        ImGui::InputText("Script de démarrage", &llm.startScript);
+    }
+    if (show("llmContext")) {
+        ImGui::SetNextItemWidth(w);
+        ImGui::SliderInt("Contexte d'une tâche", &llm.maxTaskContextTokens, 4000, 48000, "%d jetons");
+    }
+    if (show("llmThinking")) {
+        ImGui::SetNextItemWidth(w);
+        ImGui::SliderInt("Réflexion par requête", &llm.thinkingBudget, 0, 16000, llm.thinkingBudget == 0 ? "désactivée" : "%d jetons");
+        ImGui::SameLine();
+        ui::helpMarker("Sans plafond, Qwen remplit son contexte de réflexion (mesuré dans le benchmark) : 8 000 jetons\n"
+                       "laissent la place d'écrire le code.");
+    }
+
+    if (show("frozen") || show("hiddenTests") || show("checkWerror") || show("checkUnit") || show("checkSan"))
+        ImGui::SeparatorText("Vérification (ce projet)");
+    if (show("frozen")) {
+        std::string frozen = joinList(lm.verification.frozenPaths);
+        ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 9);
+        if (ImGui::InputText("Chemins figés", &frozen)) {
+            lm.verification.frozenPaths = splitList(frozen);
+            o.changed = true;
+        }
+        ImGui::SameLine();
+        ui::helpMarker("Séparés par des virgules. Aucun exécutant ne peut les modifier : leurs empreintes SHA-256 sont\n"
+                       "comparées avant et après chaque tentative, toute modification est un rejet.");
+    }
+    if (show("hiddenTests")) {
+        ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 9);
+        ch(ImGui::InputText("Tests cachés", &lm.verification.hiddenTestsDir));
+    }
     auto checkBox = [&](const char* label, const char* id) {
         bool on = std::find(lm.verification.checks.begin(), lm.verification.checks.end(), id) != lm.verification.checks.end();
         if (ImGui::Checkbox(label, &on)) {
@@ -306,82 +321,105 @@ void App::drawLocalModesSettings() {
             o.changed = true;
         }
     };
-    checkBox("Avertissements = erreurs", "build_werror");
-    ImGui::SameLine();
-    checkBox("Tests unitaires", "unit_tests");
-    ImGui::SameLine();
-    checkBox("Sanitizers si disponibles", "sanitizers_if_available");
+    bool first = true;
+    for (auto [id, label, check] : {std::array{"checkWerror", "Avertissements = erreurs", "build_werror"},
+                                    std::array{"checkUnit", "Tests unitaires", "unit_tests"},
+                                    std::array{"checkSan", "Sanitizers si disponibles", "sanitizers_if_available"}}) {
+        if (!show(id)) continue;
+        if (!first) ui::sameLineIfFits(ImGui::CalcTextSize(label).x + ImGui::GetFrameHeight() * 1.5f);
+        first = false;
+        checkBox(label, check);
+    }
 
     if (lm.mode == claude::EconomyMode::Slow) {
-        ImGui::SeparatorText("Slow");
-        int rate = (int)std::lround(lm.slow.minLocalSuccessRate * 100);
-        ImGui::SetNextItemWidth(w);
-        if (ImGui::SliderInt("Réussite locale minimale", &rate, 30, 100, "%d %%")) {
-            lm.slow.minLocalSuccessRate = rate / 100.0;
-            o.changed = true;
+        if (show("slowRate") || show("slowdown") || show("slowAttempts") || show("slowReviewer"))
+            ImGui::SeparatorText("Slow");
+        if (show("slowRate")) {
+            int rate = (int)std::lround(lm.slow.minLocalSuccessRate * 100);
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::SliderInt("Réussite locale minimale", &rate, 30, 100, "%d %%")) {
+                lm.slow.minLocalSuccessRate = rate / 100.0;
+                o.changed = true;
+            }
         }
-        float slow = (float)lm.slow.maxSlowdown;
-        ImGui::SetNextItemWidth(w);
-        if (ImGui::SliderFloat("Ralentissement maximal", &slow, 1.0f, 4.0f, "× %.1f")) {
-            lm.slow.maxSlowdown = slow;
-            o.changed = true;
+        if (show("slowdown")) {
+            float slow = (float)lm.slow.maxSlowdown;
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::SliderFloat("Ralentissement maximal", &slow, 1.0f, 4.0f, "× %.1f")) {
+                lm.slow.maxSlowdown = slow;
+                o.changed = true;
+            }
+            ImGui::SameLine();
+            ui::helpMarker("Durée locale estimée (file du GPU comprise) rapportée à la durée réelle des tâches d'agents.");
         }
-        ImGui::SameLine();
-        ui::helpMarker("Durée locale estimée (file du GPU comprise) rapportée à la durée réelle des tâches d'agents.");
-        ImGui::SetNextItemWidth(w);
-        ch(ImGui::SliderInt("Tentatives locales", &lm.slow.localAttempts, 1, 4));
-        ImGui::SetNextItemWidth(w);
-        ch(reviewerCombo("Relecture##slow", lm.slow.reviewer));
+        if (show("slowAttempts")) {
+            ImGui::SetNextItemWidth(w);
+            ch(ImGui::SliderInt("Tentatives locales", &lm.slow.localAttempts, 1, 4));
+        }
+        if (show("slowReviewer")) {
+            ImGui::SetNextItemWidth(w);
+            ch(reviewerCombo("Relecture##slow", lm.slow.reviewer));
+        }
     }
     if (lm.mode == claude::EconomyMode::UltraLow) {
-        ImGui::SeparatorText("Ultra low — pilotage du forfait");
+        if (show("target") || show("horizon") || show("margin") || show("reserve") || show("weeklyGuard") || show("ultraReviewer"))
+            ImGui::SeparatorText("Ultra low — pilotage du forfait");
         auto& p = lm.ultraLow.pacing;
-        int target = (int)std::lround(p.targetUsagePct);
-        ImGui::SetNextItemWidth(w);
-        if (ImGui::SliderInt("Plafond visé", &target, 20, 100, "%d %% de la fenêtre de 5 h")) {
-            p.targetUsagePct = target;
-            o.changed = true;
+        if (show("target")) {
+            int target = (int)std::lround(p.targetUsagePct);
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::SliderInt("Plafond visé", &target, 20, 100, "%d %% de la fenêtre de 5 h")) {
+                p.targetUsagePct = target;
+                o.changed = true;
+            }
         }
-        const char* horizons[] = {"until_session_reset", "1h", "2h", "3h", "4h"};
-        const char* hnames[] = {"jusqu'à la réinitialisation", "1 h", "2 h", "3 h", "4 h"};
-        int hc = 0;
-        for (int i = 0; i < 5; ++i)
-            if (p.horizon == horizons[i]) hc = i;
-        ImGui::SetNextItemWidth(w);
-        if (ImGui::BeginCombo("Horizon", hnames[hc])) {
+        if (show("horizon")) {
+            const char* horizons[] = {"until_session_reset", "1h", "2h", "3h", "4h"};
+            const char* hnames[] = {"jusqu'à la réinitialisation", "1 h", "2 h", "3 h", "4 h"};
+            int hc = 0;
             for (int i = 0; i < 5; ++i)
-                if (ImGui::Selectable(hnames[i], hc == i)) {
-                    p.horizon = horizons[i];
-                    o.changed = true;
-                }
-            ImGui::EndCombo();
+                if (p.horizon == horizons[i]) hc = i;
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::BeginCombo("Horizon", hnames[hc])) {
+                for (int i = 0; i < 5; ++i)
+                    if (ImGui::Selectable(hnames[i], hc == i)) {
+                        p.horizon = horizons[i];
+                        o.changed = true;
+                    }
+                ImGui::EndCombo();
+            }
         }
         float margin = (float)p.safetyMarginPct, reserve = (float)p.orchestratorReservePct;
         ImGui::SetNextItemWidth(w);
-        if (ImGui::SliderFloat("Marge de sécurité", &margin, 0, 10, "%.0f points")) {
+        if (show("margin") && ImGui::SliderFloat("Marge de sécurité", &margin, 0, 10, "%.0f points")) {
             p.safetyMarginPct = margin;
             o.changed = true;
         }
         ImGui::SetNextItemWidth(w);
-        if (ImGui::SliderFloat("Réserve du cerveau", &reserve, 0, 20, "%.0f points")) {
+        if (show("reserve") && ImGui::SliderFloat("Réserve du cerveau", &reserve, 0, 20, "%.0f points")) {
             p.orchestratorReservePct = reserve;
             o.changed = true;
         }
-        int guard = p.weeklyLimitGuardPct < 0 ? 0 : (int)std::lround(p.weeklyLimitGuardPct);
-        ImGui::SetNextItemWidth(w);
-        if (ImGui::SliderInt("Garde hebdomadaire", &guard, 0, 100, guard == 0 ? "aucune" : "%d %%")) {
-            p.weeklyLimitGuardPct = guard == 0 ? -1 : guard;
-            o.changed = true;
+        if (show("weeklyGuard")) {
+            int guard = p.weeklyLimitGuardPct < 0 ? 0 : (int)std::lround(p.weeklyLimitGuardPct);
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::SliderInt("Garde hebdomadaire", &guard, 0, 100, guard == 0 ? "aucune" : "%d %%")) {
+                p.weeklyLimitGuardPct = guard == 0 ? -1 : guard;
+                o.changed = true;
+            }
         }
-        ImGui::SetNextItemWidth(w);
-        ch(reviewerCombo("Relecture##ultra", lm.ultraLow.reviewer));
-        ImGui::TextDisabled("Escalade : %s", escalationText(lm.ultraLow.escalation).c_str());
-        ImGui::SameLine();
-        ui::helpMarker("Chaque tentative Claude est vérifiée comme les tentatives locales (tests figés et cachés).\n"
-                       "Claude n'est sollicité que si le pilote l'autorise (sous la courbe) ; sinon la tâche tente\n"
-                       "encore en local, puis attend la réinitialisation de la session.");
+        if (show("ultraReviewer")) {
+            ImGui::SetNextItemWidth(w);
+            ch(reviewerCombo("Relecture##ultra", lm.ultraLow.reviewer));
+            ImGui::TextDisabled("Escalade : %s", escalationText(lm.ultraLow.escalation).c_str());
+            ImGui::SameLine();
+            ui::helpMarker("Chaque tentative Claude est vérifiée comme les tentatives locales (tests figés et cachés).\n"
+                           "Claude n'est sollicité que si le pilote l'autorise (sous la courbe) ; sinon la tâche tente\n"
+                           "encore en local, puis attend la réinitialisation de la session.");
+        }
     }
 
+    if (!show("*")) return;  // pendant une recherche : réglages seuls
     ImGui::SeparatorText("Statistiques");
     if (!localRt_) {
         ImGui::TextDisabled("Chargées au premier usage de la voie locale (journal + calibration par le benchmark).");

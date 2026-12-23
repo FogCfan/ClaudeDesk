@@ -79,73 +79,93 @@ void App::drawQuickBar(OpenConversation& oc) {
         first = false;
     };
 
-    // Modèle (changé à chaud)
-    {
-        std::string label = (s.config.model.empty() ? std::string("Modèle par défaut") : claude::modelDisplayName(s.config.model)) +
-                            "  ▾###qmodel";
-        bool ok = modelUsable(s.config.model);
-        next(label.c_str());
-        if (ui::chip(label.c_str(), ok ? nullptr : &pal.warn)) ImGui::OpenPopup("##qmodelpop");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(ok ? "Modèle (changé immédiatement)" : "Ce modèle n'est pas inclus dans votre abonnement");
-        if (ImGui::BeginPopup("##qmodelpop")) {
-            std::string chosen;
-            if (drawModelPickerItems(&s, s.config.model, chosen)) s.setModel(chosen);
-            ImGui::EndPopup();
-        }
-    }
-    // Effort (relance transparente avec --resume)
-    {
-        std::string cur = "auto";
-        for (auto& c : claude::effortChoices())
-            if (c.value == s.config.effort && !s.config.effort.empty()) cur = util::toLower(c.label);
-        std::string label = "Effort " + cur + "  ▾###qeffort";
-        next(label.c_str());
-        if (ui::chip(label.c_str(), &pal.dim)) ImGui::OpenPopup("##qeffortpop");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Effort de réflexion. Le changer relance la session en arrière-plan (historique conservé).");
-        if (ImGui::BeginPopup("##qeffortpop")) {
-            for (auto& c : claude::effortChoices()) {
-                if (ImGui::Selectable(c.label, c.value == s.config.effort)) {
-                    claude::SessionConfig cfg = s.config;
-                    cfg.effort = c.value;
-                    s.applyConfig(cfg);
-                }
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", c.help);
-            }
-            ImGui::EndPopup();
-        }
-    }
-    // Compte d'IA qui sert la conversation (Claude, gratuit, local…) : visible dès qu'un autre compte existe
-    if (!hub_.book().accounts.empty()) {
-        first = false;
-        drawAccountChip(oc);
-    }
-    // Mode de permission (changé à chaud)
+    // Une seule puce pour modèle, effort et mode : fermée, elle nomme tout ce qui n'est pas au défaut.
     static std::string pendingBypass;
+    const float ctx = s.stats.contextWindow > 0 ? (float)s.stats.contextTokens / (float)s.stats.contextWindow : 0.0f;
     {
-        std::string cur = s.config.permissionMode;
+        const std::string model = s.config.model.empty() ? "Modèle par défaut" : claude::modelDisplayName(s.config.model);
+        std::string effort = "auto";
+        for (auto& c : claude::effortChoices())
+            if (c.value == s.config.effort && !s.config.effort.empty()) effort = util::toLower(c.label);
+        std::string mode = s.config.permissionMode;
         for (auto& c : claude::permissionModeChoices())
-            if (c.value == s.config.permissionMode) cur = c.label;
-        bool danger = s.config.permissionMode == "bypassPermissions";
-        std::string label = "Mode " + util::toLower(cur) + "  ▾###qmode";
-        next(label.c_str());
-        if (ui::chip(label.c_str(), danger ? &pal.err : &pal.dim)) ImGui::OpenPopup("##qmodepop");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ce que Claude peut faire sans vous demander (changé immédiatement)");
-        if (ImGui::BeginPopup("##qmodepop")) {
-            for (auto& c : claude::permissionModeChoices()) {
-                bool bad = std::string(c.value) == "bypassPermissions";
-                if (bad) ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
-                if (ImGui::Selectable(c.label, c.value == s.config.permissionMode)) {
-                    if (bad && settings_.confirmBypass) pendingBypass = s.localId;
-                    else s.setPermissionMode(c.value);
+            if (c.value == s.config.permissionMode) mode = c.label;
+        const bool danger = s.config.permissionMode == "bypassPermissions";
+        const bool usable = modelUsable(s.config.model);
+        std::string label = model;
+        if (!s.config.effort.empty()) label += " · effort " + effort;
+        if (danger) label += " · ⚠ " + util::toLower(mode);
+        else if (!s.config.permissionMode.empty() && s.config.permissionMode != "default") label += " · mode " + util::toLower(mode);
+        const bool accounts = !hub_.book().accounts.empty();
+        if (accounts && sessionAccountLabel(s) != "Claude") label += " · " + sessionAccountLabel(s);
+        // Trop longue pour le panneau : raccourcie (le détail reste dans l'infobulle)
+        std::string shown = label;
+        const float room = ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 3;
+        for (size_t n = label.size(); n > 8 && ImGui::CalcTextSize(shown.c_str()).x > room; --n)
+            shown = util::truncateUtf8(label, n);
+        next((shown + "  ▾").c_str());
+        if (ui::chip((shown + "  ▾###qsettings").c_str(), danger ? &pal.err : !usable ? &pal.warn : nullptr))
+            ImGui::OpenPopup("##qsettingspop");
+        if (optPanel_ == "puce" && ImGui::GetFrameCount() == 30) ImGui::OpenPopup("##qsettingspop");  // capture de test
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s\nModèle, effort de réflexion et mode de permission%s", label.c_str(),
+                              usable ? "" : "\nCe modèle n'est pas inclus dans votre abonnement");
+        if (ImGui::BeginPopup("##qsettingspop")) {
+            if (ImGui::BeginMenu(("Modèle : " + (s.config.model.empty() ? std::string("par défaut") : model) + "###qmodel").c_str())) {
+                std::string chosen;
+                if (drawModelPickerItems(&s, s.config.model, chosen)) s.setModel(chosen);
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu(("Effort : " + effort + "###qeffort").c_str())) {
+                for (auto& c : claude::effortChoices()) {
+                    if (ImGui::Selectable(c.label, c.value == s.config.effort)) {
+                        claude::SessionConfig cfg = s.config;
+                        cfg.effort = c.value;
+                        s.applyConfig(cfg);
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", c.help);
                 }
-                if (bad) ImGui::PopStyleColor();
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", c.help);
+                ImGui::TextDisabled("Le changer relance la session (historique conservé).");
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu(("Mode : " + util::toLower(mode) + "###qmode").c_str())) {
+                for (auto& c : claude::permissionModeChoices()) {
+                    bool bad = std::string(c.value) == "bypassPermissions";
+                    if (bad) ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
+                    if (ImGui::Selectable(c.label, c.value == s.config.permissionMode)) {
+                        if (bad && settings_.confirmBypass) pendingBypass = s.localId;
+                        else s.setPermissionMode(c.value);
+                    }
+                    if (bad) ImGui::PopStyleColor();
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", c.help);
+                }
+                ImGui::EndMenu();
+            }
+            if (accounts) drawAccountMenu(oc);
+            if (s.stats.contextWindow > 0) {
+                ImGui::Separator();
+                ImGui::TextDisabled("Contexte : %d %% (%s / %s jetons)", (int)(ctx * 100 + 0.5f),
+                                    util::humanTokens(s.stats.contextTokens).c_str(),
+                                    util::humanTokens(s.stats.contextWindow).c_str());
             }
             ImGui::EndPopup();
+        }
+        // Anneau de contexte à côté de la puce, seulement quand il commence à compter
+        if (ctx >= 0.6f) {
+            const float lh = ImGui::GetTextLineHeight();
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::BeginGroup();
+            ui::miniRing(ctx, lh * 0.85f, "##ctxring");
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            ImGui::TextColored(ctx > 0.7f ? pal.warn : pal.dim, "%d %%", (int)(ctx * 100 + 0.5f));
+            ImGui::EndGroup();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Fenêtre de contexte : %s / %s jetons.\nTapez /compact pour la résumer.",
+                                  util::humanTokens(s.stats.contextTokens).c_str(),
+                                  util::humanTokens(s.stats.contextWindow).c_str());
         }
     }
     if (pendingBypass == s.localId) {
@@ -188,27 +208,6 @@ void App::drawQuickBar(OpenConversation& oc) {
             ImGui::EndTooltip();
         }
     }
-    // Contexte, à droite (sur la ligne si la place le permet, sinon dessous — jamais par-dessus le reste)
-    if (s.stats.contextWindow > 0) {
-        float f = (float)s.stats.contextTokens / (float)s.stats.contextWindow;
-        char txt[32];
-        std::snprintf(txt, sizeof txt, "contexte %d %%", (int)(f * 100 + 0.5f));
-        const float lh = ImGui::GetTextLineHeight();
-        const float w = lh + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(txt).x + ImGui::GetStyle().FramePadding.x;
-        ImGui::SameLine();
-        if (ImGui::GetContentRegionAvail().x < w + ImGui::GetFontSize()) ImGui::NewLine();
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
-        ImGui::AlignTextToFramePadding();
-        ImGui::BeginGroup();
-        ui::miniRing(f, lh * 0.85f, "##ctxring");
-        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-        ImGui::TextColored(f > 0.7f ? pal.warn : pal.dim, "%s", txt);
-        ImGui::EndGroup();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s / %s jetons dans la fenêtre de contexte.\nTapez /compact pour la résumer.",
-                              util::humanTokens(s.stats.contextTokens).c_str(), util::humanTokens(s.stats.contextWindow).c_str());
-    }
-
     // Pièces jointes
     if (!oc.attachments.empty()) {
         const float th = ImGui::GetFrameHeight() * 1.6f;  // hauteur des vignettes

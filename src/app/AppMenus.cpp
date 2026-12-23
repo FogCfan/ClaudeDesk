@@ -33,6 +33,19 @@ void App::drawMenuBar() {
             titleDrag_[0][1] = at.x + side;
         }
     }
+    // Place qui manque (boutons de fenêtre, petite fenêtre) : les quatre menus passent sous « ≡ », les pages restent entières.
+    const float spx = ImGui::GetStyle().ItemSpacing.x;
+    float need = ImGui::GetCursorPosX() + windowControlsWidth() + ImGui::GetFontSize() * 5;  // espace, jauge, signaux
+    for (const char* m : {"Fichier", "Session", "Affichage", "Aide"}) need += ImGui::CalcTextSize(m).x + spx * 2;
+    for (const char* p : {"Cockpit", "Tableau de bord", "Orchestrateur", "Designer", "Comptes"})
+        need += ImGui::CalcTextSize(p).x + ImGui::GetStyle().FramePadding.x * 2 + spx;
+    const bool compact = need > ImGui::GetWindowWidth();
+    const bool burger = compact && ImGui::BeginMenu("≡###burger");
+    if (compact) {
+        ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        aideMenuRect_[0] = a.x, aideMenuRect_[1] = a.y, aideMenuRect_[2] = b.x, aideMenuRect_[3] = b.y;
+    }
+    if (!compact || burger) {
     if (ImGui::BeginMenu("Fichier")) {
         if (ImGui::MenuItem("Nouvelle conversation", "Ctrl+N")) newConversation(nullptr);
         if (ImGui::MenuItem("Nouveau projet…")) openNewProject_ = true;
@@ -49,12 +62,11 @@ void App::drawMenuBar() {
         if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("Exporter un projet", ImGuiPopupFlags_AnyPopupId))
             ImGui::SetTooltip("Archive .zip pour continuer le projet sur une autre machine");
         ImGui::Separator();
-        if (ImGui::MenuItem("Tout enregistrer", "Ctrl+S")) {
-            saveAll();
-            settings_.save(settingsPath_);
-        }
         if (ImGui::MenuItem("Exporter la conversation (Markdown)", nullptr, false, oc != nullptr)) exportMarkdown(*oc);
-        if (ImGui::MenuItem("Ouvrir le dossier des projets")) util::openInShell(util::pathToUtf8(workspace_.root()));
+        if (ImGui::MenuItem("Réglages…", "Ctrl+,")) {
+            showConfig_ = true, configTab_ = 0, page_ = 0;
+            ImGui::SetWindowFocus("Configuration");
+        }
         ImGui::Separator();
         {
             WorkSummary w = workSummary();
@@ -98,46 +110,16 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Fermer l'onglet", "Ctrl+W")) closeConversation(active_);
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Configuration")) {
-        if (s) {
-            if (ImGui::BeginMenu("Modèle")) {
-                std::string chosen;
-                if (drawModelPickerItems(s, s->config.model, chosen)) s->setModel(chosen);
-                ImGui::EndMenu();
-            }
-            if (ImGui::BeginMenu("Effort")) {
-                for (auto& c : claude::effortChoices())
-                    if (ImGui::MenuItem(c.label, nullptr, s->config.effort == c.value)) {
-                        claude::SessionConfig cfg = s->config;
-                        cfg.effort = c.value;
-                        s->applyConfig(cfg);
-                    }
-                ImGui::EndMenu();
-            }
-            if (ImGui::BeginMenu("Mode de permission")) {
-                for (auto& c : claude::permissionModeChoices())
-                    if (ImGui::MenuItem(c.label, nullptr, s->config.permissionMode == c.value)) s->setPermissionMode(c.value);
-                ImGui::EndMenu();
-            }
-            ImGui::Separator();
-        }
-        const char* tabs[] = {"Modèle et effort…", "Mode…", "Outils…", "Instructions…", "Avancé…", "Général…",
-                              "Performances et énergie…", "Apparence…"};
-        for (int i = 0; i < 8; ++i)
-            if (ImGui::MenuItem(tabs[i], i == 0 ? "Ctrl+," : nullptr)) {
-                showConfig_ = true;
-                configTab_ = i;
-                ImGui::SetWindowFocus("Configuration");
-            }
-        ImGui::EndMenu();
-    }
     if (ImGui::BeginMenu("Affichage")) {
-        ImGui::MenuItem("Projets", nullptr, &showWorkspace_);
+        const bool projects = showWorkspace_ && !projectsCollapsed();
+        if (ImGui::MenuItem("Projets", nullptr, projects)) {
+            showWorkspace_ = projectsPinned_ = !projects;
+            projectsOverlay_ = false;
+            page_ = 0;
+        }
         ImGui::MenuItem("Inspecteur", nullptr, &showInspector_);
         ImGui::MenuItem("Usage", nullptr, &showUsage_);
         ImGui::MenuItem("Configuration", nullptr, &showConfig_);
-        if (ImGui::MenuItem("Compte Claude et connexion…")) openLogin();
-        ImGui::MenuItem("Journal du CLI", nullptr, &showLog_);
         ImGui::Separator();
         if (ImGui::MenuItem("Cockpit", "Ctrl+1", page_ == 0 && !dash_)) page_ = 0;
         if (ImGui::MenuItem("Tableau de bord des conversations", "Ctrl+2", page_ == 1 || dash_)) {
@@ -152,48 +134,17 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Designer (concevoir un projet et son équipe)", "Ctrl+4", page_ == 3)) page_ = 3;
         if (ImGui::MenuItem("Comptes d'IA, budgets et abonnements", "Ctrl+5", page_ == 4)) page_ = 4;
         ImGui::Separator();
-        if (ImGui::BeginMenu("Mode d'énergie")) {
-            for (int m : {EnergyAuto, EnergyPerformance, EnergyBalanced, EnergySaver}) {
-                if (ImGui::MenuItem(energyModeLabel(m), nullptr, settings_.energyMode == m)) setEnergyMode(m);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", energyModeSummary(m));
-            }
-            if (settings_.energyMode == EnergyCustom) ImGui::MenuItem("Personnalisé", nullptr, true, false);
-            ImGui::Separator();
-            if (ImGui::MenuItem("Réglages détaillés…")) showConfig_ = true, configTab_ = 6;
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("Thème")) {
-            const char* themes[] = {"Sombre", "Clair", "Crépuscule"};
-            for (int i = 0; i < 3; ++i)
-                if (ImGui::MenuItem(themes[i], nullptr, settings_.theme == i)) {
-                    settings_.theme = i;
-                    applyTheme();
-                }
-            ImGui::EndMenu();
-        }
-        if (ImGui::MenuItem("Agrandir le texte", "Ctrl++")) {
-            settings_.fontSize = std::min(32.0f, settings_.fontSize + 1);
-            ImGui::GetStyle().FontSizeBase = settings_.fontSize;
-        }
-        if (ImGui::MenuItem("Réduire le texte", "Ctrl+-")) {
-            settings_.fontSize = std::max(11.0f, settings_.fontSize - 1);
-            ImGui::GetStyle().FontSizeBase = settings_.fontSize;
-        }
-        ImGui::MenuItem("Afficher la réflexion", nullptr, &settings_.showThinking);
-        ImGui::MenuItem("Déplier les outils", nullptr, &settings_.expandTools);
-        ImGui::MenuItem("Retour à la ligne dans le code", nullptr, &settings_.wrapCode);
-        ImGui::Separator();
         if (ImGui::MenuItem("Réinitialiser la disposition")) {
             resetLayout_ = true;
-            showWorkspace_ = showInspector_ = showUsage_ = showConfig_ = true;
+            showWorkspace_ = true;
+            showInspector_ = showUsage_ = showConfig_ = false;
         }
-        ImGui::MenuItem("Démo ImGui (debug)", nullptr, &showDemo_);
         ImGui::EndMenu();
     }
     bool aideOpen = ImGui::BeginMenu("Aide");
     {
         ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-        aideMenuRect_[0] = a.x, aideMenuRect_[1] = a.y, aideMenuRect_[2] = b.x, aideMenuRect_[3] = b.y;
+        if (!compact) aideMenuRect_[0] = a.x, aideMenuRect_[1] = a.y, aideMenuRect_[2] = b.x, aideMenuRect_[3] = b.y;
     }
     if (aideOpen) {
         if (showGuideReminder_) {  // ouvrir le menu Aide répond au rappel
@@ -208,6 +159,8 @@ void App::drawMenuBar() {
         ImGui::MenuItem("Journal du CLI", nullptr, &showLog_);
         ImGui::MenuItem("À propos", nullptr, &showAbout_);
         ImGui::EndMenu();
+    }
+    if (burger) ImGui::EndMenu();
     }
     drawPageSwitch();
     const float dragFrom = ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x;
@@ -225,7 +178,7 @@ void App::drawMenuBar() {
         ringW = lhR + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(apiMenuText().c_str()).x;
     } else if (fiveW) {
         std::snprintf(fiveBuf, sizeof fiveBuf, "%d %%", (int)(fiveW->current(util::nowUnix()) * 100 + 0.5));
-        ringW = lhR + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(fiveBuf).x;
+        ringW = narrow() ? lhR : lhR + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(fiveBuf).x;
     }
     const float rightW = ringW + (showSwitch ? billingSwitchWidth() + (ringW > 0 ? gapR : 0) : 0);
     float dragTo = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - controlsW;
@@ -249,15 +202,17 @@ void App::drawMenuBar() {
         float lh = lhR;
         ImGui::BeginGroup();
         ui::miniRing((float)used, lh * 0.9f, "##mb5h");
-        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-        ImGui::TextUnformatted(buf);
+        if (!narrow()) {
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            ImGui::TextUnformatted(buf);
+        }
         ImGui::EndGroup();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Session de 5 h : %s utilisés%s\nClic : panneau Usage", buf,
                               w->resetsAt > util::nowUnix()
                                   ? (" · repart à 0 dans " + util::humanDuration(w->resetsAt - util::nowUnix())).c_str()
                                   : "");
-        if (ImGui::IsItemClicked()) showUsage_ = true;
+        if (ImGui::IsItemClicked()) showUsage_ = true, page_ = 0;
     }
     if (controlsW > 0) {
         ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();

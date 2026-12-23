@@ -379,20 +379,16 @@ void App::refreshAccountUsage(const std::string& accountId) {
 // Puce de la barre sous le fil
 // ===========================================================================================================
 
-void App::drawAccountChip(OpenConversation& oc) {
+void App::drawAccountMenu(OpenConversation& oc) {
     auto& s = *oc.session;
-    const auto& pal = ui::palette();
     std::string cur = s.config.account.empty() ? "Auto · " + sessionAccountLabel(s) : sessionAccountLabel(s);
-    std::string label = cur + "  ▾###qaccount";
-    ui::sameLineIfFits(ui::buttonWidth(label.c_str()));
-    bool economized = sessionAccountLabel(s) != "Claude";
-    if (ui::chip(label.c_str(), economized ? &pal.ok : &pal.dim)) ImGui::OpenPopup("##qaccountpop");
+    const bool open = ImGui::BeginMenu(("Compte : " + cur + "###qaccount").c_str());
     if (ImGui::IsItemHovered()) {
         auto it = sessionRoutes_.find(s.localId);
         ImGui::SetTooltip("Compte d'IA qui répond dans cette conversation%s%s\nLe changer relance la session (historique conservé).",
                           it != sessionRoutes_.end() ? "\n" : "", it != sessionRoutes_.end() ? it->second.reason.c_str() : "");
     }
-    if (ImGui::BeginPopup("##qaccountpop")) {
+    if (open) {
         if (ImGui::Selectable("Automatique (politique de routage)", s.config.account.empty())) setConversationAccount(oc, "");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", prov::routingModeSummary(hub_.book().policy.mode));
@@ -411,7 +407,7 @@ void App::drawAccountChip(OpenConversation& oc) {
         }
         ImGui::Separator();
         if (ImGui::Selectable("Gérer les comptes…")) page_ = 4;
-        ImGui::EndPopup();
+        ImGui::EndMenu();
     }
 }
 

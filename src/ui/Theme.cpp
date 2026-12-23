@@ -198,8 +198,9 @@ void helpMarker(const char* text) {
     // Petit « ? » cerclé et discret (au lieu de « (?) ») ; le texte d'aide au survol.
     ImGui::SameLine();
     const float lh = ImGui::GetTextLineHeight();
-    const float d = lh * 0.72f;
+    const float d = std::floor(lh * 0.92f);
     ImVec2 p = ImGui::GetCursorScreenPos();
+    p.y += ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset;  // à côté d'un champ : centré sur son texte
     ImGui::Dummy(ImVec2(d, lh));
     bool hov = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -207,7 +208,7 @@ void helpMarker(const char* text) {
     ImVec4 cl = hov ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : palette().dim;
     cl.w *= hov ? 1.0f : 0.7f;
     dl->AddCircle(c, d * 0.5f, col(cl), 20, 1.2f);
-    float qs = d * 0.78f;
+    float qs = d * 0.82f;
     ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(qs, FLT_MAX, 0, "?");
     dl->AddText(ImGui::GetFont(), qs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col(cl), "?");
     if (ImGui::BeginItemTooltip()) {

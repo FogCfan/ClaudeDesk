@@ -24,6 +24,7 @@
 #include "claude/History.h"
 #include "claude/LocalRuntime.h"
 #include "claude/OneShot.h"
+#include "app/DashModel.h"
 #include "claude/OrchRuns.h"
 #include "claude/Orchestrator.h"
 #include "claude/ProjectKind.h"
@@ -78,6 +79,21 @@ struct SecondaryWindow {
     bool closeRequested = false;
     int themeApplied = -1;
     int fontRendererApplied = -1;
+};
+
+// Une ligne « travail » : orchestration (chargée ou seulement enregistrée) ou conversation.
+struct DashWork {
+    std::string key, convId, project;  // project : chemin du projet d'une orchestration
+    std::string name, info, state, tail;
+    const char* icon = "·";
+    int tone = 0;  // 0 au repos, 1 travaille, 2 attend, 3 fini, 4 erreur
+};
+
+// Orchestration lue sur disque : de quoi l'afficher sans la charger.
+struct DashSaved {
+    std::string path, name, state;
+    int cycle = 0, maxCycles = 0, done = 0, failed = 0;
+    bool waiting = false;
 };
 
 // Journal d'activité, toutes conversations confondues (tableau de bord).
@@ -233,6 +249,11 @@ private:
     void drawResumeTeam();
     void setupResumeTest();
     void drawWorkspacePanel();                // WorkspacePanel.cpp
+    void drawProjectsBody();                  // contenu de Projets (panneau ancré ou volet en fenêtre étroite)
+    void drawProjectsOverlay();               // WorkspacePanel.cpp : Projets par-dessus, fenêtre étroite
+    void drawSelectionBar();                  // « Reprendre » et « Détails » sous l'arbre, Inspecteur fermé
+    bool narrow() const;                      // App.cpp : fenêtre principale trop étroite pour Projets ancré
+    bool projectsCollapsed() const;           // Projets replié en bouton
     void drawFolderNode(ws::Folder* f);       // WorkspacePanel.cpp
     // Ligne d'une conversation. Session d'une suite : `session` = son rang (1 = la plus ancienne) sur `sessions` ;
     // la dernière d'une suite se déplie sur les sessions précédentes : renvoie true si dépliée (TreePop à faire).
@@ -288,9 +309,12 @@ private:
     void drawUsagePanel();                    // UsagePanel.cpp
     void drawConfigWindow();                  // ConfigPanel.cpp
     void drawPermissionPanel(OpenConversation& oc);  // PermissionPanel.cpp
+    // Options du tableau de bord : raccourcis Alt+A/T/R écrits sur les boutons, commande affichée en entier
+    // (six lignes au plus).
     // Une demande en attente, réglable sur place (autorisation, question ou plan) : page Orchestrateur, tableau de
     // bord. `req` est une copie : répondre retire la demande de la session.
-    void drawPendingRequest(OpenConversation& oc, const claude::PermissionRequest& req, const std::string& who);
+    void drawPendingRequest(OpenConversation& oc, const claude::PermissionRequest& req, const std::string& who,
+                            bool dashboard = false);
     void answerRequest(OpenConversation& oc, const std::string& requestId, bool allow, bool always = false,
                        const std::string& reason = {});
     void drawRequestDetail(const claude::PermissionRequest& req);
@@ -299,14 +323,66 @@ private:
     void demoRequests();  // --panel orchestrator:demandes / dashboard:demandes : demandes inventées (captures)
     void drawPageSwitch();                    // Dashboard.cpp
     void drawDashboard(bool detached);        // Dashboard.cpp
-    void drawDashboardCard(OpenConversation& oc, int index, float width, float height);
+    // Formulaire « Déléguer » (DelegateForm.cpp).
+    void openDelegateForm(bool detached, const std::vector<DashWork>& works);
+    void drawDelegateForm(bool detached);
+    void delegateStart();    // « Commencer »
+    void delegatePrepare();  // sans projet : « Préparer » (Designer)
+    struct DelegateState {
+        bool open = false, detached = false, appearing = false, combo = false;
+        std::string project;  // chemin UTF-8, "" sans projet
+        std::string error;    // refus du lancement, après le clic
+        std::map<std::string, DelegateDraft> drafts;
+        DelegatePreview preview;
+        std::string block;
+        double readAt = -10;
+    } delegate_;
+    // Lancement : champs et règle communs au formulaire et à la page Orchestrateur au repos (DelegateForm.cpp).
+    bool launchObjectiveField(const char* id, std::string& text, float width, int lines, bool focus);
+    int launchBudgetCombo(const claude::OrchestratorSettings& s, int preset, float width, bool* open = nullptr);
+    double budgetRemaining(const claude::OrchestratorSettings& s) const;  // part du quota encore libre, -1 inconnue
+    std::string budgetHint(const claude::OrchestratorSettings& s, int preset) const;
+    LaunchCheck launchCheckFor(ws::Folder* project);
+    bool launchOrchestration(ws::Folder* project, const std::string& objective, int preset, std::string& error);
+    // Page au repos : blocage relu au plus une fois par seconde, refus du dernier clic.
+    struct RestState {
+        std::string project, error;
+        LaunchCheck check;
+        double readAt = -10;
+    } rest_;
+    bool subscriptionBilling() const;  // abonnement ou API : la règle du moteur, aussi pour le formulaire
+    void delegateRefresh();  // relit le projet choisi et la raison de blocage
+    // Seul point de passage entre le tableau de bord et les orchestrations / conversations.
+    void dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>& works);
+    std::map<std::string, std::string> dashTeam();
+    std::vector<DashRequest> dashRequests();  // source unique des demandes en attente (DashModel::listRequests)
+    // Ligne « À vous » (RequestBar.cpp) : en haut des pages, hauteur fixe.
+    void drawRequestBar();
+    void drawRequestDrawer();
+    std::vector<DashRequest> barRequests();   // celles qui ne sont pas déjà sous les yeux
+    void scriptRequestBar();                  // --panel a-vous:clics (captures)
+    ImVec4 barHit_[2] = {};                   // bouton principal et premier choix, visés par ce test
+    int barScriptStep_ = 0;
+    double barScriptAt_ = 0;
+    void answerFromBar(const DashRequest& r, const std::string& choice);
+    void dashReadSaved();  // orchestrations enregistrées et nouvelles depuis le dernier passage (lu une fois)
+    void drawDashList(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool narrow);
+    void drawDashDetail(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool detached);
+    void drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& requests, bool detached);
+    void drawDashConversation(OpenConversation& oc, int index);
+    void drawDashOrchestration(const DashWork& w, bool detached);
     void drawActivityFeed();
     void drawShortcutTables();                // AppMenus.cpp
     // Page « Orchestrateur » (OrchestratorPanel.cpp)
     void drawOrchestratorPage();
-    void drawOrchestratorStatus();
-    void drawOrchestratorControls();          // Démarrer / Pause / Reprendre / Arrêter
-    void drawOrchestratorHeaderLine();        // en-tête réduit : une ligne (état, question, commandes)
+    void drawOrchestratorRest();              // avant le départ, et après la fin : de quoi lancer
+    void drawOrchestratorBilan();             // orchestration terminée : le bilan, en tête
+    bool orchBilanOpen_ = false;              // son onglet, ouvert par « Tout lire »
+    void drawOrchestratorProjectCombo(float width);
+    void drawOrchestratorHeaderLine(bool subscription);   // orchestration lancée : en-tête sur une ligne
+    void drawOrchestratorHeaderNotes();  // sous la ligne et la question : alertes
+    void drawOrchestratorActivity();          // équipe, intégration, dernier événement
+    bool integrationBlocked() const;
     void drawOrchestratorBudgetCard(bool subscription);
     void drawBudgetGauge(double fraction, double tolerance, float width, float height);
     // Session de 5 h du compte (0 → 100 %) : usage hors orchestration, part de l'orchestration, budget alloué, plafond.
@@ -349,12 +425,11 @@ private:
     void drawLocalModesChoice(bool settingsLink = true);
     void drawPilotage();
     void drawPilotageBody(int64_t now);
-    void drawLocalModesSettings();
+    void drawLocalModesSettings(const std::function<bool(const char*)>& show);
     std::string economyReportText();
     void drawOrchestratorLog();
     void drawOrchestratorTeam(bool compact);
     void drawOrchestratorDiscussion();
-    void drawOrchestrationHero(bool detached);   // carte d'orchestration du tableau de bord (Dashboard.cpp)
     bool drawBrainEntry(OpenConversation& oc, int index, float width);  // ConversationView.cpp
     void drawGuideWindow();                   // Tutorial.cpp
     void drawTour();                          // Tutorial.cpp
@@ -799,7 +874,7 @@ private:
     void drawSubscriptions(float width);
     void drawRoutingSettings(float width);
     void drawAccountsJournal(float width);
-    void drawAccountChip(OpenConversation& oc);        // barre sous le fil : compte de la conversation
+    void drawAccountMenu(OpenConversation& oc);        // puce des réglages : compte de la conversation
     void drawAccountsUsageSection();                    // panneau Usage : comptes en une ligne chacun
     prov::Hub hub_;
     std::map<std::string, prov::RouteDecision> sessionRoutes_;  // conversation → dernière décision
@@ -895,7 +970,18 @@ private:
 
     // Pages : 0 = cockpit, 1 = tableau de bord des conversations, 2 = orchestrateur, 3 = designer
     int page_ = 0;
-    int dashFilter_ = 0;           // 0 toutes, 1 actives, 2 attendent une action
+    int dashFilter_ = 0;           // 0 tout, 1 actifs
+    DashQueue dashQueue_;
+    std::string dashSearch_, dashSavedFor_ = "?";
+    std::vector<DashSaved> dashSaved_;
+    int64_t dashSince_ = -1;          // dernier passage précédent (-1 : pas encore lu)
+    bool dashNewsHidden_ = false, dashFeed_ = false;
+    std::string barKey_, barDrawer_;          // demande sur la ligne « À vous », demande ouverte dans son volet
+    double barSince_ = 0;                     // dernier changement de demande (boutons inactifs juste après)
+    int barChoice_ = -1;
+    float dashListH_ = 0;                     // tableau étroit : hauteur du contenu de la liste
+    double dashLostUntil_ = 0;        // « cette demande n'attend plus »
+    int dashLastFrame_ = -10;
     std::deque<ActivityEvent> activity_;   // plus récent en tête
     uint64_t activitySeq_ = 0;             // nombre total d'entrées ajoutées (repère des « nouvelles »)
     uint64_t feedSeenSeq_ = 0;             // dernière entrée vue avec le fil tout en bas
@@ -946,8 +1032,13 @@ private:
     bool renameIsFolder_ = false;
 
     // Fenêtres
-    bool showWorkspace_ = true, showUsage_ = true, showConfig_ = true, showInspector_ = true;
-    bool showLog_ = false, showShortcuts_ = false, showAbout_ = false, showDemo_ = false;
+    bool showWorkspace_ = true, showUsage_ = false, showConfig_ = false, showInspector_ = false;
+    bool projectsPinned_ = false;   // rouvert exprès en fenêtre étroite : reste ancré
+    bool projectsOverlay_ = false;  // volet Projets ouvert par-dessus (fenêtre étroite)
+    bool projectsOverlayNew_ = false;
+    bool tourSaved_ = false;        // la visite ouvre tous les panneaux puis les remet comme avant
+    bool tourPanels_[4] = {};
+    bool showLog_ = false, showShortcuts_ = false, showAbout_ = false;
     int configTab_ = -1;           // onglet à sélectionner dans Configuration
     bool openNewProject_ = false;
     bool resetLayout_ = false;
@@ -970,6 +1061,8 @@ private:
     // bandeau « nouvelle conversation » (suite de la précédente) une fois la bascule faite.
     bool orchForcePreparing_ = false;       // capture --panel orchestrator:rotation (rien n'est envoyé)
     void drawBrainRotationBanner(OpenConversation& oc, bool preparing);
+    bool orchBudgetOpen_ = false;            // en-tête d'une ligne : détail du budget déplié
+    bool orchShowJournal_ = false, orchJournalOpen_ = false;  // journal ouvert depuis le menu « … »
     bool orchShowBilan_ = false;             // page Orchestrateur : sélectionner l'onglet « Bilan »        // page Orchestrateur : afficher la discussion (onglet)
     // Option cliquée dans le fil de la discussion du cerveau (envoyée hors du rendu, voir tickOrchestrator).
     std::string orchQuickAnswer_, orchQuickAnswerConv_;
@@ -989,9 +1082,10 @@ private:
     };
     std::map<std::string, OrchUiState> orchUi_;
     OrchUiState& orchUi() { return orchUi_[orchProject_]; }  // de celle affichée
-    int orchSettingsTab_ = -1;              // onglet des réglages à sélectionner (-1 : aucun)
+    int orchSettingsTab_ = -1;   // réglages à montrer (-1 : aucun ; 0 : la page ; 1 à 4 : un groupe ; 5 : Suivi)
+    int orchGroupSeq_[4] = {}, orchFollowSeq_ = 0;  // un lien vers un groupe le rouvre
+    std::string orchSettingsSearch_;                // « Chercher un réglage »
     bool economyOff_ = false;  // Excellence vient de désactiver un mode d'économie
-    bool orchAdvanced_ = false;              // réglages avancés affichés (sinon : niveaux de budget)
 
     // Nouveau projet
     std::string npName_, npCwd_, npFolders_ = "Code, Infra, Docs, Idées";

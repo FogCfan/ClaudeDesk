@@ -57,7 +57,7 @@ const std::vector<TourStep>& tourSteps() {
          "- il se découpe en **thèmes** (dossiers jaunes : Code, Infra, Docs…) et sous-thèmes ; dans un projet orchestré, chaque thème est un **agent** (icône de robot) ;\n"
          "- chaque niveau contient des **conversations** (bulle bleue) et peut recevoir des **fichiers** de référence ;\n"
          "- *Fichiers du dossier de travail* montre le code du projet, comme l'explorateur de VS Code.\n\n"
-         "Le bouton **?** du panneau rappelle la signification de chaque icône. "
+         "Le menu **…** du panneau a la légende des icônes. "
          "Double-clic pour rouvrir, glisser-déposer pour ranger, clic droit pour tout le reste "
          "(renommer, statut, récap, déplacer…).",
          "Projets", 0},
@@ -65,7 +65,7 @@ const std::vector<TourStep>& tourSteps() {
          "Il affiche les détails de ce que vous sélectionnez dans l'arbre :\n\n"
          "- pour un **dossier** : ses **notes** (que Claude recevra automatiquement) et sa **synthèse** ;\n"
          "- pour une **conversation** : son **récap** et les boutons **Reprendre** (même session Claude, "
-         "historique complet) ou **↻ Repartir du récap** (nouvelle session légère qui reçoit le récap ; aussi dans l'en-tête de chaque conversation).",
+         "historique complet) ou **↻ Repartir du récap** (nouvelle session légère qui reçoit le récap ; aussi dans le menu **…** de chaque conversation).",
          "Inspecteur", 0},
         {"Le fil de la conversation",
          "Chaque conversation ouverte a son onglet (plusieurs peuvent tourner **en parallèle**).\n\n"
@@ -148,6 +148,11 @@ const std::vector<TourStep>& tourSteps() {
 }  // namespace
 
 void App::startTour() {
+    if (!tourSaved_) {
+        tourSaved_ = true;
+        tourPanels_[0] = showWorkspace_, tourPanels_[1] = showInspector_;
+        tourPanels_[2] = showUsage_, tourPanels_[3] = showConfig_;
+    }
     tourStep_ = 0;
     tourEnteredStep_ = -1;
     showGuide_ = false;
@@ -156,7 +161,14 @@ void App::startTour() {
 
 void App::drawTour() {
     const auto& steps = tourSteps();
-    if (tourStep_ < 0) return;
+    if (tourStep_ < 0) {
+        if (tourSaved_) {  // visite finie : les panneaux reviennent comme avant
+            tourSaved_ = false;
+            showWorkspace_ = tourPanels_[0], showInspector_ = tourPanels_[1];
+            showUsage_ = tourPanels_[2], showConfig_ = tourPanels_[3];
+        }
+        return;
+    }
     if (tourStep_ >= (int)steps.size()) {
         tourStep_ = -1;
         return;
@@ -377,7 +389,7 @@ const std::vector<GuideSection>& guideSections() {
          "2. **Sélectionnez un thème** dans l'arbre, puis **Ctrl+N** : une conversation s'ouvre, rangée dans ce thème.\n"
          "3. **Écrivez** votre demande et appuyez sur **Entrée**. Claude répond en direct.\n"
          "4. Quand Claude veut **modifier un fichier** ou **lancer une commande**, autorisez-le (Alt+A) ou refusez (Alt+R).\n"
-         "5. À la fin, cliquez **Récap** : la conversation est résumée et servira de mémoire aux suivantes "
+         "5. À la fin, menu **…** › **Générer le récap** : la conversation est résumée et servira de mémoire aux suivantes "
          "(voir *Les projets : pourquoi ?*).\n\n"
          "Tout est enregistré automatiquement : fermez l'application quand vous voulez, vos onglets seront rouverts.\n\n"
          "> Pas encore de code sous la main ? Le **projet exemple** est fait pour ça."},
@@ -393,7 +405,8 @@ const std::vector<GuideSection>& guideSections() {
          "| Configuration (droite, bas) | modèle, effort, mode, outils, instructions, apparence, performances |\n"
          "| Barre d'état (bas) | état de la conversation active |\n\n"
          "Tous les panneaux se **déplacent et s'ancrent** à la souris (glissez leur onglet). "
-         "*Affichage › Réinitialiser la disposition* remet tout en place.\n\n"
+         "Usage, Inspecteur et Configuration s'ouvrent depuis le menu *Affichage* ; "
+         "*Affichage › Réinitialiser la disposition* revient à la disposition de départ.\n\n"
          "### Page 2 — Tableau de bord (Ctrl+2)\n"
          "Toutes les conversations ouvertes en cartes, pour suivre plusieurs travaux en parallèle "
          "(voir *Travailler en parallèle*)."},
@@ -431,7 +444,7 @@ const std::vector<GuideSection>& guideSections() {
          "- **Autoriser** (Alt+A) — cette fois ;\n"
          "- **Toujours autoriser** (Alt+T) — ce type d'action pour toute la session ;\n"
          "- **Refuser** (Alt+R) — avec éventuellement une consigne (« utilise plutôt… »).\n\n"
-         "### Les modes (barre rapide ou menu Configuration)\n"
+         "### Les modes (puce sous le fil, ou *Fichier › Réglages…*)\n"
          "| Mode | Comportement |\n|---|---|\n"
          "| Normal | demande pour chaque action sensible |\n"
          "| Accepter les modifs | les modifications de fichiers passent sans demander |\n"
@@ -469,7 +482,7 @@ const std::vector<GuideSection>& guideSections() {
          "## Reprendre et importer\n\n"
          "- Vos onglets sont **rouverts** au démarrage, et chaque conversation garde l'identifiant de sa session "
          "Claude Code : votre prochain message **reprend exactement** là où vous en étiez.\n"
-         "- **Importer** (panneau Projets, accueil ou menu Fichier) demande d'abord d'où vient ce que vous reprenez :\n"
+         "- **Importer** (menu **…** du panneau Projets, accueil › Autres départs, ou menu Fichier) demande d'abord d'où vient ce que vous reprenez :\n"
          "  - **Discussions de Claude** : application Claude (onglet Code) et terminal, déjà sur cet ordinateur. Réunissez-les "
          "dans un projet avec son historique, ou rangez-en quelques-unes dans un dossier : elles se reprennent telles quelles.\n"
          "  - **Conversations de claude.ai** : l'archive que Claude envoie par e-mail (Réglages › Confidentialité).\n"
@@ -633,7 +646,7 @@ const std::vector<GuideSection>& guideSections() {
          "chaque message coûte plus ;\n"
          "- la discussion a **dérivé** et vous voulez repartir sur des bases propres.\n\n"
          "### La méthode recommandée\n"
-         "1. **↻ Repartir du récap** (en-tête de la conversation, ou Inspecteur). Le récap est généré s'il manque ou date, puis la nouvelle conversation s'ouvre avec les mêmes réglages.\n"
+         "1. **↻ Repartir du récap** (menu **…** de la conversation, ou Inspecteur). Le récap est généré s'il manque ou date, puis la nouvelle conversation s'ouvre avec les mêmes réglages.\n"
          "2. L'ancienne conversation est rangée en « Terminée » : elle reste consultable.\n"
          "3. Premier message : l'étape suivante, sans réexpliquer. Claude a déjà le récap.\n\n"
          "> Alternative intermédiaire : `/compact` résume la conversation **sur place**. Pratique, mais le résumé "
@@ -676,7 +689,7 @@ const std::vector<GuideSection>& guideSections() {
          "- ClaudeDesk envoie les tâches aux agents (plusieurs **en parallèle**) et renvoie leurs comptes rendus à "
          "l'orchestrateur, qui vérifie et décide de la suite. Il n'attend pas toute l'équipe : dès qu'un agent finit "
          "alors que d'autres travaillent, il reçoit un **compte rendu intermédiaire** et peut relancer aussitôt les agents "
-         "libres (ou répondre `@@ATTENDRE`). Désactivable : *Réglages avancés › Exécution › Comptes rendus au fil de l'eau*.\n"
+         "libres (ou répondre `@@ATTENDRE`). Désactivable : *Réglages › Exécution › Suivi › Comptes rendus au fil de l'eau*.\n"
          "- Il a **sa propre page** : *Orchestrateur* en haut de la fenêtre (à côté de Cockpit et Tableau de bord), "
          "*Ctrl+3*, ou le bouton **Orchestrer…** de l'inspecteur d'un projet. À gauche, son **équipe** (une carte par "
          "agent : au travail, vous attend, terminé, échec, en file, au repos), les réglages et le journal ; à droite, "
@@ -698,18 +711,18 @@ const std::vector<GuideSection>& guideSections() {
          "Le budget est la contrainte principale d'une orchestration. La page *Réglages* propose quatre niveaux : "
          "**Bas budget**, **Budget moyen**, **Budget élevé** et **Max abonnement**. Chacun règle d'un coup la dépense "
          "autorisée, les modèles permis, l'effort maximal, le nombre d'agents en parallèle et le nombre de cycles. "
-         "*Réglages avancés* permet ensuite d'ajuster chaque paramètre (l'orchestration devient « personnalisée »).\n\n"
+         "*Réglages › Objectif et budget* permet ensuite d'ajuster chaque paramètre (l'orchestration devient « personnalisée »).\n\n"
          "### Abonnement ou API\n"
          "- **Abonnement** (Pro, Max…) : le budget est une **part de ce qui reste dans la session de 5 h en cours** "
          "(avant le plafond) : un quart pour *Bas budget*, la moitié pour *Budget moyen*, tout le restant pour *Budget "
          "élevé*. Il se **renouvelle à chaque nouvelle session** ; *Max abonnement* n'a pas de limite et enchaîne les "
          "sessions jusqu'aux plafonds ;\n"
          "- **API à la carte** : le budget est en dollars ;\n"
-         "- le type est **détecté automatiquement** (onglet *Budget* pour l'imposer) ;\n"
+         "- le type est **détecté automatiquement** (*Objectif et budget › Type de budget* pour l'imposer) ;\n"
          "- **Obtenir un résultat dans ce budget** : à 75 %, l'orchestrateur passe en *phase finale* (l'essentiel, des "
          "modèles économiques) ; une fois le budget épuisé, plus aucune tâche ne part et il conclut par un bilan. "
          "Sans cette option, l'orchestration se met simplement en pause à la limite ;\n"
-         "- **dépassement toléré** (+15 % par défaut, réglages avancés) : la cible peut être dépassée de cette marge pour "
+         "- **dépassement toléré** (+15 % par défaut, *Objectif et budget*) : la cible peut être dépassée de cette marge pour "
          "**terminer proprement** ce qui est en cours plutôt que de bâcler la fin ; l'orchestrateur réduit le périmètre, "
          "pas la qualité, et l'arrêt ferme n'intervient qu'à cible + tolérance ;\n"
          "- **plafonds** de la fenêtre de 5 h et de la semaine : pause automatique, reprise à la réinitialisation. "
@@ -726,7 +739,7 @@ const std::vector<GuideSection>& guideSections() {
          "ClaudeDesk fait d'abord le **récap** de l'ancienne, et la nouvelle reçoit la mémoire du projet (rôle de "
          "l'agent, synthèse du dossier, récaps des conversations précédentes). Même chose pour l'orchestrateur, qui "
          "reçoit en plus un rappel de l'objectif. Le pourcentage de contexte s'affiche sur chaque carte d'agent ; "
-         "réglages dans *Réglages avancés › Exécution*.\n\n"
+         "réglages dans *Réglages › Exécution*.\n\n"
          "### Ses questions\n"
          "Quand il a besoin de vous (`@@HUMAIN`), la fenêtre système clignote, le bouton *Orchestrateur* et la barre "
          "d'état affichent ❓, et la page présente une **carte de "
@@ -845,7 +858,7 @@ const std::vector<GuideSection>& guideSections() {
          "Cliquez *Appliquer à la conversation*. Pour l'effort, les outils et le prompt, la session redémarre au "
          "prochain message (historique conservé).\n\n"
          "### Où sont mes données ?\n"
-         "Conversations : le dossier des projets (*Fichier › Ouvrir le dossier des projets*). "
+         "Conversations : le dossier des projets (*Configuration › Général › Ouvrir*). "
          "Réglages : `%APPDATA%\\ClaudeDesk`. Les éléments supprimés vont dans `.corbeille`.\n\n"
          "### Revoir l'accueil des nouveaux utilisateurs\n"
          "*Configuration › Application › Accueil* : le guide s'ouvrira de nouveau au prochain lancement. "
@@ -1396,9 +1409,13 @@ void App::createExampleProject() {
     selectedFolder_ = projPath;
     selectedConv_ = mainConv;
     page_ = 0;
-    showWorkspace_ = showInspector_ = true;
+    showWorkspace_ = true;
     openConversation(mainConv);
-    toast("Projet exemple créé : explorez l'arbre à gauche, puis répondez à Claude dans « Division par zéro ».");
+    int width = 0;  // taille de la fenêtre : connue même avant la première image
+    SDL_GetWindowSize(window_, &width, nullptr);
+    toast(width < 900 * dpiScale_  // Projets est alors un volet fermé
+              ? "Projet exemple créé : ouvrez « Projets », puis répondez à Claude dans « Division par zéro »."
+              : "Projet exemple créé : explorez l'arbre à gauche, puis répondez à Claude dans « Division par zéro ».");
 }
 
 }  // namespace app

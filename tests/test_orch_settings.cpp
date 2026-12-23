@@ -1,0 +1,51 @@
+#include <doctest/doctest.h>
+
+#include <set>
+#include <string>
+
+#include "app/OrchSettingsModel.h"
+
+namespace page = app::orchpage;
+
+TEST_CASE("réglages : recherche sans accents ni majuscules, libellé et infobulle") {
+    CHECK(page::fold("Équipe ÇÀ l’Œuvre") == "equipe ca l'oeuvre");
+    CHECK(page::search("DEPASSEMENT tolere").count("tolerance"));
+    CHECK(page::search("Modèles autorisés").count("allowedModels"));
+    // Mot présent dans la seule infobulle.
+    CHECK(page::search("jonction").count("shared"));
+    // Le réglage dont il dépend vient avec lui.
+    CHECK(page::search("jonction").count("worktree"));
+    CHECK(page::search("zzz introuvable").empty());
+    CHECK(page::search("  ").empty());
+}
+
+TEST_CASE("réglages : identifiants uniques et dépendances connues") {
+    std::set<std::string> ids;
+    for (auto& e : page::entries()) CHECK(ids.insert(e.id).second);
+    for (auto& e : page::entries())
+        if (*e.parent) CHECK(ids.count(e.parent));
+}
+
+TEST_CASE("réglages : tout est au défaut") {
+    const claude::OrchestratorSettings s;
+    const claude::LocalLlmSettings llm;
+    for (auto g : {page::Group::Goal, page::Group::Models, page::Group::Exec, page::Group::Economy})
+        CHECK(page::summary(s, llm, g) == "tout est au défaut");
+    CHECK(page::summary(s, llm, page::Sub::Git) == "tout est au défaut");
+    // « Autorisations » montre toujours son état.
+    CHECK(page::summary(s, llm, page::Sub::Approvals).find("chef de projet") != std::string::npos);
+}
+
+TEST_CASE("réglages : le résumé ne dit que les écarts") {
+    claude::OrchestratorSettings s;
+    const claude::LocalLlmSettings llm;
+    s.maxParallel = 5;
+    s.maxCycles = 0;
+    CHECK(page::summary(s, llm, page::Sub::Team) == "5 en parallèle");
+    CHECK(page::summary(s, llm, page::Group::Exec) == "5 en parallèle, cycles illimités");
+    CHECK(page::summary(s, llm, page::Group::Models) == "tout est au défaut");
+    s.sessionShare = 0.25;
+    CHECK(page::summary(s, llm, page::Group::Goal) == "part 25 %");
+    s.allowedModels = {"sonnet", "haiku"};
+    CHECK(page::summary(s, llm, page::Group::Models) == "Sonnet + Haiku seuls");
+}

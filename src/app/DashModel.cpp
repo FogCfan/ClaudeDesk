@@ -1,0 +1,178 @@
+#include "app/DashModel.h"
+#include "util/Paths.h"
+
+#include "util/Strings.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <ctime>
+
+namespace app {
+
+bool DashQueue::has(const std::string& key) const { return std::find(keys_.begin(), keys_.end(), key) != keys_.end(); }
+
+int64_t DashQueue::since(const std::string& key) const {
+    auto it = since_.find(key);
+    return it != since_.end() ? it->second : 0;
+}
+
+void DashQueue::advance(size_t rank, double now) {
+    selected_ = keys_.empty() ? std::string() : keys_[rank < keys_.size() ? rank : 0];
+    armedAt_ = now + kInert;
+}
+
+bool DashQueue::sync(const std::vector<std::string>& present, double now, int64_t wall) {
+    auto there = [&](const std::string& k) { return std::find(present.begin(), present.end(), k) != present.end(); };
+    bool lost = false;
+    size_t rank = 0;
+    std::vector<std::string> kept;
+    for (auto& k : keys_) {
+        if (k == selected_) rank = kept.size(), lost = !there(k);
+        if (there(k)) kept.push_back(k);
+        else since_.erase(k);
+    }
+    for (auto& k : present)
+        if (!has(k)) kept.push_back(k), since_[k] = wall;
+    keys_ = std::move(kept);
+    if (lost) advance(rank, now);
+    else if (selected_.empty() && !keys_.empty()) advance(0, now);
+    return lost;
+}
+
+void DashQueue::answered(const std::string& key, double now) {
+    auto it = std::find(keys_.begin(), keys_.end(), key);
+    if (it == keys_.end()) return;
+    const size_t rank = (size_t)(it - keys_.begin());
+    keys_.erase(it);
+    since_.erase(key);
+    if (selected_ == key) advance(rank, now);
+}
+
+std::string DashQueue::next(const std::string& key) const {
+    if (keys_.empty()) return {};
+    auto it = std::find(keys_.begin(), keys_.end(), key);
+    if (it == keys_.end()) return keys_.front();
+    if (keys_.size() == 1) return {};
+    return ++it == keys_.end() ? keys_.front() : *it;
+}
+
+void DashQueue::skip(double now) {
+    std::string n = next(selected_);
+    if (n.empty()) return;
+    selected_ = n;
+    armedAt_ = now + kInert;
+}
+
+LogOutcome logOutcome(const std::string& text) {
+    if (text.rfind("✓ ", 0) == 0 && text.find(" a terminé") != std::string::npos) return LogOutcome::Done;
+    if (text.find(" : processus arrêté.") != std::string::npos) return LogOutcome::Failed;
+    if (text.rfind("✗ ", 0) == 0 && (text.find("abandonnée") != std::string::npos || text.find("en échec") != std::string::npos))
+        return LogOutcome::Failed;
+    return LogOutcome::None;
+}
+
+std::string newsText(const std::string& project, int done, int failed, bool waiting) {
+    std::string t;
+    if (done) t += std::to_string(done) + (done > 1 ? " tâches finies" : " tâche finie");
+    if (failed) t += (t.empty() ? "" : ", ") + std::to_string(failed) + (failed > 1 ? " échecs" : " échec");
+    if (waiting) t += std::string(t.empty() ? "" : ", ") + "attend une réponse";
+    return t.empty() ? t : project + " : " + t;
+}
+
+std::string sinceLabel(int64_t since, int64_t now) {
+    auto local = [](int64_t t) {
+        std::time_t tt = (std::time_t)t;
+        std::tm* p = std::localtime(&tt);
+        return p ? *p : std::tm{};
+    };
+    const std::tm a = local(since), b = local(now), y = local(now - 86400);
+    auto sameDay = [](const std::tm& x, const std::tm& z) { return x.tm_year == z.tm_year && x.tm_yday == z.tm_yday; };
+    char buf[64];
+    if (sameDay(a, b)) std::snprintf(buf, sizeof buf, "Depuis %02d:%02d", a.tm_hour, a.tm_min);
+    else if (sameDay(a, y)) std::snprintf(buf, sizeof buf, "Depuis hier %02d:%02d", a.tm_hour, a.tm_min);
+    else std::snprintf(buf, sizeof buf, "Depuis le %02d/%02d", a.tm_mday, a.tm_mon + 1);
+    return buf;
+}
+
+std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations, const std::string& chefName,
+                                      int questionSeq) {
+    std::vector<DashRequest> out;
+    for (auto& c : conversations)
+        for (auto& i : c.items) {
+            DashRequest r;
+            r.key = c.convId + "\n" + i.requestId;
+            r.convId = c.convId;
+            r.requestId = i.requestId;
+            r.who = c.who;
+            r.question = i.question;
+            r.what = i.question ? "question" : i.plan ? "plan à valider" : "autorisation : " + i.action;
+            out.push_back(std::move(r));
+        }
+    if (questionSeq >= 0) {
+        DashRequest r;
+        r.key = "question:" + std::to_string(questionSeq);
+        r.who = chefName;
+        r.what = "question, projet arrêté";
+        r.question = true;
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
+const char* commandRisk(const std::string& command) {
+    const std::string cmd = " " + command + " ";
+    for (const char* k : {" rm ", "rmdir", " del ", "Remove-Item", " -delete", "git clean", "reset --hard"})
+        if (util::containsInsensitive(cmd, k)) return "supprimer des fichiers";
+    for (const char* k : {"git push", " scp ", "rsync ", " publish", "gh pr ", "gh release", "curl -X POST", "curl -d "})
+        if (util::containsInsensitive(cmd, k)) return "envoyer en ligne";
+    return nullptr;
+}
+
+bool opensOnDashboard(size_t requests, size_t orchestrations, size_t conversations) {
+    return requests || orchestrations || conversations;
+}
+
+std::string launchBlock(const LaunchCheck& c) {
+    if (!c.claudeFound) return "Claude Code est introuvable sur cet ordinateur.";
+    if (!c.runningName.empty())
+        return "Une seule orchestration à la fois : « " + c.runningName + " » est en cours.";
+    if (!c.hasProject) return "Choisissez un projet.";
+    if (c.unreadable) return "L'orchestration enregistrée est illisible : voyez « Tous les réglages ».";
+    if (c.ownActive) return "Ce projet a déjà une orchestration en cours ou en pause.";
+    if (!c.folderOk) return "Le dossier de travail du projet est introuvable.";
+    if (!c.agents) return "Ce projet n'a pas encore d'équipe : ajoutez-lui un thème.";
+    if (util::trim(c.objective).empty()) return "Écrivez ce qu'il faut obtenir.";
+    return {};
+}
+
+DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const std::string& live) {
+    DelegatePreview out;
+    claude::Orchestrator o;
+    std::string txt = live;
+    if (!txt.empty() || util::readFile(projectDir / "_orchestrateur.json", txt)) {
+        try {
+            o.fromJson(nlohmann::json::parse(txt));
+        } catch (const std::exception&) {
+            out.unreadable = true;
+        }
+    } else
+        claude::applyBudgetPreset(o.settings, claude::BudgetPreset::Medium);
+    if (util::readFile(projectDir / "_orchestrateur.suite.json", txt)) {
+        const auto prepared = nlohmann::json::parse(txt, nullptr, false);
+        if (prepared.is_object()) o.applyPrepared(prepared);
+    }
+    out.settings = o.settings;
+    out.state = o.state;
+    return out;
+}
+
+std::string delegateObjective(const DelegateDraft& d, const std::string& saved) { return d.typed ? d.objective : saved; }
+
+std::string delegateDefault(const std::vector<std::string>& wanted, const std::vector<std::string>& projects) {
+    for (auto& w : wanted)
+        for (auto& p : projects)
+            if (w == p) return p;
+    return projects.empty() ? std::string() : projects.front();
+}
+
+}  // namespace app

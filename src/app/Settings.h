@@ -57,6 +57,9 @@ struct Settings {
     int orchMaxAgents = 0;              // agents au travail, toutes orchestrations confondues (0 = automatique)
     double orchUsageCeiling = 0;        // fenêtre de 5 h (0..1) à ne pas dépasser par les orchestrations (0 = aucun)
     bool enterSends = true;             // Entrée envoie, Maj+Entrée = nouvelle ligne
+    // Cockpit : panneaux ouverts, retenus d'un lancement à l'autre. Usage, Inspecteur et Configuration viennent à la demande.
+    bool panelProjects = true, panelInspector = false, panelUsage = false, panelConfig = false;
+    bool panelsNote = false;  // réglages d'une version antérieure : note « les panneaux viennent à la demande »
     bool showThinking = true;
     bool expandTools = false;
     bool wrapCode = false;
@@ -91,10 +94,9 @@ struct Settings {
     int energyOnBattery = 3;            // préréglage sur batterie (mode automatique)
     bool dashDetached = false;          // tableau de bord dans sa propre fenêtre
     // Page Orchestrateur : disposition réglable (séparateurs glissables), en fractions de la place disponible
-    float orchHeaderFrac = 0.36f;       // hauteur de l'en-tête (avancement, budget, question, note de pause)
     float orchLeftFrac = 0.42f;         // largeur du panneau de gauche (bilan, équipe, réglages, journal)
-    bool orchHeaderCollapsed = false;   // en-tête réduit à une ligne
     bool dashShowIdle = true;
+    int64_t dashSeenAt = 0;             // dernier passage au tableau de bord (« Depuis hier »)
 
     // Cowork
     bool injectContext = true;          // contexte du dossier dans les nouvelles sessions

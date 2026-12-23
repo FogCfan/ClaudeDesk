@@ -140,9 +140,27 @@ void App::drawConversationArea() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6, 4));
     ImGui::Begin("Conversations", nullptr, ImGuiWindowFlags_NoCollapse);
     ImGui::PopStyleVar();
+    if (settings_.panelsNote) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(ui::palette().dim, "Usage, Inspecteur et Configuration s'ouvrent désormais à la demande (menu Affichage).");
+        ImGui::PopTextWrapPos();
+        ui::sameLineIfFits(ui::buttonWidth("Rouvrir") + ui::buttonWidth("Compris") + ImGui::GetStyle().ItemSpacing.x);
+        if (ui::chip("Rouvrir", &ui::palette().link)) {
+            showWorkspace_ = showInspector_ = showUsage_ = showConfig_ = true;
+            settings_.panelsNote = false;
+        }
+        ImGui::SameLine();
+        if (ui::chip("Compris", &ui::palette().dim)) settings_.panelsNote = false;
+        ImGui::Separator();
+    }
     int visible = 0;
     for (auto& oc : open_)
         if (!isOrchBrain(oc->session->localId) && !oc->hiddenTab) ++visible;
+    if (projectsCollapsed()) {
+        if (ui::chip("Projets", &ui::palette().link)) projectsOverlay_ = projectsOverlayNew_ = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ouvrir les projets et les conversations par-dessus");
+        if (visible) ImGui::SameLine();
+    }
     if (visible == 0) {
         drawWelcome();
         ImGui::End();
@@ -255,16 +273,24 @@ void App::drawWelcome() {
     }
     ImGui::Dummy(ImVec2(0, 8));
 
-    // 2. Un projet : choisir son type (ouvre le Designer)
-    ImGui::PushFont(fontBold, 0.0f);
-    ImGui::TextUnformatted("Démarrer un projet");
-    ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::TextDisabled("— Claude organise une équipe d'agents adaptée au type de projet");
+    // 2. Un projet, ou un autre départ : replié
+    static bool showKinds = false, showOthers = false;
     {
+        if (ImGui::Button("Laisser Claude choisir le type de projet")) openDesignerFor(claude::ProjectKind::Auto);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Démarrer un projet : décrivez-le, Claude organise l'équipe adaptée à sa nature");
+        const char* kindsLabel = showKinds ? "Choisir un type de projet ▾###kinds" : "Choisir un type de projet ▸###kinds";
+        ui::sameLineIfFits(ui::buttonWidth(kindsLabel));
+        if (ImGui::Button(kindsLabel)) showKinds = !showKinds;
+        const char* othersLabel = showOthers ? "Autres départs ▾###others" : "Autres départs ▸###others";
+        ui::sameLineIfFits(ui::buttonWidth(othersLabel));
+        if (ImGui::Button(othersLabel)) showOthers = !showOthers;
+    }
+    if (showKinds) {
+        ImGui::Dummy(ImVec2(0, 6));
         std::vector<claude::ProjectKind> kinds;
         for (auto k : claude::allProjectKinds())
-            if (k != claude::ProjectKind::Question) kinds.push_back(k);
+            if (k != claude::ProjectKind::Question && k != claude::ProjectKind::Auto) kinds.push_back(k);
         float gap = ImGui::GetStyle().ItemSpacing.x;
         int cols = colW > fs * 40 ? 3 : colW > fs * 24 ? 2 : 1;
         float cw = (colW - gap * (cols - 1)) / cols - 1;
@@ -274,29 +300,28 @@ void App::drawWelcome() {
             if (drawKindCard(kinds[i], false, cw, ch)) openDesignerFor(kinds[i]);
         }
     }
-    ImGui::Dummy(ImVec2(0, 6));
-    // 3. Le reste, plus discret
-    {
-        float third = (colW - ImGui::GetStyle().ItemSpacing.x * 2) / 3;
-        if (ImGui::Button("Nouvelle conversation (Ctrl+N)", ImVec2(third, 0))) newConversation(nullptr);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dans le dossier sélectionné du panneau Projets (ou « Divers »)");
-        ImGui::SameLine();
-        if (ImGui::Button("Projet sans Designer…", ImVec2(third, 0))) openNewProject_ = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Créer vous-même le projet : son type, son dossier, ses thèmes");
-        ImGui::SameLine();
-        if (ImGui::Button("Importer…", ImVec2(third, 0))) openImport();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Reprendre vos discussions de Claude (application, terminal, claude.ai)\n"
-                              "ou un projet ClaudeDesk venu d'un autre ordinateur");
+    if (showOthers) {
+        ImGui::Dummy(ImVec2(0, 6));
+        bool first = true;
+        auto start = [&](const char* label, const char* tip) {
+            if (!first) ui::sameLineIfFits(ui::buttonWidth(label));
+            first = false;
+            const bool r = ImGui::Button(label);
+            if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+            return r;
+        };
+        ImGui::PushID("departs");
+        if (start("Nouvelle conversation (Ctrl+N)", "Dans le dossier sélectionné du panneau Projets (ou « Divers »)"))
+            newConversation(nullptr);
+        if (start("Projet sans Designer…", "Créer vous-même le projet : son type, son dossier, ses thèmes")) openNewProject_ = true;
+        if (start("Importer…", "Reprendre vos discussions de Claude (application, terminal, claude.ai)\n"
+                               "ou un projet ClaudeDesk venu d'un autre ordinateur"))
+            openImport();
+        if (start("Visite guidée", nullptr)) startTour();
+        if (start("Guide de démarrage", nullptr)) showGuide_ = true;
+        if (start("Projet exemple", nullptr)) createExampleProject();
+        ImGui::PopID();
     }
-    ImGui::Dummy(ImVec2(0, 6));
-    ImGui::TextDisabled("Première fois ?");
-    float third = (colW - ImGui::GetStyle().ItemSpacing.x * 2) / 3;
-    if (ImGui::Button("Visite guidée", ImVec2(third, 0))) startTour();
-    ImGui::SameLine();
-    if (ImGui::Button("Guide de démarrage", ImVec2(third, 0))) showGuide_ = true;
-    ImGui::SameLine();
-    if (ImGui::Button("Projet exemple", ImVec2(third, 0))) createExampleProject();
     ImGui::Dummy(ImVec2(0, 12));
 
     // Discussions récentes, tous projets confondus : la session actuelle de chacune (les sessions résumées et
@@ -364,14 +389,12 @@ void App::drawConversation(OpenConversation& oc) {
         bool restarting = restartPending(s.localId);
         bool busy = s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
         const char* searchLabel = oc.showSearch ? "Rechercher ×###search" : "Rechercher###search";
-        const char* recapLabel = recapRunning ? "Récap…###recap" : "Récap###recap";
-        const char* restartLabel = restarting ? "↻ Repart…###restart" : "↻ Repartir###restart";
-        const char* exportLabel = "Exporter###export";
+        const char* moreLabel = recapRunning ? "Récap…###convmore" : restarting ? "↻ Repart…###convmore" : "…###convmore";
         const int results = settings_.artifactPreviews ? (int)conversationArtifacts(oc).size() : 0;
         const std::string resultsLabel = "Résultats (" + std::to_string(results) + ")###results";
         float sp = ImGui::GetStyle().ItemSpacing.x * 0.5f;
-        float bw = ui::buttonWidth(searchLabel) + ui::buttonWidth(recapLabel) + ui::buttonWidth(restartLabel) +
-                   ui::buttonWidth(exportLabel) + sp * 3 + (results ? ui::buttonWidth(resultsLabel.c_str()) + sp : 0.0f);
+        float bw = ui::buttonWidth(searchLabel) + ui::buttonWidth(moreLabel) + sp +
+                   (results ? ui::buttonWidth(resultsLabel.c_str()) + sp : 0.0f);
         // Le fil d'Ariane prend ce qui reste, raccourci par la gauche
         float room = avail - bw - ImGui::GetFontSize();
         std::string where = f ? f->displayPath() : "Non classée";
@@ -398,27 +421,25 @@ void App::drawConversation(OpenConversation& oc) {
         if (ui::chip(searchLabel, &pal2.dim)) oc.focusSearch = oc.showSearch = !oc.showSearch;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Filtrer les messages de la conversation");
         ImGui::SameLine();
-        ImGui::BeginDisabled(recapRunning);
-        if (ui::chip(recapLabel, &pal2.dim)) requestRecap(s.localId);
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            if (recapRunning) ImGui::SetTooltip("Récap en cours de génération…");
-            else
+        if (ui::chip(moreLabel, &pal2.dim)) ImGui::OpenPopup("##convmorepop");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Récap, repartir du récap, exporter");
+        ImGui::PopStyleVar();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImGui::GetStyle().ItemSpacing);
+        if (ImGui::BeginPopup("##convmorepop")) {
+            if (ImGui::MenuItem(recapRunning ? "Récap en cours…" : "Générer le récap", "Ctrl+Maj+R", false, !recapRunning))
+                requestRecap(s.localId);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("Résume cette conversation : le récap est gardé et donné aux NOUVELLES conversations du\n"
-                                  "même dossier. Celle-ci continue telle quelle. Ctrl+Maj+R%s",
+                                  "même dossier. Celle-ci continue telle quelle.%s",
                                   oc.meta.recapTime > 0 ? ("\nDernier récap : " + util::humanDate(oc.meta.recapTime)).c_str() : "");
+            if (ImGui::MenuItem("↻ Repartir du récap", nullptr, false, !restarting && !busy)) restartFromRecap(s.localId);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Remet le contexte à zéro. Une conversation neuve reçoit le récap de celle-ci (mêmes\n"
+                                  "modèle, effort et mode) ; celle-ci devient une session précédente.%s",
+                                  busy ? "\n\nDisponible à la fin du tour en cours." : "");
+            if (ImGui::MenuItem("Exporter en Markdown")) exportMarkdown(oc);
+            ImGui::EndPopup();
         }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(restarting || busy);
-        if (ui::chip(restartLabel, &pal2.dim)) restartFromRecap(s.localId);
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Repartir du récap : remet le contexte à zéro. Une conversation neuve reçoit le récap de\n"
-                              "celle-ci (mêmes modèle, effort et mode) ; celle-ci devient une session précédente.%s",
-                              busy ? "\n\nDisponible à la fin du tour en cours." : "");
-        ImGui::SameLine();
-        if (ui::chip(exportLabel, &pal2.dim)) exportMarkdown(oc);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exporter la conversation en Markdown");
         ImGui::PopStyleVar();
     }
     if (oc.showSearch) {

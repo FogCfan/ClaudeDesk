@@ -15,6 +15,7 @@
 #include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
+#include "util/Paths.h"
 #include "util/Strings.h"
 
 namespace app {
@@ -106,11 +107,10 @@ std::string clock(int64_t t) {
 
 void App::drawPageSwitch() {
     const auto& pal = ui::palette();
-    int attention = 0, working = 0;
-    for (auto& oc : open_) {
-        if (!oc->session->permissions.empty()) ++attention;
-        else if (oc->session->state == SessionState::Busy) ++working;
-    }
+    const int attention = (int)dashRequests().size();
+    int working = 0;
+    for (auto& oc : open_)
+        if (oc->session->permissions.empty() && oc->session->state == SessionState::Busy) ++working;
     ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 0));
     auto pageButton = [&](const char* label, bool selected, const char* flashKey) {
         ImVec4 bg = selected ? pal.accentSoft : ImVec4(0, 0, 0, 0);
@@ -123,7 +123,7 @@ void App::drawPageSwitch() {
         return r;
     };
     if (pageButton("Cockpit", page_ == 0 && !dash_, "page0")) page_ = 0;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Page principale : conversations, projets, usage, configuration (Ctrl+1)");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Page principale : conversations et projets (Ctrl+1)");
     std::string lbl = "Tableau de bord";
     if (working) lbl += "  ● " + std::to_string(working);
     if (attention) lbl += "  ⚠ " + std::to_string(attention);
@@ -172,513 +172,616 @@ void App::drawPageSwitch() {
                               "automatique des tâches (Ctrl+5)%s",
                               down ? "\n◌ = comptes en pause ou à compléter" : "");
     }
-    if (pageButton(dash_ ? "⧉ Rattacher" : "⧉", false, "")) {
-        if (dash_) closeDashboardWindow();
-        else openDashboardWindow();
+}
+
+// ---------------------------------------------------------------------------
+// Tableau de bord : une ligne par demande et par travail, le détail de la ligne choisie à côté.
+
+namespace {
+
+const char* const kOrchKey = "orch:";
+
+// Texte coupé à la largeur donnée.
+std::string fitted(std::string t, float room) {
+    for (size_t n = t.size(); n > 1 && ImGui::CalcTextSize(t.c_str()).x > room; --n) t = util::truncateUtf8(t, n - 1);
+    return t;
+}
+
+std::string waited(int64_t since) {
+    const int64_t s = util::nowUnix() - since;
+    return s < 60 ? std::string("< 1 min") : util::humanDuration(s);
+}
+
+// Une ligne de liste en colonnes alignées : icône, nom, description, valeur à droite.
+bool dashRow(const std::string& key, bool selected, const char* icon, const ImVec4& tone, const std::string& name,
+             const std::string& info, const std::string& tail) {
+    const auto& pal = ui::palette();
+    const float fs = ImGui::GetFontSize();
+    const float h = std::max(24.0f, ImGui::GetFrameHeight());
+    ImGui::PushStyleColor(ImGuiCol_Header, pal.accentSoft);
+    const bool clicked = ImGui::Selectable(("##" + key).c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, h));
+    ImGui::PopStyleColor();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", name.c_str(), info.c_str());
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (selected) dl->AddRectFilled(a, ImVec2(a.x + 3, b.y), ImGui::GetColorU32(pal.accent));
+    const float y = a.y + (b.y - a.y - ImGui::GetTextLineHeight()) * 0.5f;
+    const float w = b.x - a.x;
+    const float tailW = tail.empty() ? 0 : ImGui::CalcTextSize(tail.c_str()).x + fs * 0.5f;
+    const float nameX = a.x + fs * 1.8f;
+    const float nameW = std::min(w * 0.36f, fs * 13);
+    const float infoX = nameX + nameW + fs * 0.6f;
+    dl->AddText(ImVec2(a.x + fs * 0.6f, y), ImGui::GetColorU32(tone), icon);
+    dl->AddText(ImVec2(nameX, y), ImGui::GetColorU32(ImGuiCol_Text), fitted(name, nameW).c_str());
+    dl->AddText(ImVec2(infoX, y), ImGui::GetColorU32(pal.dim), fitted(info, b.x - tailW - infoX - fs * 0.3f).c_str());
+    if (!tail.empty()) dl->AddText(ImVec2(b.x - tailW, y), ImGui::GetColorU32(pal.dim), tail.c_str());
+    return clicked;
+}
+
+ImVec4 toneColor(int tone) {
+    const auto& p = ui::palette();
+    return tone == 1 ? p.accent : tone == 2 ? p.warn : tone == 3 ? p.ok : tone == 4 ? p.err : p.dim;
+}
+
+void heading(ImFont* bold, const std::string& text) {
+    ImGui::PushFont(bold, 0.0f);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+}
+
+void dimWrapped(const std::string& text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+}
+
+}  // namespace
+
+// Membres de l'équipe affichée : conversation → nom (« Chef » pour le cerveau).
+std::map<std::string, std::string> App::dashTeam() {
+    std::map<std::string, std::string> team;
+    if (orch_ && orchProjectFolder()) {
+        for (auto& [agent, id] : orch_->agentConv) team[id] = agent;
+        if (!orch_->brainConvId.empty()) team[orch_->brainConvId] = "Chef";
     }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(dash_ ? "Fermer la fenêtre séparée du tableau de bord (Ctrl+Maj+D)"
-                                : "Ouvrir le tableau de bord dans une fenêtre séparée (Ctrl+Maj+D)\n"
-                                  "— pratique sur un deuxième écran.");
+    return team;
+}
+
+std::vector<DashRequest> App::dashRequests() {
+    ws::Folder* proj = orch_ ? orchProjectFolder() : nullptr;
+    const auto team = dashTeam();
+    std::vector<PendingSource> sources;
+    for (auto& oc : open_) {
+        auto& s = *oc->session;
+        if (s.permissions.empty()) continue;
+        ws::Folder* f = folderOf(*oc);
+        auto member = team.find(s.localId);
+        PendingSource src;
+        src.convId = s.localId;
+        src.who = member != team.end() ? proj->name + " › " + member->second
+                  : f && !f->name.empty() ? f->name + " › " + s.title
+                                          : s.title;
+        for (auto& p : s.permissions)
+            src.items.push_back({p.requestId, claude::toolAction(p.toolName), p.isQuestion, p.toolName == "ExitPlanMode"});
+        sources.push_back(std::move(src));
+    }
+    const bool asks = proj && orch_->state == claude::OrchState::WaitingHuman;
+    return listRequests(sources, asks ? proj->name + " › Chef" : std::string(), asks ? orch_->questionSeq : -1);
+}
+
+void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>& works) {
+    ws::Folder* proj = orch_ ? orchProjectFolder() : nullptr;
+    const bool shown = proj && (orch_->state != claude::OrchState::Idle || !orch_->brainConvId.empty() || orch_->cycle > 0);
+    const auto team = dashTeam();
+
+    requests = dashRequests();
+
+    if (shown) {
+        auto& o = *orch_;
+        DashWork w;
+        w.key = kOrchKey + orchProject_;
+        w.project = orchProject_;
+        w.name = proj->name;
+        int active = 0;
+        for (ws::Folder* a : proj->agents()) active += agentView(a->name).working;
+        w.info = "étape " + std::to_string(o.cycle) +
+                 (o.settings.maxCycles > 0 ? "/" + std::to_string(o.settings.maxCycles) : std::string());
+        if (active) w.info += " · " + std::to_string(active) + (active > 1 ? " actifs" : " actif");
+        w.state = claude::orchStateLabel(o.state);
+        const bool waits = o.state == claude::OrchState::WaitingHuman || o.state == claude::OrchState::Paused ||
+                           o.state == claude::OrchState::UsagePause;
+        w.tone = waits ? 2 : o.running() ? 1 : o.state == claude::OrchState::Finished ? 3 : 0;
+        w.icon = o.state == claude::OrchState::WaitingHuman ? "?" : waits ? "‖" : o.running() ? "▶" : "✓";
+        if (o.budgetFraction() >= 0) w.tail = "budget " + std::to_string((int)(o.budgetFraction() * 100 + 0.5)) + " %";
+        works.push_back(std::move(w));
+    }
+    for (auto& s : dashSaved_) {
+        if (shown && s.path == orchProject_) continue;
+        DashWork w;
+        w.key = kOrchKey + s.path;
+        w.project = s.path;
+        w.name = s.name;
+        w.info = "étape " + std::to_string(s.cycle) + (s.maxCycles > 0 ? "/" + std::to_string(s.maxCycles) : std::string());
+        w.state = s.state;
+        w.tone = s.waiting ? 2 : 0;
+        w.icon = s.waiting ? "?" : "·";
+        works.push_back(std::move(w));
+    }
+
+    std::vector<std::pair<int, DashWork>> convs;
+    for (auto& oc : open_) {
+        auto& s = *oc->session;
+        if (team.count(s.localId) && shown) continue;  // montrées avec leur orchestration
+        if (oc->hiddenTab) continue;
+        const CardState st = cardState(s);
+        ws::Folder* f = folderOf(*oc);
+        DashWork w;
+        w.key = s.localId;
+        w.convId = s.localId;
+        w.name = f && !f->name.empty() ? f->name : std::string("Non classée");
+        w.info = s.title;
+        w.state = stateText(st);
+        w.tone = st == CardState::Attention ? 2
+                 : st == CardState::Working || st == CardState::Starting ? 1
+                 : st == CardState::Ready                                ? 3
+                 : st == CardState::Failed                               ? 4
+                                                                         : 0;
+        w.icon = w.tone == 2 ? "⚠" : w.tone == 1 ? "▶" : w.tone == 3 ? "✓" : w.tone == 4 ? "✗" : "·";
+        w.tail = w.tone == 1 ? "travaille " + util::humanDuration((int64_t)(now_ - s.turnStartTime))
+                 : w.tone == 2 ? "attend"
+                 : w.tone == 3 ? "prêt"
+                 : w.tone == 4 ? "erreur"
+                               : "en veille";
+        convs.emplace_back(statePriority(st), std::move(w));
+    }
+    std::stable_sort(convs.begin(), convs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (auto& c : convs) works.push_back(std::move(c.second));
+}
+
+void App::dashReadSaved() {
+    dashSaved_.clear();
+    dashSavedFor_ = orchProject_;
+    if (dashSince_ < 0) dashSince_ = settings_.dashSeenAt > 0 ? settings_.dashSeenAt : util::nowUnix();
+    for (auto& p : workspace_.projects()) {
+        std::string txt;
+        if (!util::readFile(p->path / "_orchestrateur.json", txt)) continue;
+        claude::Orchestrator o;
+        try {
+            o.fromJson(nlohmann::json::parse(txt));
+        } catch (const std::exception&) {
+            continue;
+        }
+        DashSaved s;
+        s.path = util::pathToUtf8(p->path);
+        s.name = p->name;
+        s.state = claude::orchStateLabel(o.state);
+        s.cycle = o.cycle;
+        s.maxCycles = o.settings.maxCycles;
+        s.waiting = o.state == claude::OrchState::WaitingHuman;
+        for (auto& e : o.log) {
+            if (e.time <= dashSince_) continue;
+            const LogOutcome out = logOutcome(e.text);
+            s.done += out == LogOutcome::Done;
+            s.failed += out == LogOutcome::Failed;
+        }
+        if (s.cycle > 0 || s.waiting) dashSaved_.push_back(std::move(s));
+    }
 }
 
 void App::drawDashboard(bool detached) {
     const auto& pal = ui::palette();
-    float fs = ImGui::GetFontSize();
-
-    // Raccourcis propres à la fenêtre détachée
+    const float fs = ImGui::GetFontSize();
     if (detached) {
         if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D, ImGuiInputFlags_RouteGlobal)) dash_->closeRequested = true;
         if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_1, ImGuiInputFlags_RouteGlobal)) SDL_RaiseWindow(window_);
     }
 
-    // --- En-tête : compteurs + usage ---
-    int nAttention = 0, nWorking = 0, nReady = 0;
-    for (auto& oc : open_) {
-        CardState st = cardState(*oc->session);
-        if (st == CardState::Attention) ++nAttention;
-        else if (st == CardState::Working || st == CardState::Starting) ++nWorking;
-        else if (st == CardState::Ready) ++nReady;
-    }
-    float rowY = ImGui::GetCursorPosY();
-    ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.35f);
-    ImGui::TextColored(pal.accent, "Conversations en cours");
-    float titleH = ImGui::GetItemRectSize().y;
-    ImGui::PopFont();
-    float midY = rowY + (titleH - ImGui::GetTextLineHeight()) * 0.5f;
-    // Compteurs : seulement ceux qui valent quelque chose (« 0 en cours » n'apprend rien)
-    bool firstBadge = true;
-    auto counter = [&](int n, const char* what, const ImVec4& c) {
-        if (n <= 0) return;
-        ImGui::SameLine(0, firstBadge ? fs : -1.0f);
-        ImGui::SetCursorPosY(midY);
-        ui::badge((std::to_string(n) + " " + what).c_str(), c);
-        firstBadge = false;
-    };
-    counter(nWorking, "en cours", pal.accent);
-    counter(nAttention, nAttention > 1 ? "attendent votre décision" : "attend votre décision", pal.warn);
-    counter(nReady, nReady > 1 ? "prêtes" : "prête", pal.ok);
-    if (firstBadge) {
-        ImGui::SameLine(0, fs);
-        ImGui::SetCursorPosY(midY);
-        ImGui::TextDisabled("rien en cours");
-    }
+    // Le disque n'est relu qu'à l'arrivée sur la page ou au changement d'orchestration affichée.
+    const int frameNo = ImGui::GetFrameCount();
+    const bool arrived = detached ? dashLastFrame_ < 0 : frameNo - dashLastFrame_ > 1;
+    if (arrived || dashSavedFor_ != orchProject_) dashReadSaved();
+    dashLastFrame_ = frameNo;
 
-    // Usage compact à droite
-    {
-        // Mini-anneaux « 5 h 47 % · semaine 54 % », comme dans la barre de menu
-        std::vector<const claude::RateWindow*> ws;
-        std::vector<std::string> texts;
-        float totalW = 0;
-        const float lh = ImGui::GetTextLineHeight();
-        // Clé API en service : crédit / dépenses à la place des quotas de l'abonnement
-        if (apiBilling()) {
-            float w = lh + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(("Clé API " + apiMenuText()).c_str()).x;
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + fs, ImGui::GetWindowContentRegionMax().x - w));
-            ImGui::SetCursorPosY(midY);
-            ImGui::TextDisabled("Clé API");
-            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-            drawApiMenuRing();
+    std::vector<DashRequest> requests;
+    std::vector<DashWork> works;
+    dashCollect(requests, works);
+    std::vector<std::string> keys;
+    for (auto& r : requests) keys.push_back(r.key);
+    // Demande choisie réglée ailleurs : le dire, sauf au retour sur la page (on vient d'y répondre soi-même).
+    if (dashQueue_.sync(keys, now_, util::nowUnix()) && !arrived) dashLostUntil_ = now_ + 5;
+    const std::string& sel = dashQueue_.selected();
+    const bool onRequest = dashQueue_.has(sel);
+    if (!onRequest && std::none_of(works.begin(), works.end(), [&](const DashWork& w) { return w.key == sel; }))
+        dashQueue_.select(!requests.empty() ? dashQueue_.keys().front() : works.empty() ? std::string() : works.front().key);
+
+    // --- Bandeau : depuis le dernier passage, puis « Déléguer » ---
+    std::string news;
+    if (!dashNewsHidden_)
+        for (auto& s : dashSaved_) {
+            const std::string t = newsText(s.name, s.done, s.failed, s.waiting);
+            if (!t.empty()) news += (news.empty() ? "" : " · ") + t;
         }
+    ImGui::AlignTextToFramePadding();
+    if (!news.empty()) {
+        const std::string line = sinceLabel(dashSince_, util::nowUnix()) + " : " + news;
+        dimWrapped(line);
+        // Boutons à la suite du texte s'il tient sur la ligne avec eux.
+        const float buttons = ui::buttonWidth("Voir") + ui::buttonWidth("Masquer") + ui::buttonWidth("Déléguer") + fs * 2;
+        if (ImGui::CalcTextSize(line.c_str()).x + buttons < ImGui::GetContentRegionAvail().x) ImGui::SameLine(0, fs);
+        if (ui::chip(dashFeed_ ? "Fermer l'activité" : "Voir", &pal.link)) dashFeed_ = !dashFeed_;
+        ImGui::SameLine();
+        if (ui::chip("Masquer", &pal.dim)) {
+            dashNewsHidden_ = true;
+            settings_.dashSeenAt = util::nowUnix();
+        }
+    } else if (ui::chip(dashFeed_ ? "Fermer l'activité" : "Activité", &pal.dim))
+        dashFeed_ = !dashFeed_;
+    ui::sameLineIfFits(ui::buttonWidth("Déléguer"));
+    const bool mainAction = !dashQueue_.has(dashQueue_.selected());  // un seul bouton plein à la fois
+    if (mainAction) ui::pushAccentButton();
+    if (ImGui::Button("Déléguer")) {
+        openDelegateForm(detached, works);
+    }
+    if (mainAction) ui::popAccentButton();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Confier un objectif à une équipe d'agents%s",
+                          orch_ && orch_->running() && orchProjectFolder()
+                              ? ("\nEn cours : " + orchProjectFolder()->name).c_str()
+                              : "");
+    if (detached)  // la fenêtre séparée n'a pas de barre d'état : usage du compte
         for (auto& w : usage_.windows)
-            if (!apiBilling() && (w.name == "five_hour" || w.name == "seven_day")) {
-                char buf[48];
-                std::snprintf(buf, sizeof buf, "%s %d %%", w.name == "five_hour" ? "5 h" : "semaine",
-                              (int)(w.current(util::nowUnix()) * 100 + 0.5));
-                ws.push_back(&w);
-                texts.push_back(buf);
-                totalW += lh + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(buf).x + fs;
+            if (w.name == "five_hour" && !apiBilling()) {
+                ui::sameLineIfFits(fs * 6);
+                ImGui::TextDisabled("5 h %d %%", (int)(w.current(util::nowUnix()) * 100 + 0.5));
             }
-        if (!ws.empty()) {
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + fs, ImGui::GetWindowContentRegionMax().x - totalW));
-            for (size_t i = 0; i < ws.size(); ++i) {
-                ImGui::SetCursorPosY(midY);
-                ImGui::BeginGroup();
-                ui::miniRing((float)ws[i]->current(util::nowUnix()), lh * 0.85f, ws[i]->name.c_str());
-                ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-                ImGui::TextUnformatted(texts[i].c_str());
-                ImGui::EndGroup();
-                if (ImGui::IsItemHovered() && ws[i]->resetsAt)
-                    ImGui::SetTooltip("%s — repart à 0 dans %s", claude::windowLabel(ws[i]->name).c_str(),
-                                      util::humanDuration(ws[i]->resetsAt - util::nowUnix()).c_str());
-                if (ImGui::IsItemClicked()) showUsage_ = true;
-                ImGui::SameLine(0, fs);
+    ImGui::Separator();
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const bool narrow = avail.x < fs * 56;
+    float listH = avail.y;
+    if (narrow) {  // liste au-dessus, à la hauteur mesurée de son contenu, 60 % au plus
+        const float rowH = std::max(24.0f, ImGui::GetFrameHeight()) + ImGui::GetStyle().ItemSpacing.y;
+        listH = std::min(avail.y * 0.6f, dashListH_ > 0 ? dashListH_ : rowH * (requests.size() + works.size() + 3) + fs);
+    }
+    const float listW = narrow ? 0 : std::floor(avail.x * 0.48f);
+    ImGui::BeginChild("##list", ImVec2(listW, narrow ? listH : 0), ImGuiChildFlags_Borders);
+    drawDashList(requests, works, narrow);
+    const float listContent = std::ceil(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y);
+    if (narrow && listContent != dashListH_) dashListH_ = listContent, ui::anim::markBusy();
+    ImGui::EndChild();
+    if (!narrow) ImGui::SameLine();
+    ImGui::BeginChild("##detail", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    if (dashFeed_) drawActivityFeed();
+    else drawDashDetail(requests, works, detached);
+    ImGui::EndChild();
+    drawDelegateForm(detached);
+}
+
+void App::drawDashList(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool narrow) {
+    const auto& pal = ui::palette();
+    const float fs = ImGui::GetFontSize();
+    const float tabs = ui::buttonWidth("Tout") + ui::buttonWidth("Actifs") + ImGui::GetStyle().ItemSpacing.x * 2;
+    ImGui::SetNextItemWidth(std::max(fs * 8, ImGui::GetContentRegionAvail().x - tabs));
+    ImGui::InputTextWithHint("##filter", "Filtrer…", &dashSearch_);
+    const char* filters[] = {"Tout", "Actifs"};
+    ui::sameLineIfFits(tabs - ImGui::GetStyle().ItemSpacing.x);
+    ui::segmented("##dashfilter", &dashFilter_, filters, 2);
+    dashFilter_ = std::clamp(dashFilter_, 0, 1);
+
+    auto matches = [&](const std::string& a, const std::string& b) {
+        return dashSearch_.empty() || util::containsInsensitive(a + " " + b, dashSearch_);
+    };
+    std::vector<std::string> visible;  // pour les flèches
+
+    // Les demandes, dans leur ordre d'arrivée
+    if (!requests.empty()) {
+        ImGui::TextColored(pal.warn, "À TRAITER %d", (int)requests.size());
+        for (auto& key : dashQueue_.keys())
+            for (auto& r : requests) {
+                if (r.key != key || !matches(r.who, r.what)) continue;
+                visible.push_back(key);
+                if (dashRow(key, dashQueue_.selected() == key, r.question ? "?" : "⚠", r.question ? pal.link : pal.warn,
+                            r.who, r.what, waited(dashQueue_.since(key))))
+                    dashQueue_.select(key), dashFeed_ = false;
             }
-            ImGui::NewLine();
-        }
+        ImGui::Spacing();
     }
 
-    // --- Barre d'outils ---
-    // Barre d'outils : nouvelle conversation, filtre, puis actions secondaires en puces
-    if (ui::chip("+ Nouvelle conversation", &pal.link)) {
+    int shown = 0;
+    for (auto& w : works) shown += dashFilter_ == 0 || w.tone == 1 || w.tone == 2;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("TRAVAUX %d", shown);
+    ui::sameLineIfFits(ui::buttonWidth("+ Conversation"));
+    if (ui::chip("+ Conversation", &pal.link)) {
+        const int page = page_;
         OpenConversation* oc = newConversation(nullptr);
-        oc->focusDashDraft = true;
+        page_ = page;
+        if (oc) oc->focusDashDraft = true, dashQueue_.select(oc->session->localId), dashFeed_ = false;
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Créée dans le dossier sélectionné du panneau Projets (ou « Divers »)");
-    {
-        const char* filters[] = {"Toutes", "Actives", "À traiter"};
-        ui::sameLineIfFits(fs * 14);
-        ui::segmented("##dashfilter", &dashFilter_, filters, 3);
-    }
-    if (nWorking > 0) {
+    bool busy = false;
+    for (auto& oc : open_) busy |= oc->session->state == SessionState::Busy;
+    if (busy) {
         ui::sameLineIfFits(ui::buttonWidth("Tout interrompre"));
         if (ui::chip("Tout interrompre", &pal.err))
             for (auto& oc : open_)
                 if (oc->session->state == SessionState::Busy) oc->session->interrupt();
     }
-    {
-        const char* winLabel = detached ? "Rattacher à la fenêtre principale" : "⧉ Fenêtre séparée";
-        ui::sameLineIfFits(ui::buttonWidth(winLabel));
-        if (ui::chip(winLabel, &pal.dim)) {
-            if (detached) dash_->closeRequested = true;
-            else openDashboardWindow();
+
+    std::string open;  // ligne à ouvrir (double-clic ou Entrée), traitée après le parcours
+    for (auto& w : works) {
+        if (dashFilter_ == 1 && w.tone != 1 && w.tone != 2) continue;
+        if (!matches(w.name, w.info)) continue;
+        visible.push_back(w.key);
+        const bool orch = !w.project.empty();
+        // Étroit : le budget passe dans le détail ; l'état et le projet restent.
+        const std::string info = orch ? w.info + " · " + w.state : w.info;
+        const std::string tail = orch && narrow ? std::string() : w.tail;
+        if (dashRow(w.key, dashQueue_.selected() == w.key, w.icon, toneColor(w.tone), w.name, info, tail)) {
+            dashQueue_.select(w.key), dashFeed_ = false;
+            if (ImGui::IsMouseDoubleClicked(0)) open = w.key;
         }
-        if (!detached && ImGui::IsItemHovered()) ImGui::SetTooltip("Ouvrir le tableau de bord dans sa propre fenêtre (deuxième écran)");
     }
-    ImGui::Separator();
+    if (works.empty() && requests.empty()) dimWrapped("Aucun travail en cours.");
 
-    // --- Disposition : cartes + fil d'activité ---
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    bool side = avail.x > fs * 52;
-    float feedW = side ? std::clamp(avail.x * 0.28f, fs * 18, fs * 30) : avail.x;
-    float feedH = side ? avail.y : std::max(fs * 8, avail.y * 0.3f);
-    ImVec2 cardsSize = side ? ImVec2(avail.x - feedW - ImGui::GetStyle().ItemSpacing.x, avail.y)
-                            : ImVec2(avail.x, avail.y - feedH - ImGui::GetStyle().ItemSpacing.y);
-
-    ImGui::BeginChild("##cards", cardsSize);
-    bool hero = orch_ && orchProjectFolder() &&
-                (orch_->state != claude::OrchState::Idle || !orch_->brainConvId.empty() || orch_->cycle > 0);
-    std::set<std::string> teamConvs;
-    if (hero) {
-        drawOrchestrationHero(detached);
-        teamConvs.insert(orch_->brainConvId);
-        for (auto& [agent, id] : orch_->agentConv) teamConvs.insert(id);
-        ImGui::Spacing();
-        ImGui::SeparatorText("Autres conversations");
+    // Clavier : flèches pour choisir, Entrée pour ouvrir (jamais pendant une saisie).
+    const ImGuiIO& io = ImGui::GetIO();
+    if (!io.WantTextInput && !visible.empty() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        const int step = ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? -1 : 0;
+        if (step) {
+            auto it = std::find(visible.begin(), visible.end(), dashQueue_.selected());
+            const int n = (int)visible.size();
+            const int i = it == visible.end() ? 0 : (int)(it - visible.begin()) + step;
+            dashQueue_.select(visible[std::clamp(i, 0, n - 1)]);
+            dashFeed_ = false;
+        }
+        if (!io.KeyCtrl && !io.KeySuper && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) open = dashQueue_.selected();
     }
-    if (open_.empty()) {
-        ImGui::Dummy(ImVec2(0, fs));
-        ImGui::TextColored(pal.dim, "Aucune conversation ouverte.");
-        ImGui::TextWrapped("Le tableau de bord montre toutes les conversations ouvertes dans des onglets. Ouvrez-en "
-                           "depuis le panneau Projets (double-clic), ou créez-en une avec le bouton ci-dessus : vous "
-                           "pourrez lancer plusieurs tâches en parallèle et les suivre d'ici.");
-    }
-    // Tri : ce qui demande votre attention d'abord.
-    std::vector<int> order;
-    for (int i = 0; i < (int)open_.size(); ++i) {
-        if (teamConvs.count(open_[i]->session->localId)) continue;  // affichées dans la carte d'orchestration
-        CardState st = cardState(*open_[i]->session);
-        if (dashFilter_ == 1 && st != CardState::Working && st != CardState::Starting && st != CardState::Attention) continue;
-        if (dashFilter_ == 2 && st != CardState::Attention && st != CardState::Ready && st != CardState::Failed) continue;
-        order.push_back(i);
-    }
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-        return statePriority(cardState(*open_[a]->session)) < statePriority(cardState(*open_[b]->session));
-    });
-    if (!open_.empty() && order.empty())
-        ImGui::TextDisabled(hero ? "Aucune autre conversation ouverte." : "Rien à afficher avec ce filtre.");
-    float minCardW = fs * 23;
-    float innerW = ImGui::GetContentRegionAvail().x;
-    int cols = std::max(1, (int)((innerW + ImGui::GetStyle().ItemSpacing.x) / (minCardW + ImGui::GetStyle().ItemSpacing.x)));
-    cols = std::min(cols, std::max(1, (int)order.size()));
-    float cardW = (innerW - ImGui::GetStyle().ItemSpacing.x * (cols - 1)) / cols;
-    float cardH = hero ? fs * 17 : std::max(fs * 17, std::min(fs * 24, (cardsSize.y - ImGui::GetStyle().ItemSpacing.y) / 2));
-    for (size_t k = 0; k < order.size(); ++k) {
-        if (k % cols != 0) ImGui::SameLine();
-        drawDashboardCard(*open_[order[k]], order[k], cardW, cardH);
-    }
-    ImGui::EndChild();
-
-    if (side) ImGui::SameLine();
-    ImGui::BeginChild("##feed", ImVec2(feedW, feedH), ImGuiChildFlags_Borders);
-    drawActivityFeed();
-    ImGui::EndChild();
+    for (int i = 0; !open.empty() && i < (int)open_.size(); ++i)
+        if (open_[i]->session->localId == open) {
+            focusConversation(i);
+            break;
+        }
 }
 
-// Carte d'orchestration : le chef de projet automatique et son équipe, en tête du tableau de bord.
-void App::drawOrchestrationHero(bool detached) {
+void App::drawDashDetail(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool detached) {
+    const std::string sel = dashQueue_.selected();
+    if (now_ < dashLostUntil_) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(ui::palette().warn, "La demande choisie n'attend plus : rien n'a été envoyé.");
+        ImGui::PopTextWrapPos();
+    }
+    for (auto& r : requests)
+        if (r.key == sel) return drawDashRequest(r, requests, detached);
+    for (int i = 0; i < (int)open_.size(); ++i)
+        if (open_[i]->session->localId == sel) return drawDashConversation(*open_[i], i);
+    for (auto& w : works)
+        if (w.key == sel) return drawDashOrchestration(w, detached);
+
+    heading(fontBold, "Rien en attente");
+    dimWrapped("Lancez un travail : il apparaîtra dans la liste, avec ses demandes en tête.");
+    if (ui::chip("Demander à Claude", &ui::palette().link)) {
+        const int page = page_;
+        OpenConversation* oc = newConversation(nullptr);
+        page_ = page;
+        if (oc) oc->focusDashDraft = true, dashQueue_.select(oc->session->localId);
+    }
+    ui::sameLineIfFits(ui::buttonWidth("Voir un exemple"));
+    if (ui::chip("Voir un exemple", &ui::palette().link)) createExampleProject();
+}
+
+void App::drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& requests, bool detached) {
     const auto& pal = ui::palette();
-    auto& o = *orch_;
-    ws::Folder* proj = orchProjectFolder();
-    float fs = ImGui::GetFontSize();
-    bool question = o.state == claude::OrchState::WaitingHuman;
-    bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
-    ImVec4 sc = question ? pal.warn
-                : paused ? pal.warn
-                : o.state == claude::OrchState::Finished ? pal.ok
-                : o.running() ? pal.accent
-                              : pal.dim;
-    auto goPage = [&](bool discussion) {
-        if (detached) SDL_RaiseWindow(window_);
-        openOrchestratorPage(discussion);
-    };
+    const bool inert = dashQueue_.inert(now_);
+    if (inert) ui::anim::markBusy();
+    ImGui::TextDisabled("attend depuis %s", waited(dashQueue_.since(r.key)).c_str());
+    int index = -1;
+    for (int i = 0; i < (int)open_.size(); ++i)
+        if (open_[i]->session->localId == r.convId) index = i;
 
-    ImGui::PushID("##orchhero");
-    float glow = (question || o.running()) && settings_.animations ? ui::anim::pulse(question ? 1.1f : 0.5f) : 0.0f;
-    if (glow > 0) ui::anim::markBusy();
-    ImVec4 border = sc;
-    border.w = 0.6f + 0.4f * glow;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(sc.x, sc.y, sc.z, 0.04f));
-    ImGui::PushStyleColor(ImGuiCol_Border, border);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ImGui::GetStyle().FrameRounding + 3);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    ImGui::BeginChild("##hero", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
-
-    // Ligne 1 : identité + état + actions
-    ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.25f);
-    ImGui::TextColored(pal.accent, "Orchestration");
-    ImGui::SameLine();
-    ImGui::TextUnformatted(proj ? ("— " + proj->name).c_str() : "");
-    ImGui::PopFont();
-    ImGui::SameLine(0, fs);
-    if (o.state == claude::OrchState::Thinking || o.state == claude::OrchState::Working) {
-        ui::spinner((float)now_, sc);
-        ImGui::SameLine();
-    }
-    ui::badge(o.brainPaused() ? "En pause jusqu'à la prochaine session" : claude::orchStateLabel(o.state), sc);
-    ImGui::SameLine();
-    ImGui::TextDisabled("cycle %d%s", o.cycle, o.settings.maxCycles > 0 ? (" / " + std::to_string(o.settings.maxCycles)).c_str() : "");
-    {
-        float bw = ImGui::CalcTextSize("Ouvrir l'orchestrateur").x + ImGui::CalcTextSize("Reprendre").x +
-                   ImGui::GetStyle().FramePadding.x * 4 + ImGui::GetStyle().ItemSpacing.x + 8;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - bw));
-        if (o.running() && !question) {
-            if (ImGui::SmallButton("Pause")) {
-                o.pause("mise en pause depuis le tableau de bord");
-                saveOrchestrator();
+    ImGui::BeginDisabled(inert);
+    if (r.convId.empty()) {  // question du chef de projet : son formulaire
+        heading(fontBold, r.who);
+        drawOrchestratorQuestion();
+    } else if (index >= 0) {
+        OpenConversation& oc = *open_[index];
+        auto& perms = oc.session->permissions;
+        auto find = [&] {
+            return std::find_if(perms.begin(), perms.end(),
+                                [&](const claude::PermissionRequest& p) { return p.requestId == r.requestId; });
+        };
+        auto it = find();
+        if (it != perms.end()) {
+            const claude::PermissionRequest p = *it;  // copie : répondre la retire
+            // Question : 1 à 9 cochent, Ctrl+Entrée envoie.
+            const ImGuiIO& io = ImGui::GetIO();
+            const auto qs = p.isQuestion ? p.input.value("questions", nlohmann::json::array()) : nlohmann::json::array();
+            if (p.isQuestion && !inert && !io.WantTextInput && !delegate_.open) {
+                if (!qs.empty() && !io.KeyCtrl && !io.KeySuper && !io.KeyAlt) {
+                    const auto options = qs[0].value("options", nlohmann::json::array());
+                    for (int k = 0; k < (int)options.size() && k < 9; ++k)
+                        if (ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_1 + k), false) ||
+                            ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_Keypad1 + k), false)) {
+                            const std::string q = qs[0].value("question", std::string());
+                            const std::string label = options[k].value("label", std::string());
+                            std::string& ans = oc.answers[q];
+                            if (!qs[0].value("multiSelect", false)) ans = label, oc.otherAnswers[q].clear();
+                            else {  // cocher / décocher
+                                auto v = util::split(ans, '\x1f');
+                                const bool had = std::find(v.begin(), v.end(), label) != v.end();
+                                ans.clear();
+                                for (auto& x : v)
+                                    if (!x.empty() && x != label) ans += (ans.empty() ? "" : "\x1f") + x;
+                                if (!had) ans += (ans.empty() ? "" : "\x1f") + label;
+                            }
+                        }
+                }
+                bool complete = !qs.empty();
+                for (auto& q : qs) {
+                    const std::string text = q.value("question", std::string());
+                    complete &= !oc.answers[text].empty() || !util::trim(oc.otherAnswers[text]).empty();
+                }
+                if (complete && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Enter, ImGuiInputFlags_RouteGlobal))
+                    sendQuestionAnswers(oc, p);
             }
-            ImGui::SameLine();
-        } else if (paused) {
-            if (ImGui::SmallButton("Reprendre")) orchestratorResume();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reprend l'orchestration là où elle s'était arrêtée.");
-            ImGui::SameLine();
-        }
-        if (ui::chip("Ouvrir l'orchestrateur", &pal.link)) goPage(false);
-    }
-
-    // Ligne 2 : budget + dernière décision
-    {
-        double f = o.budgetFraction();
-        ImGui::TextDisabled(o.subscription ? "Budget (abonnement)" : "Budget");
-        ImGui::SameLine();
-        std::string label = o.budgetLabel();
-        std::string unit;
-        if (size_t p = label.find(" de la session"); p != std::string::npos) unit = label.substr(p + 1), label = label.substr(0, p);
-        float barW = ImGui::CalcTextSize(label.c_str()).x + fs * 4;
-        if (f >= 0) {
-            ImGui::TextUnformatted(label.c_str());
-            ImGui::SameLine();
-            float y = ImGui::GetCursorPosY();
-            ImGui::SetCursorPosY(y + ImGui::GetTextLineHeight() * 0.2f);
-            drawBudgetGauge(f, o.tolerance(), barW, ImGui::GetTextLineHeight() * 0.6f);
-        }
-        else ImGui::TextDisabled("%s (sans limite)", label.c_str());
-        if (!unit.empty()) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("%s", unit.c_str());
-        }
-        if (!o.log.empty()) {
-            ImGui::SameLine(0, fs);
-            ImGui::TextDisabled("Dernier événement :");
-            ImGui::SameLine();
-            // Tronqué à la largeur restante (une seule ligne)
-            std::string ev = o.log.back().text;
-            float room = ImGui::GetContentRegionAvail().x - 8;
-            while (ev.size() > 8 && ImGui::CalcTextSize(ev.c_str()).x > room) ev = util::truncateUtf8(ev, ev.size() - 6);
-            ImGui::TextUnformatted(ev.c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", o.log.back().text.c_str());
+            if (find() != perms.end()) {
+                drawPendingRequest(oc, p, r.who, true);
+                if (p.isQuestion) {
+#ifdef __APPLE__
+                    ImGui::TextDisabled("1 à 9 : choisir · ⌘Entrée : envoyer");
+#else
+                    ImGui::TextDisabled("1 à 9 : choisir · Ctrl+Entrée : envoyer");
+#endif
+                }
+            }
+            if (find() == perms.end()) dashQueue_.answered(r.key, now_);
         }
     }
-    if (paused && !o.pauseReason.empty()) ImGui::TextColored(pal.warn, "En pause : %s", util::truncateUtf8(o.pauseReasonAt(util::nowUnix()), 160).c_str());
+    ImGui::EndDisabled();
 
-    // Question en attente
-    if (question) {
-        ImGui::Spacing();
-        std::string q = o.questions.empty() ? util::firstLine(o.humanQuestion, 160) : o.questions[0].title;
-        if (o.questions.size() > 1) q += "  (+" + std::to_string(o.questions.size() - 1) + " autre(s))";
-        ImGui::TextColored(pal.warn, "❓ %s", q.c_str());
+    ImGui::Separator();
+    const std::string next = dashQueue_.next(r.key);
+    for (auto& n : requests)
+        if (n.key == next) {
+            ImGui::AlignTextToFramePadding();
+            dimWrapped("Ensuite : " + n.who);
+            ui::sameLineIfFits(ui::buttonWidth("Passer"));
+            if (ui::chip("Passer", &pal.dim)) dashQueue_.skip(now_);
+            ui::sameLineIfFits(ui::buttonWidth("Ouvrir"));
+        }
+    if (ui::chip("Ouvrir", &pal.link)) {
+        if (detached) SDL_RaiseWindow(window_);
+        if (index >= 0) focusConversation(index);
+        else openOrchestratorPage(true);
+    }
+}
+
+void App::drawDashOrchestration(const DashWork& w, bool detached) {
+    const auto& pal = ui::palette();
+    const bool loaded = orch_ && w.project == orchProject_;
+    heading(fontBold, "Orchestration — " + w.name);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(toneColor(w.tone), "%s", w.state.c_str());
+    ImGui::PopTextWrapPos();
+    dimWrapped(w.info);
+    auto goPage = [&] {
+        if (detached) SDL_RaiseWindow(window_);
+        openOrchestratorPage(false);
+    };
+    if (!loaded) {
+        const bool blocked = orch_ && orch_->running() && orchProjectFolder();
+        ImGui::BeginDisabled(blocked);
+        if (ui::chip("Ouvrir", &pal.link))
+            for (auto& p : workspace_.projects())
+                if (util::pathToUtf8(p->path) == w.project) {
+                    loadOrchestrator(p.get());
+                    goPage();
+                    break;
+                }
+        ImGui::EndDisabled();
+        if (blocked) dimWrapped("Une seule orchestration à la fois : « " + orchProjectFolder()->name + " » est en cours.");
+        return;
+    }
+    auto& o = *orch_;
+    const bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
+    if (ui::chip("Ouvrir", &pal.link)) goPage();
+    if (o.running() && o.state != claude::OrchState::WaitingHuman && !paused) {
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button, pal.warn);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.06f, 0.02f, 1));
-        if (ImGui::SmallButton("Répondre")) goPage(false);
-        ImGui::PopStyleColor(2);
+        if (ui::chip("Pause", &pal.dim)) {
+            o.pause("mise en pause depuis le tableau de bord");
+            saveOrchestrator();
+        }
+    } else if (paused) {
+        ImGui::SameLine();
+        if (ui::chip("Reprendre", &pal.link)) orchestratorResume();
+    }
+    dimWrapped("Budget : " + o.budgetLabel());
+    if (o.budgetFraction() >= 0)
+        drawBudgetGauge(o.budgetFraction(), o.tolerance(), std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 18),
+                        ImGui::GetTextLineHeight() * 0.5f);
+    if (paused && !o.pauseReason.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(pal.warn, "En pause : %s", o.pauseReasonAt(util::nowUnix()).c_str());
+        ImGui::PopTextWrapPos();
     }
     if (o.state == claude::OrchState::Finished && !o.finalSummary.empty()) {
-        std::string sum = util::firstLine(o.finalSummary, 160);
-        util::replaceAll(sum, "**", "");  // marques de gras du Markdown
-        ImGui::TextColored(pal.ok, "✓ %s", sum.c_str());
+        std::string sum = util::firstLine(o.finalSummary, 240);
+        util::replaceAll(sum, "**", "");
+        dimWrapped("✓ " + sum);
     }
-
-    // L'équipe
+    if (!o.log.empty()) dimWrapped("Dernier événement : " + o.log.back().text);
     ImGui::Spacing();
-    int working = 0, waiting = 0, done = 0;
-    if (proj)
-        for (ws::Folder* ch : proj->agents()) {
-            AgentView v = agentView(ch->name);
-            working += v.working;
-            waiting += v.attention;
-            done += v.task && v.task->done && !v.task->failed;
-        }
-    std::string team = "Équipe — " + std::to_string(proj ? proj->agents().size() : 0) + " agents";
-    if (working) team += " · " + std::to_string(working) + " au travail";
-    if (waiting) team += " · " + std::to_string(waiting) + " vous attendent";
-    if (done) team += " · " + std::to_string(done) + " terminé(s) ce cycle";
-    ImGui::TextDisabled("%s", team.c_str());
     drawOrchestratorTeam(true);
-    ImGui::EndChild();
-    ImGui::PopID();
 }
 
-void App::drawDashboardCard(OpenConversation& oc, int index, float width, float height) {
+void App::drawDashConversation(OpenConversation& oc, int index) {
     auto& s = *oc.session;
     const auto& pal = ui::palette();
-    CardState st = cardState(s);
-    ImVec4 sc = stateColor(st);
-    bool strong = st == CardState::Attention || st == CardState::Working || st == CardState::Failed;
-
+    const CardState st = cardState(s);
     ImGui::PushID(s.localId.c_str());
-    // Halo lumineux qui respire autour des cartes qui travaillent ou vous attendent
-    float glow = 0;
-    if (strong && settings_.glowEffects && settings_.animations)
-        glow = ui::anim::pulse(st == CardState::Attention ? 1.1f : 0.6f, (float)index);
-    {
-        ImVec2 p0 = ImGui::GetCursorScreenPos();
-        ImVec2 p1(p0.x + width, p0.y + height);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        for (int k = 1; k <= 5 && glow > 0; ++k) {
-            float e = k * 2.0f;
-            dl->AddRect(ImVec2(p0.x - e, p0.y - e), ImVec2(p1.x + e, p1.y + e), ui::col(sc, (0.16f - k * 0.028f) * (0.35f + 0.65f * glow)),
-                        8.0f + e, 0, 2.0f);
-        }
-    }
-    ImVec4 border = sc;
-    if (glow > 0) border.w = 0.55f + 0.45f * glow;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.cardBg);
-    ImGui::PushStyleColor(ImGuiCol_Border, strong ? border : ImGui::GetStyleColorVec4(ImGuiCol_Border));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, strong ? 2.0f : 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
-    ImGui::BeginChild("##card", ImVec2(width, height), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
-
-    // --- Ligne 1 : état + titre + actions ---
-    const bool busyCard = s.state == SessionState::Busy;
-    float btnW = ui::buttonWidth("Ouvrir") + (busyCard ? ui::buttonWidth("Arrêter") + ImGui::GetStyle().ItemSpacing.x : 0.0f) + 8;
-    ImGui::TextColored(sc, "●");
-    ImGui::SameLine();
-    ImGui::PushFont(fontBold, 0.0f);
-    float titleW = ImGui::GetContentRegionAvail().x - btnW;
-    std::string title = s.title;
-    while (title.size() > 4 && ImGui::CalcTextSize(title.c_str()).x > titleW) title = util::truncateUtf8(title, title.size() - 4);
-    ImGui::TextUnformatted(title.c_str());
-    ImGui::PopFont();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n(double-clic : ouvrir dans le cockpit)", s.title.c_str());
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) focusConversation(index);
-    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - btnW + 8));
-    if (ui::chip("Ouvrir", &pal.link)) focusConversation(index);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Afficher dans le cockpit (fenêtre principale)");
-    if (busyCard) {  // seulement pendant un tour : rien à arrêter sinon
-        ImGui::SameLine();
-        if (ui::chip("Arrêter", &pal.err)) s.interrupt();
-    }
-
-    // --- Ligne 2 : état détaillé ---
-    std::string stLine = stateText(st);
+    heading(fontBold, s.title);
+    std::string state = stateText(st);
     if (st == CardState::Working || st == CardState::Starting)
-        stLine += " · " + util::humanDuration((int64_t)(now_ - s.turnStartTime));
-    ImGui::TextColored(sc, "%s", stLine.c_str());
-    if (st == CardState::Working && !s.statusText.empty()) {
+        state += " · " + util::humanDuration((int64_t)(now_ - s.turnStartTime));
+    ImGui::TextColored(stateColor(st), "%s", state.c_str());
+    ws::Folder* f = folderOf(oc);
+    std::string info = f ? f->displayPath() : "Non classée";
+    info += "  ·  " + (!s.activeModel.empty() ? s.activeModel : s.config.model.empty() ? std::string("défaut") : s.config.model);
+    if (s.stats.contextWindow > 0)
+        info += "  ·  contexte " + std::to_string((int)(100.0 * s.stats.contextTokens / s.stats.contextWindow)) + " %";
+    info += "  ·  " + util::formatUsd(s.stats.costUsd);
+    dimWrapped(info);
+    if (ui::chip("Ouvrir", &pal.link)) focusConversation(index);
+    if (s.state == SessionState::Busy) {
         ImGui::SameLine();
-        ImGui::TextDisabled("— %s", util::truncateUtf8(s.statusText, 60).c_str());
+        if (ui::chip("Interrompre", &pal.err)) s.interrupt();
     }
-    // --- Ligne 3 : emplacement + modèle + contexte + coût ---
-    {
-        ws::Folder* f = folderOf(oc);
-        std::string info = f ? f->displayPath() : "Non classée";
-        std::string model = !s.activeModel.empty() ? s.activeModel : s.config.model.empty() ? "défaut" : s.config.model;
-        info += "  ·  " + model;
-        if (s.stats.contextWindow > 0)
-            info += "  ·  contexte " + std::to_string((int)(100.0 * s.stats.contextTokens / s.stats.contextWindow)) + " %";
-        info += "  ·  " + util::formatUsd(s.stats.costUsd);
-        ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
-        ImGui::TextUnformatted(util::truncateUtf8(info, 140).c_str());
-        ImGui::PopStyleColor();
-    }
-
-    // --- Zone basse réservée : autorisation ou réponse rapide ---
-    float lineH = ImGui::GetFrameHeightWithSpacing();
-    float bottomH = !s.permissions.empty() ? std::max(lineH * 4.0f, height * (s.permissions.front().isQuestion ? 0.76f : 0.62f)) : lineH * 2.3f;
-
-    // --- Corps défilant : progression, dernières actions, dernière réponse ---
-    ImGui::BeginChild("##body", ImVec2(0, -bottomH), ImGuiChildFlags_None);
-    TodoProgress tp = todoProgress(s);
-    if (tp.total > 0) {
-        std::string ov = std::to_string(tp.done) + " / " + std::to_string(tp.total) + " tâches";
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, tp.done == tp.total ? pal.ok : pal.accent);
-        ImGui::ProgressBar((float)tp.done / tp.total, ImVec2(-1, ImGui::GetTextLineHeight()), ov.c_str());
-        ImGui::PopStyleColor();
-        if (!tp.current.empty()) {
-            ImGui::TextColored(pal.warn, "◐");
-            ImGui::SameLine();
-            ImGui::TextWrapped("%s", tp.current.c_str());
-        }
-    }
-    // Dernières actions (outils)
-    std::vector<const claude::Entry*> tools;
-    for (auto it = s.entries.rbegin(); it != s.entries.rend() && tools.size() < 4; ++it) {
-        if (it->kind == EntryKind::User) break;  // seulement le tour en cours / dernier tour
-        if (it->kind == EntryKind::ToolUse && it->parentToolUseId.empty()) tools.push_back(&*it);
-    }
-    if (!tools.empty()) {
-        ImGui::TextDisabled("Dernières actions");
-        for (auto it = tools.rbegin(); it != tools.rend(); ++it) {
-            const claude::Entry* e = *it;
-            bool running = !e->toolDone && s.state == SessionState::Busy;
-            ImGui::TextColored(running ? pal.warn : e->toolError ? pal.err : e->toolDone ? pal.ok : pal.dim, "%s",
-                               running ? "◌" : e->toolError ? "✗" : e->toolDone ? "✓" : "·");
-            ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
-            ImGui::TextUnformatted(util::truncateUtf8(e->text, 90).c_str());
-            ImGui::PopStyleColor();
-        }
-    }
-    // Dernier message (réponse de Claude, ou le vôtre si Claude n'a pas encore répondu)
-    const claude::Entry* last = nullptr;
-    for (auto it = s.entries.rbegin(); it != s.entries.rend(); ++it) {
-        if (!it->parentToolUseId.empty()) continue;
-        if (it->kind == EntryKind::Assistant && !it->text.empty()) {
-            last = &*it;
-            break;
-        }
-        if (it->kind == EntryKind::User) {
-            last = &*it;
-            break;
-        }
-    }
-    if (last) {
-        ImGui::Dummy(ImVec2(0, 2));
-        ImGui::TextColored(last->kind == EntryKind::User ? pal.accent : pal.dim, "%s",
-                           last->kind == EntryKind::User ? "Votre dernier message" : (last->streaming ? "Claude écrit…" : "Dernière réponse"));
-        // Extrait lisible : sans les clôtures de blocs de code ni les marques de titre.
-        std::string txt;
-        for (auto& l : util::splitLines(last->text)) {
-            std::string t = util::trim(l);
-            if (util::startsWith(t, "```")) continue;
-            while (!t.empty() && t[0] == '#') t.erase(0, 1);
-            if (!txt.empty()) txt += '\n';
-            txt += util::trim(t).empty() ? std::string() : (l.size() && l[0] == '#' ? util::trim(t) : l);
-        }
-        // Pendant la rédaction on montre la fin, sinon le début.
-        if (last->streaming && txt.size() > 600) {
-            size_t cut = txt.size() - 600;
-            while (cut < txt.size() && ((unsigned char)txt[cut] & 0xC0) == 0x80) ++cut;
-            txt = "…" + txt.substr(cut);
-        } else {
-            txt = util::truncateUtf8(txt, 700);
-        }
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(txt.c_str());
-        ImGui::PopTextWrapPos();
-        if (last->streaming) ImGui::SetScrollHereY(1.0f);
-    } else if (s.entries.empty()) {
-        ImGui::TextDisabled("Conversation vide : écrivez votre premier message ci-dessous.");
-    }
-    ImGui::EndChild();
-
-    // --- Bas de carte ---
     ImGui::Separator();
-    if (!s.permissions.empty()) {
-        const claude::PermissionRequest p = s.permissions.front();  // copie : répondre la retire
-        ws::Folder* f = folderOf(oc);
-        ImGui::BeginChild("##request", ImVec2(0, 0));
-        drawPendingRequest(oc, p, f && !f->name.empty() ? f->name : std::string("Claude"));
-        if (ImGui::SmallButton("Ouvrir la conversation…")) focusConversation(index);
-        ImGui::EndChild();
-    } else {
-        float sendW = ImGui::CalcTextSize("Envoyer").x + ImGui::GetStyle().FramePadding.x * 2;
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - sendW - ImGui::GetStyle().ItemSpacing.x);
-        if (oc.focusDashDraft) {
-            ImGui::SetKeyboardFocusHere();
-            oc.focusDashDraft = false;
-        }
-        const char* hint = s.state == SessionState::Busy ? "Ajouter une consigne (mise en file)…" : "Réponse rapide… (Entrée)";
-        bool enter = ui::withMic("##quick", ImGui::CalcItemWidth(), [&](float w) {
-            ImGui::SetNextItemWidth(w);
-            return ImGui::InputTextWithHint("##quick", hint, &oc.dashDraft, ImGuiInputTextFlags_EnterReturnsTrue);
-        });
-        ImGui::SameLine();
-        bool click = ImGui::Button("Envoyer");
-        if ((enter || click) && !util::trim(oc.dashDraft).empty()) {
-            if (sendText(oc, oc.dashDraft)) oc.dashDraft.clear();
-            oc.focusDashDraft = enter;
-        }
-        // Rappel du dossier de travail quand la conversation n'a pas encore démarré
-        if (s.entries.empty()) ImGui::TextDisabled("%s", util::truncateUtf8(s.cwd, 80).c_str());
-        else if (st == CardState::Ready && !oc.meta.recap.empty()) ImGui::TextDisabled("Récap disponible (Inspecteur)");
+
+    ImGui::BeginChild("##body", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.3f));
+    const TodoProgress tp = todoProgress(s);
+    if (tp.total > 0) {
+        ImGui::TextDisabled("%d / %d tâches", tp.done, tp.total);
+        if (!tp.current.empty()) dimWrapped("◐ " + tp.current);
     }
+    const claude::Entry* last = nullptr;
+    for (auto it = s.entries.rbegin(); it != s.entries.rend() && !last; ++it)
+        if (it->parentToolUseId.empty() &&
+            (it->kind == EntryKind::User || (it->kind == EntryKind::Assistant && !it->text.empty())))
+            last = &*it;
+    if (last) {
+        ImGui::TextColored(last->kind == EntryKind::User ? pal.accent : pal.dim, "%s",
+                           last->kind == EntryKind::User ? "Votre dernier message"
+                           : last->streaming              ? "Claude écrit…"
+                                                          : "Dernière réponse");
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(util::truncateUtf8(last->text, 900).c_str());
+        ImGui::PopTextWrapPos();
+    } else
+        dimWrapped("Conversation vide : écrivez votre premier message ci-dessous.");
     ImGui::EndChild();
+
+    const float sendW = ui::buttonWidth("Envoyer") + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - sendW);
+    if (oc.focusDashDraft) {
+        ImGui::SetKeyboardFocusHere();
+        oc.focusDashDraft = false;
+    }
+    const char* hint = s.state == SessionState::Busy ? "Ajouter une consigne (mise en file)…" : "Message rapide… (Entrée)";
+    const bool enter = ui::withMic("##quick", ImGui::CalcItemWidth(), [&](float w) {
+        ImGui::SetNextItemWidth(w);
+        return ImGui::InputTextWithHint("##quick", hint, &oc.dashDraft, ImGuiInputTextFlags_EnterReturnsTrue);
+    });
+    ImGui::SameLine();
+    const bool click = ImGui::Button("Envoyer");
+    if ((enter || click) && !util::trim(oc.dashDraft).empty()) {
+        if (sendText(oc, oc.dashDraft)) oc.dashDraft.clear();
+        oc.focusDashDraft = enter;
+    }
     ImGui::PopID();
 }
 

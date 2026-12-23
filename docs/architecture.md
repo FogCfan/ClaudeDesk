@@ -261,10 +261,26 @@ accord au journal. Hors "ask", une AskUserQuestion d'agent est refusée avec `kA
 signaler au compte rendu).
 
 Ce qui reste en attente se règle sans ouvrir la conversation : zone « À traiter » en tête de la page Orchestrateur
-(`drawOrchestratorRequests`, sur `orchestrationConversations()`), et cartes du tableau de bord. Composant commun :
+(`drawOrchestratorRequests`, sur `orchestrationConversations()`), et détail du tableau de bord (avec raccourcis Alt+A/T/R et commande affichée). Composant commun :
 `App::drawPendingRequest` (PermissionPanel.cpp : autorisation, question, plan), réponse par `App::answerRequest` —
 toute nouvelle présentation appelle ces deux fonctions. Le signal d'attente d'un participant fait clignoter la page
 Orchestrateur, pas son onglet. Captures : `--panel orchestrator:demandes|dashboard:demandes` (demandes inventées).
+
+**Source unique** des demandes en attente : `app::listRequests` (DashModel, testé), alimentée par `App::dashRequests` —
+tableau de bord, compteur « ⚠ N » de la barre de titre et ligne « À vous » la lisent ; une ligne par demande, plus la
+question du chef de projet.
+
+**Ligne « À vous »** (`ui/RequestBar.cpp`) : sous la barre de menus, hauteur fixe, sur toutes les pages sauf le tableau
+de bord. `barRequests` écarte ce qui est déjà sous les yeux (conversation affichée ; page Orchestrateur). Réponse sur la
+ligne (autorisation, choix court unique) ou volet « Voir », par identifiant ; boutons inertes 0,6 s après un changement
+de demande ; suppression ou envoi en ligne (`commandRisk`) : pas de bouton orange. Captures :
+`--panel a-vous[:voir|:clics]` (`clics` répond par événements ImGui et trace chaque clic sur la sortie d'erreur).
+
+**Formulaire « Déléguer »** (`ui/DelegateForm.cpp`, fenêtre modale du tableau de bord) : projet, objectif, budget, puis
+`loadOrchestrator` et `orchestratorStart`. ⚠ Avant « Commencer », ne jamais appeler `loadOrchestrator` (il enregistre et
+archive les consignes préparées) : l'aperçu passe par `delegatePreview` (DashModel, lecture seule). La raison de blocage
+`launchBlock` sert aussi au bouton « Démarrer » de la page Orchestrateur. La saisie est gardée par projet pendant la
+session. Captures : `--panel dashboard:deleguer[-saisi|-commencer]` (`-commencer` lance vraiment : `claudeExe` factice).
 
 Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus. ⚠ « Auto mode is
 unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage
@@ -325,7 +341,7 @@ existant » : `importAll` avec `fullOutputs`, jamais de doublon (`knownConversat
 
 `OrchestratorPanel` (page 2 « Orchestrateur », Ctrl+3, + `AppOrchHost`, l'adaptateur moteur ↔ conversations ; état dans
 `<projet>/_orchestrateur.json`). La discussion du cerveau est exclue des onglets (`isOrchBrain`) et rendue en cartes
-(`drawBrainEntry`) ; le tableau de bord l'affiche en tête avec son équipe (`drawOrchestrationHero`).
+(`drawBrainEntry`) ; le tableau de bord en fait une ligne de sa liste, détail et équipe à côté (`drawDashOrchestration`) ; l'ordre et la sélection des demandes sont dans `app/DashModel` (testé sans fenêtre) ; `dashCollect` est le seul passage vers orchestrations et conversations.
 
 ### LoginPanel — connexion à Claude
 
@@ -373,6 +389,10 @@ au fond à chaque image, juste devant l'hôte du dockspace. Ne pas recréer de f
 
 ### Configuration, zones redimensionnables, panneaux
 
+- Cockpit : seuls Projets et la conversation sont ouverts par défaut ; l'état des quatre panneaux est retenu
+(`Settings::panel*`), sauf pendant la visite guidée, qui les ouvre puis les remet. Sous 900 px (`App::narrow`), Projets
+n'est plus dessiné à son ancrage (`imgui.ini` intact) et s'ouvre en volet (`drawProjectsOverlay`) ; la barre de titre
+réunit ses menus sous « ≡ » si la place manque.
 - Configuration : sections (`configTab_`) 0 Modèle · 1 Mode · 2 Outils · 3 Instructions · 4 Avancé · 5 Général ·
 6 Performances · 7 Apparence ; liste à gauche si le panneau est large, sélecteur déroulant sinon. Les préférences
 s'enregistrent seules (`App::autosaveSettings`, comparaison de `Settings::dump()` toutes les 3 s).
@@ -382,7 +402,21 @@ s'enregistrent seules (`App::autosaveSettings`, comparaison de `Settings::dump()
   `ImGuiChildFlags_NavFlattened`, sinon Tab n'y entre pas. Couleurs : `ui/ThemeColors.h`, contrastes vérifiés par
   `tests/test_theme.cpp`.
 - Zones redimensionnables : `ui::splitter` (Theme.h ; glisser, double-clic = taille par défaut), tailles en fractions
-dans Settings (page Orchestrateur : `orchHeaderFrac`, `orchLeftFrac`, en-tête réductible `orchHeaderCollapsed`).
+dans Settings (page Orchestrateur : `orchLeftFrac`).
+- Page Orchestrateur au repos (avant le départ, `drawOrchestratorRest`) : choix du projet, objectif, budget (« Détail »
+  déplie la carte « Budget »), équipe, réglages résumés, « Démarrer ». Terminée : en-tête, bilan
+  (`drawOrchestratorBilan`), puis le même formulaire avec « Relancer ». Champs, règle de blocage et lancement sont
+  ceux de « Déléguer » (`launchObjectiveField`, `launchBudgetCombo`, `launchCheckFor`, `launchOrchestration`,
+  DelegateForm.cpp). Discussion masquée tant qu'aucune conversation « Orchestrateur » n'existe.
+- En-tête : orchestration lancée (état autre que « Prêt »), une seule ligne (`drawOrchestratorHeaderLine` : projet,
+  état, cycle, jauge, commandes, « Arrêter ▾ », « … » → journal). La jauge ou sa valeur déplie la carte « Budget » ;
+  équipe et dernier événement sont en haut de l'onglet « Équipe ».
+- Captures : `--panel orchestrator:encours[:budget]|pause|termine|bloque|detail` (exemples, rien n'est lancé).
+- Réglages : une page (`drawOrchestratorSettings`) de groupes repliés (Objectif et budget, Modèles, Exécution en six
+  sous-groupes, Économie) avec résumé des écarts au défaut et recherche. Liste, aides, recherche et résumés sans ImGui
+  dans `app/OrchSettingsModel` : ⚠ tout nouveau réglage s'y déclare et se dessine sous `show("id")`, sinon la recherche
+  l'ignore. `orchSettingsTab_` 1 à 4 ouvre un groupe, 5 Exécution › Suivi. Captures : `--panel
+  orchestrator:budget|modeles|execution|economie`, `orchestrator:chercher:<mots>`.
 L'éditeur d'une conversation ne dépasse jamais 35 % de la hauteur (fil toujours lisible, ConversationView.cpp).
 - Panneaux : un seul × (sur l'onglet) — drapeaux `NoWindowMenuButton | NoCloseButton` sur le dockspace.
 
@@ -513,6 +547,8 @@ Syntaxe d'une instance isolée : `CLAUDE.md`, « Vérification visuelle ». Les 
 Projets : `--panel projets:legende|projets:fichiers|projets:sessions|projets:clic` (légende des icônes, explorateur du dossier de travail déplié, agents à plusieurs sessions dépliés, clics simulés sur une conversation avec badge d'état).
 
 Polices : `--panel police:systeme` (bascule à chaud vers les polices du système). Modèles : `--panel config:0`.
+
+Cockpit : `--panel puce` ouvre la puce des réglages de la conversation (avec `example` dans un premier lancement).
 
 Connexion : `--panel login|login:attente|login:ok|login:conv` (fenêtre ou carte de conversation, sans rien lancer).
 
