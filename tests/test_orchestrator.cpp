@@ -2634,7 +2634,7 @@ TEST_CASE("orchestrateur : comptes rendus numérotés dans un cycle, consommatio
     o.tick(h);
     const std::string first = h.convs["brain"].received.back();
     CHECK(first.find("# Compte rendu intermédiaire — cycle 1\n") == 0);
-    CHECK(first.find("(23 appels, contexte 64 k") != std::string::npos);  // ce que 02 a déjà consommé
+    CHECK(first.find("(23 appels API · 0 outil, contexte 64 k") != std::string::npos);  // ce que 02 a déjà consommé
     h.answer("brain", "@@ATTENDRE\n02 doit finir.\n@@FIN");
     o.tick(h);
     h.answer("conv:02 Build", "Fait : B.");
@@ -4971,4 +4971,31 @@ TEST_CASE("orchestrateur : résumés de la liste des tâches, et ancienne liste 
     Orchestrator o;
     o.fromJson(nlohmann::json{{"doneLog", {old}}});
     CHECK(o.toJson().at("doneLog") == nlohmann::json{old});
+}
+
+TEST_CASE("orchestrateur : ligne de coût « appels API · outils », ancien fichier sans le nombre d'outils") {
+    CHECK(callsSummary(1, 3) == "1 appel API · 3 outils");
+    CHECK(callsSummary(18, 35) == "18 appels API · 35 outils");
+    CHECK(callsSummary(18, 0) == "18 appels API · 0 outil");
+    CHECK(callsSummary(18, -1) == "18 appels API");  // inconnu : jamais « 0 outil »
+
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.tasks.size() == 1);
+    auto j = o.toJson();
+    REQUIRE(j["tasks"].size() == 1);
+    CHECK(j["tasks"][0].contains("tools"));
+    // Fichier d'une version précédente : le champ manque, la relecture ne plante pas et reste « inconnu ».
+    j["tasks"][0].erase("tools");
+    j["tasks"][0].erase("toolsAtSend");
+    Orchestrator o2;
+    o2.fromJson(j);
+    REQUIRE(o2.tasks.size() == 1);
+    CHECK(o2.tasks[0].tools == -1);
+    CHECK(o2.tasks[0].toolsAtSend == -1);
+    CHECK(callsSummary(o2.tasks[0].calls, o2.tasks[0].tools).find("outil") == std::string::npos);
 }

@@ -3645,7 +3645,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
                  (t.freeAccount ? " (gratuit : son coût ci-dessous est l'équivalent Claude, hors budget)" : "") + "._\n";
         if (t.calls > 0)
             r += "_Coût : " + (t.cost > 0 ? "≈ " + util::formatUsd(t.cost) + " équiv. API · " : std::string()) +
-                 std::to_string(t.calls) + " appels · contexte final " + kTokens(t.contextEnd) + " · " +
+                 callsSummary(t.calls, t.tools) + " · contexte final " + kTokens(t.contextEnd) + " · " +
                  kTokens(t.cacheRead) + " relus en cache · " + kTokens(t.cacheWrite) + " écrits" +
                  (settings.contextRotation && settings.rotateAtTokens > 0 && t.contextEnd >= settings.rotateAtTokens
                       ? " · repartira d'une conversation neuve (récap) à sa prochaine tâche"
@@ -3737,7 +3737,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
             running += "au travail depuis " + std::to_string(mins) + " min";
             // Ce que la tâche a déjà consommé : le cerveau estime ce qui est engagé avant de lancer autre chose.
             if (t.calls > 0)
-                running += " (" + std::to_string(t.calls) + " appels, contexte " + kTokens(t.contextEnd) +
+                running += " (" + callsSummary(t.calls, t.tools) + ", contexte " + kTokens(t.contextEnd) +
                            (t.cost > 0 ? ", ≈ " + util::formatUsd(t.cost) + " jusqu'ici" : std::string()) + ")";
         } else {
             running += "en file d'attente";
@@ -5569,6 +5569,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             t.usageAtSend = h.utilization("five_hour");
         }
         t.callsAtSend = st.apiCalls;
+        t.toolsAtSend = st.toolCalls;
         t.readAtSend = st.cacheReadTokens;
         t.writeAtSend = st.cacheWriteTokens;
         t.outAtSend = st.outputTokens;
@@ -5948,6 +5949,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
         // Mesures en direct (affichées sur la carte de l'agent, transmises au cerveau)
         if (st.apiCalls >= t.callsAtSend) {
             t.calls = st.apiCalls - t.callsAtSend;
+            if (t.toolsAtSend >= 0 && st.toolCalls >= t.toolsAtSend) t.tools = st.toolCalls - t.toolsAtSend;
             t.cacheRead = std::max<int64_t>(0, st.cacheReadTokens - t.readAtSend);
             t.cacheWrite = std::max<int64_t>(0, st.cacheWriteTokens - t.writeAtSend);
             t.output = std::max<int64_t>(0, st.outputTokens - t.outAtSend);
@@ -6374,6 +6376,13 @@ std::string Orchestrator::contextFilesNote(OrchestratorHost& h) {
 
 // Ligne de mesure en tête du compte rendu, relue par outils/audit_orchestrateur.py. Même valeurs que la ligne « Coût » ;
 // une valeur inconnue (nulle ou vide) est omise, jamais mise à 0.
+// « 18 appels API · 35 outils » ; sans le nombre d'outils (ancien fichier, tools < 0) : « 18 appels API ».
+std::string callsSummary(int apiCalls, int tools) {
+    std::string s = std::to_string(apiCalls) + (apiCalls > 1 ? " appels API" : " appel API");
+    if (tools >= 0) s += " · " + std::to_string(tools) + (tools > 1 ? " outils" : " outil");
+    return s;
+}
+
 static std::string reportMeasureLine(const OrchTask& t) {
     nlohmann::ordered_json m = nlohmann::ordered_json::object();
     if (!t.model.empty()) m["modele"] = t.model;
@@ -6759,8 +6768,8 @@ json Orchestrator::toJson() const {
                       {"effort", t.effort}, {"cycle", t.cycle},   {"turnsAtSend", t.turnsAtSend},
                       {"costAtSend", t.costAtSend}, {"sent", t.sent}, {"done", t.done}, {"failed", t.failed},
                       {"report", t.report}, {"reported", t.reported}, {"sentAt", t.sentAt}, {"doneAt", t.doneAt},
-                      {"callsAtSend", t.callsAtSend}, {"readAtSend", t.readAtSend}, {"writeAtSend", t.writeAtSend},
-                      {"outAtSend", t.outAtSend}, {"calls", t.calls}, {"cacheRead", t.cacheRead},
+                      {"callsAtSend", t.callsAtSend}, {"toolsAtSend", t.toolsAtSend}, {"readAtSend", t.readAtSend}, {"writeAtSend", t.writeAtSend},
+                      {"outAtSend", t.outAtSend}, {"calls", t.calls}, {"tools", t.tools}, {"cacheRead", t.cacheRead},
                       {"cacheWrite", t.cacheWrite}, {"output", t.output}, {"contextEnd", t.contextEnd}, {"cost", t.cost},
                       {"guardNote", t.guardNote}, {"followedUp", t.followedUp},
                       {"stopNote", t.stopNote}, {"stopBy", t.stopBy}, {"stopAt", t.stopAt}, {"forced", t.forced},
@@ -7105,10 +7114,12 @@ void Orchestrator::fromJson(const json& j) {
         t.sentAt = jt.value("sentAt", (int64_t)0);
         t.doneAt = jt.value("doneAt", (int64_t)0);
         t.callsAtSend = jt.value("callsAtSend", 0);
+        t.toolsAtSend = jt.value("toolsAtSend", -1);  // absent d'un ancien fichier : inconnu
         t.readAtSend = jt.value("readAtSend", (int64_t)0);
         t.writeAtSend = jt.value("writeAtSend", (int64_t)0);
         t.outAtSend = jt.value("outAtSend", (int64_t)0);
         t.calls = jt.value("calls", 0);
+        t.tools = jt.value("tools", -1);
         t.cacheRead = jt.value("cacheRead", (int64_t)0);
         t.cacheWrite = jt.value("cacheWrite", (int64_t)0);
         t.output = jt.value("output", (int64_t)0);

@@ -72,6 +72,7 @@ struct SessionStats {
     int64_t inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0;
     int turns = 0;
     int apiCalls = 0;            // appels API du fil principal (un par message assistant distinct)
+    int toolCalls = 0;           // outils lancés par le fil principal (un par bloc tool_use distinct ; pas ceux des sous-agents)
     int64_t contextTokens = 0;   // taille du contexte au dernier appel
     int64_t contextWindow = 0;   // fenêtre du modèle (ex. 1 000 000)
     double apiSeconds = 0;

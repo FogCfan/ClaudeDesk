@@ -255,6 +255,7 @@ struct ParticipantStatus {
     std::string pendingTool;  // outil de la première demande d'autorisation en attente, et son résumé
     std::string effort;         // effort actuel ("" = défaut)
     int apiCalls = 0;           // appels API cumulés (un tour d'agent = souvent des dizaines d'appels)
+    int toolCalls = 0;          // outils lancés par le fil principal (plusieurs par appel API possible)
     int64_t cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0;  // cumulés
 };
 
@@ -699,6 +700,9 @@ void applyBudgetMarkers(OrchestratorSettings& s, const BudgetMarkers& m, double 
 // Une ligne sous la liste. `used` : usage de la fenêtre de 5 h, -1 inconnu.
 std::string budgetCustomSummary(const OrchestratorSettings& s, bool subscription, double used = -1);
 
+// Ligne de coût : « 18 appels API · 35 outils » (tools < 0 : inconnu, omis).
+std::string callsSummary(int apiCalls, int tools);
+
 struct OrchTask {
     std::string agent, task, convId;
     std::string model, effort;  // demandés puis réellement appliqués
@@ -708,8 +712,10 @@ struct OrchTask {
     double costAtSend = 0;
     // Mesures de la tâche (deltas de la conversation entre l'envoi et la fin)
     int callsAtSend = 0;
+    int toolsAtSend = -1;       // outils du fil principal à l'envoi ; -1 = inconnu (ancien fichier)
     int64_t readAtSend = 0, writeAtSend = 0, outAtSend = 0;
     int calls = 0;
+    int tools = -1;             // outils lancés par l'agent pendant la tâche ; -1 = inconnu (ancien fichier)
     int64_t cacheRead = 0, cacheWrite = 0, output = 0, contextEnd = 0;
     double cost = 0;            // coût de la tâche, en équivalent API ($), pour que le cerveau compare ses choix
     std::string guardNote;      // garde-fou déclenché (tâche interrompue) : pourquoi

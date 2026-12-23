@@ -342,8 +342,8 @@ std::string Orchestrator::superReport(OrchestratorHost& h, OrchTask& m, bool par
         if (!t.model.empty()) r += " (" + t.model + (t.effort.empty() ? "" : ", " + t.effort) + ")";
         r += "\n**Tâche :** " + util::firstLine(t.task, 200) + "\n";
         if (t.calls > 0)
-            r += "_" + (t.cost > 0 ? "≈ " + util::formatUsd(t.cost) + " · " : std::string()) + std::to_string(t.calls) +
-                 " appels_\n";
+            r += "_" + (t.cost > 0 ? "≈ " + util::formatUsd(t.cost) + " · " : std::string()) + callsSummary(t.calls, t.tools) +
+                 "_\n";
         if (!t.integNote.empty()) r += t.integNote + "\n";
         r += concurrentEditsNote(t) + "\n";
         std::string rep = util::trim(t.report).empty() ? "(aucun texte rendu)" : t.report;

@@ -102,3 +102,21 @@ TEST_CASE("sérialisation d'une session") {
     CHECK(t.entries.size() == 1);
     CHECK(t.localId == s.localId);
 }
+
+TEST_CASE("outils du fil principal : comptés une fois par bloc, sans ceux des sous-agents") {
+    ClaudeSession s;
+    // Un message de trois outils (un seul appel API), rejoué en entier puis partiellement : compté une fois.
+    s.handleLine(R"({"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_t","role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"Read","input":{"file_path":"/x"}},{"type":"tool_use","id":"toolu_b","name":"Read","input":{"file_path":"/y"}},{"type":"tool_use","id":"toolu_c","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":2,"output_tokens":9}},"parent_tool_use_id":null})");
+    CHECK(s.stats.apiCalls == 1);
+    CHECK(s.stats.toolCalls == 3);
+    s.handleLine(R"({"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_t","role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"Read","input":{"file_path":"/x"}}],"usage":{"input_tokens":2,"output_tokens":9}},"parent_tool_use_id":null})");
+    CHECK(s.stats.apiCalls == 1);
+    CHECK(s.stats.toolCalls == 3);
+    // Un outil lancé par un sous-agent n'entre pas dans le compte du fil principal.
+    s.handleLine(R"({"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_sub","role":"assistant","content":[{"type":"tool_use","id":"toolu_s","name":"Grep","input":{"pattern":"x"}}]},"parent_tool_use_id":"toolu_c"})");
+    CHECK(s.stats.toolCalls == 3);
+    // Les stats se sauvegardent et se relisent avec le compte.
+    ClaudeSession t;
+    t.stats.fromJson(s.stats.toJson());
+    CHECK(t.stats.toolCalls == 3);
+}

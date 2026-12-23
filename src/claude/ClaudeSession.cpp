@@ -527,6 +527,11 @@ void ClaudeSession::handleAssistant(const json& msg, const std::string& parent) 
     };
     for (auto& b : msg.value("content", json::array())) {
         std::string bt = jstr(b, "type");
+        // Outils du fil principal : un bloc peut revenir dans plusieurs événements, compté une fois (par id).
+        if (parent.empty() && (bt == "tool_use" || bt == "server_tool_use")) {
+            const std::string id = jstr(b, "id");
+            if (id.empty() || toolUseIdsCounted_.insert(id).second) stats.toolCalls++;
+        }
         Entry e;
         e.time = util::nowUnix();
         e.messageId = mid;

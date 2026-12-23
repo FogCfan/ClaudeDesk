@@ -325,6 +325,7 @@ public:
         st.model = !s.config.model.empty() ? s.config.model : s.stats.lastModel;
         st.effort = s.config.effort;
         st.apiCalls = s.stats.apiCalls;
+        st.toolCalls = s.stats.toolCalls;
         st.cacheReadTokens = s.stats.cacheReadTokens;
         st.cacheWriteTokens = s.stats.cacheWriteTokens;
         st.outputTokens = s.stats.outputTokens;

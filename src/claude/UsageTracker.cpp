@@ -260,7 +260,7 @@ nlohmann::json SessionStats::toJson() const {
     for (auto& t : turnHistory)
         turnsJ.push_back({{"t", t.time}, {"c", t.costUsd}, {"i", t.inputTokens}, {"o", t.outputTokens}, {"d", t.durationS}});
     return {{"costUsd", costUsd},           {"inputTokens", inputTokens},   {"outputTokens", outputTokens},
-            {"cacheRead", cacheReadTokens}, {"cacheWrite", cacheWriteTokens}, {"turns", turns}, {"apiCalls", apiCalls},
+            {"cacheRead", cacheReadTokens}, {"cacheWrite", cacheWriteTokens}, {"turns", turns}, {"apiCalls", apiCalls}, {"toolCalls", toolCalls},
             {"contextTokens", contextTokens}, {"contextWindow", contextWindow}, {"apiSeconds", apiSeconds},
             {"lastModel", lastModel},       {"turnHistory", turnsJ}};
 }
@@ -274,6 +274,7 @@ void SessionStats::fromJson(const nlohmann::json& j) {
     cacheWriteTokens = j.value("cacheWrite", (int64_t)0);
     turns = j.value("turns", 0);
     apiCalls = j.value("apiCalls", 0);
+    toolCalls = j.value("toolCalls", 0);
     contextTokens = j.value("contextTokens", (int64_t)0);
     contextWindow = j.value("contextWindow", (int64_t)0);
     apiSeconds = j.value("apiSeconds", 0.0);
