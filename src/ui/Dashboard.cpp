@@ -64,18 +64,6 @@ const char* stateText(CardState st) {
     return "";
 }
 
-int statePriority(CardState st) {
-    switch (st) {
-        case CardState::Attention: return 0;
-        case CardState::Failed: return 1;
-        case CardState::Working: return 2;
-        case CardState::Starting: return 3;
-        case CardState::Ready: return 4;
-        case CardState::Sleeping: return 5;
-    }
-    return 6;
-}
-
 // Dernière liste de tâches de Claude (TodoWrite) : terminées / total / tâche en cours.
 struct TodoProgress {
     int done = 0, total = 0;
@@ -194,50 +182,6 @@ namespace {
 
 const char* const kOrchKey = "orch:";
 
-std::string waited(int64_t since) {
-    const int64_t s = util::nowUnix() - since;
-    return s < 60 ? std::string("< 1 min") : util::humanDuration(s);
-}
-
-// Une ligne de liste en colonnes alignées : icône, nom, description, valeur à droite.
-bool dashRow(const std::string& key, bool selected, const char* icon, const ImVec4& tone, const std::string& name,
-             const std::string& info, const std::string& tail) {
-    const auto& pal = ui::palette();
-    const float fs = ImGui::GetFontSize();
-    const float h = std::max(24.0f, ImGui::GetFrameHeight());
-    ImGui::PushStyleColor(ImGuiCol_Header, pal.accentSoft);
-    const bool clicked = ImGui::Selectable(("##" + key).c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, h));
-    ImGui::PopStyleColor();
-    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", name.c_str(), info.c_str());
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (selected) dl->AddRectFilled(a, ImVec2(a.x + 3, b.y), ImGui::GetColorU32(pal.accent));
-    const float y = a.y + (b.y - a.y - ImGui::GetTextLineHeight()) * 0.5f;
-    const float w = b.x - a.x;
-    const float tailW = tail.empty() ? 0 : ImGui::CalcTextSize(tail.c_str()).x + fs * 0.5f;
-    const float nameX = a.x + fs * 1.8f;
-    const float nameW = std::min(w * 0.36f, fs * 13);
-    const float infoX = nameX + nameW + fs * 0.6f;
-    dl->AddText(ImVec2(a.x + fs * 0.6f, y), ImGui::GetColorU32(tone), icon);
-    dl->AddText(ImVec2(nameX, y), ImGui::GetColorU32(ImGuiCol_Text), ui::fitText(name, nameW).c_str());
-    dl->AddText(ImVec2(infoX, y), ImGui::GetColorU32(pal.dim), ui::fitText(info, b.x - tailW - infoX - fs * 0.3f).c_str());
-    if (!tail.empty()) dl->AddText(ImVec2(b.x - tailW, y), ImGui::GetColorU32(pal.dim), tail.c_str());
-    return clicked;
-}
-
-ImVec4 toneColor(int tone) {
-    const auto& p = ui::palette();
-    return tone == 1 ? p.accent : tone == 2 ? p.warn : tone == 3 ? p.ok : tone == 4 ? p.err : p.dim;
-}
-
-void heading(ImFont* bold, const std::string& text) {
-    ImGui::PushFont(bold, 0.0f);
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::PopFont();
-}
-
 void dimWrapped(const std::string& text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
     ImGui::PushTextWrapPos(0.0f);
@@ -290,8 +234,6 @@ std::vector<DashRequest> App::dashRequests() {
 }
 
 void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>& works) {
-    const auto team = dashTeam();
-
     requests = dashRequests();
 
     std::set<std::string> listed;  // orchestrations montrées depuis la mémoire
@@ -334,36 +276,6 @@ void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>&
         w.icon = s.waiting ? "?" : "·";
         works.push_back(std::move(w));
     }
-
-    std::vector<std::pair<int, DashWork>> convs;
-    for (auto& oc : open_) {
-        auto& s = *oc->session;
-        if (auto member = team.find(s.localId); member != team.end() && listed.count(member->second.first))
-            continue;  // montrées avec leur orchestration
-        if (oc->hiddenTab) continue;
-        const CardState st = cardState(s);
-        ws::Folder* f = folderOf(*oc);
-        DashWork w;
-        w.key = s.localId;
-        w.convId = s.localId;
-        w.name = f && !f->name.empty() ? f->name : std::string("Non classée");
-        w.info = s.title;
-        w.state = stateText(st);
-        w.tone = st == CardState::Attention ? 2
-                 : st == CardState::Working || st == CardState::Starting ? 1
-                 : st == CardState::Ready                                ? 3
-                 : st == CardState::Failed                               ? 4
-                                                                         : 0;
-        w.icon = w.tone == 2 ? "⚠" : w.tone == 1 ? "▶" : w.tone == 3 ? "✓" : w.tone == 4 ? "✗" : "·";
-        w.tail = w.tone == 1 ? "travaille " + util::humanDuration((int64_t)(now_ - s.turnStartTime))
-                 : w.tone == 2 ? "attend"
-                 : w.tone == 3 ? "prêt"
-                 : w.tone == 4 ? "erreur"
-                               : "en veille";
-        convs.emplace_back(statePriority(st), std::move(w));
-    }
-    std::stable_sort(convs.begin(), convs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (auto& c : convs) works.push_back(std::move(c.second));
 }
 
 void App::dashReadSaved(bool wait) {
@@ -394,301 +306,37 @@ void App::dashFillSaved() {
     }
 }
 
-void App::drawDashboard(bool detached) {
-    const auto& pal = ui::palette();
-    const float fs = ImGui::GetFontSize();
-    if (detached) {
-        if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D, ImGuiInputFlags_RouteGlobal)) dash_->closeRequested = true;
-        if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_1, ImGuiInputFlags_RouteGlobal)) SDL_RaiseWindow(window_);
-    }
-
-    // Le disque n'est relu qu'à l'arrivée sur la page ou au changement d'orchestration affichée.
-    const int frameNo = ImGui::GetFrameCount();
-    const bool arrived = detached ? dashLastFrame_ < 0 : frameNo - dashLastFrame_ > 1;
-    if (arrived || dashSavedFor_ != orchProject_) dashReadSaved();
-    dashLastFrame_ = frameNo;
-    if (dashStore_.poll()) dashFillSaved();
-    if (dashStore_.busy()) ui::anim::markBusy();  // des images jusqu'à l'arrivée du résultat
-
-    std::vector<DashRequest> requests;
-    std::vector<DashWork> works;
-    dashCollect(requests, works);
-    std::vector<std::string> keys;
-    for (auto& r : requests) keys.push_back(r.key);
-    // Demande choisie réglée ailleurs : le dire, sauf au retour sur la page (on vient d'y répondre soi-même).
-    if (dashQueue_.sync(keys, now_, util::nowUnix()) && !arrived) dashLostUntil_ = now_ + 5;
-    const std::string& sel = dashQueue_.selected();
-    const bool onRequest = dashQueue_.has(sel);
-    if (!onRequest && std::none_of(works.begin(), works.end(), [&](const DashWork& w) { return w.key == sel; }))
-        dashQueue_.select(!requests.empty() ? dashQueue_.keys().front() : works.empty() ? std::string() : works.front().key);
-
-    // --- Bandeau : depuis le dernier passage, puis « Déléguer » ---
-    std::string news;
-    if (!dashNewsHidden_)
-        for (auto& s : dashSaved_) {
-            const std::string t = newsText(s.name, s.done, s.failed, s.waiting);
-            if (!t.empty()) news += (news.empty() ? "" : " · ") + t;
-        }
-    ImGui::AlignTextToFramePadding();
-    if (!news.empty()) {
-        const std::string line = sinceLabel(dashSince_, util::nowUnix()) + " : " + news;
-        dimWrapped(line);
-        // Boutons à la suite du texte s'il tient sur la ligne avec eux.
-        const float buttons = ui::buttonWidth("Voir") + ui::buttonWidth("Masquer") + ui::buttonWidth("Confier") + fs * 2;
-        if (ImGui::CalcTextSize(line.c_str()).x + buttons < ImGui::GetContentRegionAvail().x) ImGui::SameLine(0, fs);
-        if (ui::chip(dashFeed_ ? "Fermer l'activité" : "Voir", &pal.link)) dashFeed_ = !dashFeed_;
-        ImGui::SameLine();
-        if (ui::chip("Masquer", &pal.dim)) {
-            dashNewsHidden_ = true;
-            settings_.dashSeenAt = util::nowUnix();
-        }
-    } else if (ui::chip(dashFeed_ ? "Fermer l'activité" : "Activité", &pal.dim))
-        dashFeed_ = !dashFeed_;
-    ui::sameLineIfFits(ui::buttonWidth("Confier"));
-    const bool mainAction = !dashQueue_.has(dashQueue_.selected());  // un seul bouton plein à la fois
-    if (mainAction) ui::pushAccentButton();
-    if (ImGui::Button("Confier")) {
-        openDelegateForm(detached, works);
-    }
-    if (mainAction) ui::popAccentButton();
-    if (ImGui::IsItemHovered()) {
-        std::string running;
-        for (auto& s : orchList())
-            if (s.active) running += (running.empty() ? "\nEn cours : " : ", ") + s.name;
-        ImGui::SetTooltip("Confier un objectif à une équipe d'agents%s", running.c_str());
-    }
-    if (detached)  // la fenêtre séparée n'a pas de barre d'état : usage du compte
-        for (auto& w : usage_.windows)
-            if (w.name == "five_hour" && !apiBilling()) {
-                ui::sameLineIfFits(fs * 6);
-                ImGui::TextDisabled("5 h %d %%", (int)(w.current(util::nowUnix()) * 100 + 0.5));
-            }
-    ImGui::Separator();
-
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const bool narrow = avail.x < fs * 56;
-    float listH = avail.y;
-    if (narrow) {  // liste au-dessus, à la hauteur mesurée de son contenu, 60 % au plus
-        const float rowH = std::max(24.0f, ImGui::GetFrameHeight()) + ImGui::GetStyle().ItemSpacing.y;
-        listH = std::min(avail.y * 0.6f, dashListH_ > 0 ? dashListH_ : rowH * (requests.size() + works.size() + 3) + fs);
-    }
-    const float listW = narrow ? 0 : std::floor(avail.x * 0.48f);
-    ImGui::BeginChild("##list", ImVec2(listW, narrow ? listH : 0), ImGuiChildFlags_Borders);
-    drawDashList(requests, works, narrow);
-    const float listContent = std::ceil(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y);
-    if (narrow && listContent != dashListH_) dashListH_ = listContent, ui::anim::markBusy();
-    ImGui::EndChild();
-    if (!narrow) ImGui::SameLine();
-    ImGui::BeginChild("##detail", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
-    if (dashFeed_) drawActivityFeed();
-    else drawDashDetail(requests, works, detached);
-    ImGui::EndChild();
-    drawDelegateForm(detached);
+// État d'une discussion ouverte pour sa ligne ; `side` reste vide au repos (la date en tient lieu).
+void App::dashTalkState(const OpenConversation& oc, int& tone, const char*& icon, std::string& side) {
+    const auto& s = *oc.session;
+    const CardState st = cardState(s);
+    if (st == CardState::Working || st == CardState::Starting)
+        tone = 1, icon = "●", side = "travaille " + util::humanDuration((int64_t)(now_ - s.turnStartTime));
+    else if (st == CardState::Attention)
+        tone = 2, icon = "⚠", side = "attend";
+    else if (st == CardState::Failed)
+        tone = 4, icon = "✗", side = "erreur";
 }
 
-void App::drawDashList(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool narrow) {
+// En tête d'une discussion dépliée : état, modèle, contexte, coût, avancement et « Ouvrir ».
+void App::drawDashTalkInfo(OpenConversation& oc, int index, bool detached) {
+    auto& s = *oc.session;
     const auto& pal = ui::palette();
-    const float fs = ImGui::GetFontSize();
-    const float tabs = ui::buttonWidth("Tout") + ui::buttonWidth("Actifs") + ImGui::GetStyle().ItemSpacing.x * 2;
-    ImGui::SetNextItemWidth(std::max(fs * 8, ImGui::GetContentRegionAvail().x - tabs));
-    ImGui::InputTextWithHint("##filter", "Filtrer…", &dashSearch_);
-    const char* filters[] = {"Tout", "Actifs"};
-    ui::sameLineIfFits(tabs - ImGui::GetStyle().ItemSpacing.x);
-    ui::segmented("##dashfilter", &dashFilter_, filters, 2);
-    dashFilter_ = std::clamp(dashFilter_, 0, 1);
-
-    auto matches = [&](const std::string& a, const std::string& b) {
-        return dashSearch_.empty() || util::containsInsensitive(a + " " + b, dashSearch_);
-    };
-    std::vector<std::string> visible;  // pour les flèches
-
-    // Les demandes, dans leur ordre d'arrivée
-    if (!requests.empty()) {
-        ImGui::TextColored(pal.warn, "À TRAITER %d", (int)requests.size());
-        for (auto& key : dashQueue_.keys())
-            for (auto& r : requests) {
-                if (r.key != key || !matches(r.who, r.what)) continue;
-                visible.push_back(key);
-                if (dashRow(key, dashQueue_.selected() == key, r.question ? "?" : "⚠", r.question ? pal.link : pal.warn,
-                            r.who, r.what, waited(dashQueue_.since(key))))
-                    dashQueue_.select(key), dashFeed_ = false;
-            }
-        ImGui::Spacing();
-    }
-
-    int shown = 0;
-    for (auto& w : works) shown += dashFilter_ == 0 || w.tone == 1 || w.tone == 2;
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("TRAVAUX %d", shown);
-    ui::sameLineIfFits(ui::buttonWidth("+ Conversation"));
-    if (ui::chip("+ Conversation", &pal.link)) {
-        const int page = page_;
-        OpenConversation* oc = newConversation(nullptr);
-        page_ = page;
-        if (oc) oc->focusDashDraft = true, dashQueue_.select(oc->session->localId), dashFeed_ = false;
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Créée dans le dossier sélectionné du panneau Projets (ou « Divers »)");
-    bool busy = false;
-    for (auto& oc : open_) busy |= oc->session->state == SessionState::Busy;
-    if (busy) {
-        ui::sameLineIfFits(ui::buttonWidth("Tout interrompre"));
-        if (ui::chip("Tout interrompre", &pal.err))
-            for (auto& oc : open_)
-                if (oc->session->state == SessionState::Busy) oc->session->interrupt();
-    }
-
-    std::string open;  // ligne à ouvrir (double-clic ou Entrée), traitée après le parcours
-    for (auto& w : works) {
-        if (dashFilter_ == 1 && w.tone != 1 && w.tone != 2) continue;
-        if (!matches(w.name, w.info)) continue;
-        visible.push_back(w.key);
-        const bool orch = !w.project.empty();
-        // Étroit : le budget passe dans le détail ; l'état et le projet restent.
-        const std::string info = orch ? w.info + " · " + w.state : w.info;
-        const std::string tail = orch && narrow ? std::string() : w.tail;
-        if (dashRow(w.key, dashQueue_.selected() == w.key, w.icon, toneColor(w.tone), w.name, info, tail)) {
-            dashQueue_.select(w.key), dashFeed_ = false;
-            if (ImGui::IsMouseDoubleClicked(0)) open = w.key;
-        }
-    }
-    if (works.empty() && requests.empty()) dimWrapped("Aucun travail en cours.");
-
-    // Clavier : flèches pour choisir, Entrée pour ouvrir (jamais pendant une saisie).
-    const ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantTextInput && !visible.empty() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
-        const int step = ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? -1 : 0;
-        if (step) {
-            auto it = std::find(visible.begin(), visible.end(), dashQueue_.selected());
-            const int n = (int)visible.size();
-            const int i = it == visible.end() ? 0 : (int)(it - visible.begin()) + step;
-            dashQueue_.select(visible[std::clamp(i, 0, n - 1)]);
-            dashFeed_ = false;
-        }
-        if (!io.KeyCtrl && !io.KeySuper && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) open = dashQueue_.selected();
-    }
-    for (int i = 0; !open.empty() && i < (int)open_.size(); ++i)
-        if (open_[i]->session->localId == open) {
-            focusConversation(i);
-            break;
-        }
-}
-
-void App::drawDashDetail(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool detached) {
-    const std::string sel = dashQueue_.selected();
-    if (now_ < dashLostUntil_) {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(ui::palette().warn, "La demande choisie n'attend plus : rien n'a été envoyé.");
-        ImGui::PopTextWrapPos();
-    }
-    for (auto& r : requests)
-        if (r.key == sel) return drawDashRequest(r, requests, detached);
-    for (int i = 0; i < (int)open_.size(); ++i)
-        if (open_[i]->session->localId == sel) return drawDashConversation(*open_[i], i);
-    for (auto& w : works)
-        if (w.key == sel) return drawDashOrchestration(w, detached);
-
-    heading(fontBold, "Rien en attente");
-    dimWrapped("Lancez un travail : il apparaîtra dans la liste, avec ses demandes en tête.");
-    if (ui::chip("Demander à Claude", &ui::palette().link)) {
-        const int page = page_;
-        OpenConversation* oc = newConversation(nullptr);
-        page_ = page;
-        if (oc) oc->focusDashDraft = true, dashQueue_.select(oc->session->localId);
-    }
-    ui::sameLineIfFits(ui::buttonWidth("Voir un exemple"));
-    if (ui::chip("Voir un exemple", &ui::palette().link)) createExampleProject();
-}
-
-void App::drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& requests, bool detached) {
-    const auto& pal = ui::palette();
-    const bool inert = dashQueue_.inert(now_);
-    if (inert) ui::anim::markBusy();
-    ImGui::TextDisabled("attend depuis %s", waited(dashQueue_.since(r.key)).c_str());
-    int index = -1;
-    for (int i = 0; i < (int)open_.size(); ++i)
-        if (open_[i]->session->localId == r.convId) index = i;
-
-    ImGui::BeginDisabled(inert);
-    if (r.publish) {  // la carte commune ; réglée ou fermée, la demande sort de la liste
-        drawRunPublish(r.orch);
-        if (const claude::Orchestrator* e = orchEngine(r.orch); !e || !publishListedFor(r.orch, *e))
-            dashQueue_.answered(r.key, now_);
-    } else if (r.convId.empty()) {  // question du chef de projet : son formulaire
-        heading(fontBold, r.who);
-        drawRunQuestion(r.orch);
-        if (const claude::Orchestrator* e = orchEngine(r.orch);
-            !e || e->state != claude::OrchState::WaitingHuman || e->questionSeq != r.questionSeq)
-            dashQueue_.answered(r.key, now_);
-    } else if (index >= 0) {
-        OpenConversation& oc = *open_[index];
-        auto& perms = oc.session->permissions;
-        auto find = [&] {
-            return std::find_if(perms.begin(), perms.end(),
-                                [&](const claude::PermissionRequest& p) { return p.requestId == r.requestId; });
-        };
-        auto it = find();
-        if (it != perms.end()) {
-            const claude::PermissionRequest p = *it;  // copie : répondre la retire
-            // Question : 1 à 9 cochent, Ctrl+Entrée envoie.
-            const ImGuiIO& io = ImGui::GetIO();
-            const auto qs = p.isQuestion ? p.input.value("questions", nlohmann::json::array()) : nlohmann::json::array();
-            if (p.isQuestion && !inert && !io.WantTextInput && !delegate_.open) {
-                if (!qs.empty() && !io.KeyCtrl && !io.KeySuper && !io.KeyAlt) {
-                    const auto options = qs[0].value("options", nlohmann::json::array());
-                    for (int k = 0; k < (int)options.size() && k < 9; ++k)
-                        if (ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_1 + k), false) ||
-                            ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_Keypad1 + k), false)) {
-                            const std::string q = qs[0].value("question", std::string());
-                            const std::string label = options[k].value("label", std::string());
-                            std::string& ans = oc.answers[q];
-                            if (!qs[0].value("multiSelect", false)) ans = label, oc.otherAnswers[q].clear();
-                            else {  // cocher / décocher
-                                auto v = util::split(ans, '\x1f');
-                                const bool had = std::find(v.begin(), v.end(), label) != v.end();
-                                ans.clear();
-                                for (auto& x : v)
-                                    if (!x.empty() && x != label) ans += (ans.empty() ? "" : "\x1f") + x;
-                                if (!had) ans += (ans.empty() ? "" : "\x1f") + label;
-                            }
-                        }
-                }
-                bool complete = !qs.empty();
-                for (auto& q : qs) {
-                    const std::string text = q.value("question", std::string());
-                    complete &= !oc.answers[text].empty() || !util::trim(oc.otherAnswers[text]).empty();
-                }
-                if (complete && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Enter, ImGuiInputFlags_RouteGlobal))
-                    sendQuestionAnswers(oc, p);
-            }
-            if (find() != perms.end()) {
-                drawPendingRequest(oc, p, r.who, true);
-                if (p.isQuestion) {
-#ifdef __APPLE__
-                    ImGui::TextDisabled("1 à 9 : choisir · ⌘Entrée : envoyer");
-#else
-                    ImGui::TextDisabled("%s", util::shortcutText("1 à 9 : choisir · Ctrl+Entrée : envoyer").c_str());
-#endif
-                }
-            }
-            if (find() == perms.end()) dashQueue_.answered(r.key, now_);
-        }
-    }
-    ImGui::EndDisabled();
-
-    ImGui::Separator();
-    const std::string next = dashQueue_.next(r.key);
-    for (auto& n : requests)
-        if (n.key == next) {
-            ImGui::AlignTextToFramePadding();
-            dimWrapped("Ensuite : " + n.who);
-            ui::sameLineIfFits(ui::buttonWidth("Passer"));
-            if (ui::chip("Passer", &pal.dim)) dashQueue_.skip(now_);
-            ui::sameLineIfFits(ui::buttonWidth("Ouvrir"));
-        }
+    const CardState st = cardState(s);
+    std::string info = !s.activeModel.empty() ? s.activeModel : s.config.model.empty() ? std::string("modèle par défaut") : s.config.model;
+    if (s.stats.contextWindow > 0)
+        info += " · contexte " + std::to_string((int)(100.0 * s.stats.contextTokens / s.stats.contextWindow)) + " %";
+    info += " · " + util::formatUsd(s.stats.costUsd);
+    const TodoProgress tp = todoProgress(s);
+    if (tp.total > 0)
+        info += " · " + std::to_string(tp.done) + " / " + std::to_string(tp.total) + (tp.total > 1 ? " tâches" : " tâche");
+    ImGui::TextColored(stateColor(st), "%s", stateText(st));
+    ImGui::SameLine();
+    dimWrapped(info);
+    ui::sameLineIfFits(ui::buttonWidth("Ouvrir"));
     if (ui::chip("Ouvrir", &pal.link)) {
         if (detached) SDL_RaiseWindow(window_);
-        if (index >= 0) focusConversation(index);
-        else orchShow(r.orch, !r.publish);
+        focusConversation(index);
     }
 }
 
@@ -698,11 +346,7 @@ void App::drawDashOrchestration(const DashWork& w, bool detached) {
     OrchSummary s;  // copie : les actions changent les orchestrations
     for (auto& it : orchList())
         if (it.id == id) s = it;
-    heading(fontBold, "Orchestration — " + w.name);
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(toneColor(w.tone), "%s", w.state.c_str());
-    ImGui::PopTextWrapPos();
-    dimWrapped(w.info);
+    dimWrapped(w.info);  // le titre et l'état sont sur la ligne dépliée
     auto goPage = [&] {
         if (detached) SDL_RaiseWindow(window_);
         orchShow(id, false);
@@ -742,73 +386,6 @@ void App::drawDashOrchestration(const DashWork& w, bool detached) {
     else  // les cartes de l'équipe sont celles de la page : ici, le compte seulement
         dimWrapped("Équipe : " + std::to_string(s.agents) + " · tâches en cours : " + std::to_string(s.working) +
                    " · en file : " + std::to_string(s.queued));
-}
-
-void App::drawDashConversation(OpenConversation& oc, int index) {
-    auto& s = *oc.session;
-    const auto& pal = ui::palette();
-    const CardState st = cardState(s);
-    ImGui::PushID(s.localId.c_str());
-    heading(fontBold, s.title);
-    std::string state = stateText(st);
-    if (st == CardState::Working || st == CardState::Starting)
-        state += " · " + util::humanDuration((int64_t)(now_ - s.turnStartTime));
-    ImGui::TextColored(stateColor(st), "%s", state.c_str());
-    ws::Folder* f = folderOf(oc);
-    std::string info = f ? f->displayPath() : "Non classée";
-    info += "  ·  " + (!s.activeModel.empty() ? s.activeModel : s.config.model.empty() ? std::string("défaut") : s.config.model);
-    if (s.stats.contextWindow > 0)
-        info += "  ·  contexte " + std::to_string((int)(100.0 * s.stats.contextTokens / s.stats.contextWindow)) + " %";
-    info += "  ·  " + util::formatUsd(s.stats.costUsd);
-    dimWrapped(info);
-    if (ui::chip("Ouvrir", &pal.link)) focusConversation(index);
-    if (s.state == SessionState::Busy) {
-        ImGui::SameLine();
-        if (ui::chip("Interrompre", &pal.err)) s.interrupt();
-    }
-    ImGui::Separator();
-
-    ImGui::BeginChild("##body", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.3f));
-    const TodoProgress tp = todoProgress(s);
-    if (tp.total > 0) {
-        ImGui::TextDisabled("%d / %d %s", tp.done, tp.total, tp.total > 1 ? "tâches" : "tâche");
-        if (!tp.current.empty()) dimWrapped("◐ " + tp.current);
-    }
-    const claude::Entry* last = nullptr;
-    for (auto it = s.entries.rbegin(); it != s.entries.rend() && !last; ++it)
-        if (it->parentToolUseId.empty() &&
-            (it->kind == EntryKind::User || (it->kind == EntryKind::Assistant && !it->text.empty())))
-            last = &*it;
-    if (last) {
-        ImGui::TextColored(last->kind == EntryKind::User ? pal.accent : pal.dim, "%s",
-                           last->kind == EntryKind::User ? "Votre dernier message"
-                           : last->streaming              ? "Claude écrit…"
-                                                          : "Dernière réponse");
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(util::truncateUtf8(last->text, 900).c_str());
-        ImGui::PopTextWrapPos();
-    } else
-        dimWrapped("Conversation vide : écrivez votre premier message ci-dessous.");
-    ImGui::EndChild();
-
-    const float sendW = ui::buttonWidth("Envoyer") + ImGui::GetStyle().ItemSpacing.x;
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - sendW);
-    if (oc.focusDashDraft) {
-        ImGui::SetKeyboardFocusHere();
-        oc.focusDashDraft = false;
-    }
-    const char* hint = s.state == SessionState::Busy ? "Ajouter une consigne (mise en file)…" : "Message rapide… (Entrée)";
-    const bool enter = ui::withMic("##quick", ImGui::CalcItemWidth(), [&](float w) {
-        ImGui::SetNextItemWidth(w);
-        return ImGui::InputTextWithHint("##quick", hint, &oc.dashDraft, ImGuiInputTextFlags_EnterReturnsTrue);
-    });
-    ImGui::SameLine();
-    const bool click = ImGui::Button("Envoyer");
-    if ((enter || click) && !util::trim(oc.dashDraft).empty()) {
-        if (sendText(oc, oc.dashDraft)) oc.dashDraft.clear();
-        oc.focusDashDraft = enter;
-    }
-    ImGui::PopID();
 }
 
 void App::drawActivityFeed() {

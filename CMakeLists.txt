@@ -164,6 +164,7 @@ add_executable(ClaudeDesk
     src/ui/WorkspacePanel.cpp
     src/ui/PermissionPanel.cpp
     src/ui/Dashboard.cpp
+    src/ui/FeedPage.cpp
     src/ui/CommandPalette.cpp
     src/ui/DelegateForm.cpp
     src/ui/RequestBar.cpp

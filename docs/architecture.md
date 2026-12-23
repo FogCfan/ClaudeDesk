@@ -338,7 +338,7 @@ accord au journal. Hors "ask", une AskUserQuestion d'agent est refusée avec `kA
 signaler au compte rendu).
 
 Ce qui reste en attente se règle sans ouvrir la conversation : zone « À traiter » en tête de la page Orchestrateur
-(`drawOrchestratorRequests`, sur `orchestrationConversations()`), et détail du tableau de bord (avec raccourcis Alt+A/T/R et commande affichée). Composant commun :
+(`drawOrchestratorRequests`, sur `orchestrationConversations()`), et carte ouverte du tableau de bord (avec raccourcis Alt+A/T/R et commande affichée). Composant commun :
 `App::drawPendingRequest` (PermissionPanel.cpp : autorisation, question, plan), réponse par `App::answerRequest` —
 toute nouvelle présentation appelle ces deux fonctions. Le signal d'attente d'un participant fait clignoter la page
 Orchestrateur, pas son onglet. Captures : `--panel orchestrator:demandes|dashboard:demandes` (demandes inventées).
@@ -347,13 +347,27 @@ Orchestrateur, pas son onglet. Captures : `--panel orchestrator:demandes|dashboa
 tableau de bord, compteur « ⚠ N » de la barre de titre et ligne « À vous » la lisent ; une ligne par demande, plus la
 question du chef de projet.
 
+**Page « Tableau de bord »** (`App::drawDashboard`, `ui/FeedPage.cpp` ; fonctions communes dans `ui/Dashboard.cpp`) :
+une colonne centrée, aussi dans la fenêtre détachée. « Depuis … » (« Voir », « Masquer »), filtres « Tout · À traiter ·
+En cours · Résultats », recherche, projet, « Activité », « Confier » (formulaire), « Tout interrompre » ; puis les
+demandes, les travaux délégués, les discussions et « Plus anciens » (travaux terminés ou au repos, discussions au-delà
+de 8 ou de 3 jours) ; en bas le champ « Demander | Déléguer ».
+- Une seule demande ouverte (celle que vise `DashQueue`), les autres sur deux lignes : clic ou Entrée les ouvre. Elle
+  porte Alt+A/T/R, 1 à 9, Ctrl+Entrée, « Passer » et « Ouvrir » ; boutons inertes un instant après un changement.
+- Un seul élément déplié : travail (`drawDashOrchestration`, sans répéter titre ni état) ou discussion (état, modèle,
+  contexte, coût, « Ouvrir », puis `drawConversation` avec `feedEmbed_` : ni éditeur ni demandes).
+- Clavier : flèches, Entrée, Échap, pris à la navigation d'ImGui (`SetKeyOwner`) hors saisie et menus ; Tab la rend.
+- ⚠ Seule une discussion dépliée est tenue à sa place à l'écran : un travail déplié laisse voir les demandes en tête.
+- ⚠ `feedCard_` replie « Précisions » dans le formulaire du chef de projet ; les autres pages ne changent pas.
+- « Démarrer » passe par `delegateStart` (brouillon partagé avec « Confier » et la page Orchestrateur). Essai : `banc.py l`.
+
 **Ligne « À vous »** (`ui/RequestBar.cpp`) : sous la barre de menus, hauteur fixe, sur toutes les pages sauf le tableau
 de bord. `barRequests` écarte ce qui est déjà sous les yeux (conversation affichée ; page Orchestrateur). Réponse sur la
 ligne (autorisation, choix court unique) ou volet « Voir », par identifiant ; boutons inertes 0,6 s après un changement
 de demande ; suppression ou envoi en ligne (`commandRisk`) : pas de bouton orange. Captures :
 `--panel a-vous[:voir|:clics]` (`clics` répond par événements ImGui et trace chaque clic sur la sortie d'erreur).
 
-**Formulaire « Déléguer »** (`ui/DelegateForm.cpp`, fenêtre modale du tableau de bord) : projet, objectif, budget, puis
+**Formulaire « Déléguer »** (`ui/DelegateForm.cpp`, fenêtre modale « Confier » du tableau de bord) : projet, objectif, budget, puis
 `loadOrchestrator` et `orchestratorStart`. ⚠ Avant « Commencer », ne jamais appeler `loadOrchestrator` (il enregistre et
 archive les consignes préparées) : l'aperçu passe par `delegatePreview` (DashModel, lecture seule). La raison de blocage
 `launchBlock` sert aussi au bouton « Démarrer » de la page Orchestrateur. La saisie est gardée par projet pendant la
@@ -446,7 +460,7 @@ existant » : `importAll` avec `fullOutputs`, jamais de doublon (`knownConversat
 
 `OrchestratorPanel` (page 2 « Orchestrateur », Ctrl+3, + `AppOrchHost`, l'adaptateur moteur ↔ conversations ; état dans
 `<projet>/_orchestrateur.json`). La discussion du cerveau est exclue des onglets (`isOrchBrain`) et rendue en cartes
-(`drawBrainEntry`) ; le tableau de bord en fait une ligne de sa liste, détail et équipe à côté (`drawDashOrchestration`) ; l'ordre et la sélection des demandes sont dans `app/DashModel` (testé sans fenêtre) ; `dashCollect` est le seul passage vers orchestrations et conversations.
+(`drawBrainEntry`) ; le tableau de bord en fait une ligne, détail et équipe dépliés dessous (`drawDashOrchestration`) ; l'ordre et la sélection des demandes sont dans `app/DashModel` (testé sans fenêtre) ; `dashCollect` est le seul passage vers orchestrations et conversations.
 Orchestrations non chargées : `app/DashSaved` (testé) n'extrait que les champs affichés, en tâche de fond, et ne relit un fichier que si sa date ou sa taille change
 (attendu au démarrage seulement) ; ⚠ une règle de `fromJson` qui change état, étape, plafond ou journal se reporte dans `dashRecord`.
 

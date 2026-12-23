@@ -494,6 +494,39 @@ def capture(target):
     b.cleanup()
 
 
+def scenario_l():
+    """Tableau de bord : départ depuis le champ, « Passer », question répondue dans sa carte, autorisation accordée
+    par Alt+A sur la demande de tête, puis clavier dans « Plus anciens »."""
+    b = Bench("l", Alpha={"question": True, "delai_agent": 10}, Beta={"delai_agent": 1, "autorisation": True})
+    shots = os.environ.get("BANC_CAPTURES") or b.tmp
+
+    def click(label):
+        return {"cliquer": label, "delai": 20}
+
+    def shot(name):
+        return [{"pause": 9}, {"capture": os.path.join(shots, name)}, {"pause": 1}]
+
+    b.start([launch("Beta", reglages={"autorisations": "ask"}), {"attendre": "Beta", "jusqua": "autorisation"},
+             click("Déléguer"), click("##feeddraft"), {"saisir": "Essai depuis le champ"}, click("Démarrer"),
+             {"attendre": "Alpha", "jusqua": "question"}, *shot("fil-banc-demandes.bmp"),
+             click("Passer"), {"pause": 1}, click("##free"), {"saisir": "Oui"}, click("Envoyer la réponse"),
+             {"attendre": "Alpha", "jusqua": "travail"}, {"pause": 2}, {"touche": "Alt+A"},
+             {"attendre": "Alpha", "jusqua": "travail"}, *shot("fil-banc-travail.bmp"),
+             finished("Alpha"), finished("Beta"), {"pause": 1}, {"touche": "Escape"}, {"absent": "Ouvrir"},
+             {"touche": "DownArrow"}, {"touche": "Enter"}, {"pause": 1}, {"touche": "DownArrow"}, {"touche": "Enter"},
+             {"voir": "Ouvrir", "delai": 10}, {"touche": "Escape"}, {"absent": "Ouvrir"}, {"fin": True}],
+            "--size", "1280x800", "--panel", "dashboard").wait_exit()
+    alpha = b.saved("Alpha")
+    check(alpha.get("objective", alpha.get("settings", {}).get("objective")) == "Essai depuis le champ",
+          "objectif saisi non reçu : %r" % alpha.get("settings", {}).get("objective"))
+    history = alpha.get("qaHistory", [])
+    check(history and history[-1].get("a", "").endswith("Oui"), "réponse absente de qaHistory : %r" % history)
+    replies = [c for c in b.calls() if "reponse_demande" in c]
+    check(len(replies) == 1 and replies[0]["decision"] == "allow", "autorisation : %s" % replies)
+    both_finished(b)
+    return b, "objectif et « Oui » reçus par le moteur, autorisation accordée par Alt+A au tableau de bord ; %s" % states(b)
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--capture"]:
@@ -501,7 +534,7 @@ def main():
         return 0
     every = {"a": scenario_a, "b": scenario_b, "c": scenario_c, "d": scenario_d, "e": scenario_e,
              "f": scenario_f, "g": scenario_g, "h": scenario_h, "i": scenario_i, "j": scenario_j,
-             "k": scenario_k}
+             "k": scenario_k, "l": scenario_l}
     failed = 0
     for key in args or every:
         try:

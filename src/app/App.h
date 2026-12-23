@@ -87,7 +87,7 @@ struct SecondaryWindow {
 
 // Une ligne « travail » : orchestration (chargée ou seulement enregistrée) ou conversation.
 struct DashWork {
-    std::string key, convId, project;  // project : chemin du projet d'une orchestration
+    std::string key, project;  // project : chemin du projet de l'orchestration
     std::string name, info, state, tail;
     const char* icon = "·";
     int tone = 0;  // 0 au repos, 1 travaille, 2 attend, 3 fini, 4 erreur
@@ -155,10 +155,8 @@ struct OpenConversation {
     bool wasBusy = false;
 
     // Tableau de bord
-    std::string dashDraft;             // réponse rapide depuis la carte
     size_t seenEntries = (size_t)-1;   // pour le journal d'activité (-1 : pas encore initialisé)
     size_t seenPermissions = 0;
-    bool focusDashDraft = false;
 
     std::vector<claude::Artifact> allArtifacts;  // toute la conversation (galerie), les plus récents d'abord
     double allArtifactsAt = -1e9;
@@ -338,6 +336,29 @@ private:
     void demoRequests();  // --panel orchestrator:demandes / dashboard:demandes : demandes inventées (captures)
     void demoSeveral();   // --panel dashboard|a-vous|orchestrator:plusieurs : deux orchestrations inventées
     void drawPageSwitch();                    // Dashboard.cpp
+    void drawFeedComposer(bool detached);     // FeedPage.cpp : le champ « Demander | Déléguer » du tableau de bord
+    void feedSend(OpenConversation* target);  // nul : nouvelle discussion
+    ws::Folder* feedProject();                // projet visé par le champ
+    void drawFeedDelegate(bool detached);     // « Déléguer » : budget, contrôles et « Démarrer »
+    void drawDelegateBudget();                // budget du brouillon (formulaire et fil)
+    void drawPermissionModeItems(OpenConversation& oc);  // PromptEditor.cpp
+    void drawBypassConfirm(OpenConversation& oc);
+    std::string pendingBypass_;               // conversation qui attend la confirmation « Tout autoriser »
+    struct FeedState {
+        int filter = 0, mode = 0;  // Tout · À traiter · En cours · Résultats ; Demander | Déléguer
+        std::string project;       // chemin UTF-8, "" : tous
+        std::string open;          // élément déplié (un seul)
+        std::string draft, model;
+        bool modelChosen = false, focus = false, scrollToOpen = false;
+        bool older = false;              // « Plus anciens » déplié
+        float composerH = 120, openY = -1;
+        std::vector<std::string> order;  // ordre des discussions, figé tant qu'un élément est déplié
+        bool keys = false, reveal = false;  // liste parcourue au clavier ; ligne à ramener à l'écran
+        std::string cursor, seen;        // ligne visée au clavier ; brouillon de travail déjà contrôlé
+        std::map<std::string, std::string> titles;  // discussions sans titre : début du premier message
+    } feed_;
+    bool feedCard_ = false;   // formulaire du chef de projet dans une carte du tableau de bord : « Précisions » replié
+    bool feedEmbed_ = false;  // conversation dépliée au tableau de bord : sans éditeur ni demandes (champ du bas, cartes)
     void drawDashboard(bool detached);        // Dashboard.cpp
     // Formulaire « Déléguer » (DelegateForm.cpp).
     void openDelegateForm(bool detached, const std::vector<DashWork>& works);
@@ -408,11 +429,11 @@ private:
     void demoAuthorization();                  // --panel autorisation (captures)
     void dashReadSaved(bool wait = false);  // orchestrations enregistrées, relues en tâche de fond (`wait` : attendre)
     void dashFillSaved();                   // dashSaved_ d'après les valeurs connues
-    void drawDashList(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool narrow);
-    void drawDashDetail(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool detached);
-    void drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& requests, bool detached);
-    void drawDashConversation(OpenConversation& oc, int index);
     void drawDashOrchestration(const DashWork& w, bool detached);
+    void dashTalkState(const OpenConversation& oc, int& tone, const char*& icon, std::string& side);
+    void drawDashTalkInfo(OpenConversation& oc, int index, bool detached);
+    void drawDashPermission(OpenConversation& oc, const DashRequest& r, bool inert);
+    std::string feedTitle(const std::string& id);  // titre d'une discussion qui n'en a pas
     void drawActivityFeed();
     void drawShortcutTables();                // AppMenus.cpp
     // Page « Orchestrateur » (OrchestratorPanel.cpp)
@@ -1032,7 +1053,6 @@ private:
 
     // Pages : 0 = cockpit, 1 = tableau de bord des conversations, 2 = orchestrateur, 3 = designer
     int page_ = 0;
-    int dashFilter_ = 0;           // 0 tout, 1 actifs
     DashQueue dashQueue_;
     std::string dashSearch_, dashSavedFor_ = "?";
     app::DashSavedStore dashStore_;
@@ -1042,7 +1062,6 @@ private:
     std::string barKey_, barDrawer_;          // demande sur la ligne « À vous », demande ouverte dans son volet
     double barSince_ = 0;                     // dernier changement de demande (boutons inactifs juste après)
     int barChoice_ = -1;
-    float dashListH_ = 0;                     // tableau étroit : hauteur du contenu de la liste
     double dashLostUntil_ = 0;        // « cette demande n'attend plus »
     int dashLastFrame_ = -10;
     std::deque<ActivityEvent> activity_;   // plus récent en tête

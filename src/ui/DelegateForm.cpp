@@ -196,7 +196,7 @@ void App::openDelegateForm(bool detached, const std::vector<DashWork>& works) {
     for (auto& p : workspace_.projects())
         if (p->name != "Divers") projects.push_back(util::pathToUtf8(p->path));
     // Projet de la ligne choisie (travail, discussion ou demande), sinon celui de l'orchestration affichée.
-    std::string sel = dashQueue_.selected();
+    std::string sel = feed_.open.empty() ? dashQueue_.selected() : feed_.open;
     if (dashQueue_.has(sel)) sel = sel.substr(0, sel.find('\n'));
     for (auto& w : works)
         if (w.key == sel && !w.project.empty()) wanted.push_back(w.project);
@@ -265,8 +265,48 @@ void App::delegateStart() {
     delegate_.drafts.erase(delegate_.project);
     delegate_.open = false;
     dashReadSaved();
-    dashQueue_.select("orch:" + delegate_.project);
+    feed_.open = "orch:" + delegate_.project;
     dashFeed_ = false;
+}
+
+// Budget du brouillon du projet choisi (`delegate_.project`) : niveau, résumé et barres « Personnalisé ».
+void App::drawDelegateBudget() {
+    const claude::OrchestratorSettings& s = delegate_.preview.settings;
+    DelegateDraft& draft = delegate_.drafts[delegate_.project];
+    // Tout se passe sur une copie : le projet n'est écrit qu'au lancement.
+    claude::OrchestratorSettings shown = draftSettings(s, draft);
+    claude::BudgetChoice& kept = budgetChoice_[delegate_.project];
+    claude::BudgetChoice choice{draft.preset < 0 && (draft.custom || kept.custom), kept.kept};
+    const int picked =
+        launchBudgetCombo(shown, budgetIndex(shown, choice.custom), -FLT_MIN, &delegate_.combo);
+    if (picked >= 0 && picked < 4) {
+        claude::chooseBudgetPreset(shown, choice, claude::kBudgetPresets[picked]);
+        draft.preset = picked;
+        draft.custom = false;
+        draft.budget.reset();
+    } else if (picked == 4) {
+        claude::chooseCustomBudget(shown, choice);
+        draft.preset = -1;
+        draft.custom = true;
+        draft.budget.reset();
+        if (!claude::sameBudget(shown, s)) draft.budget = shown;
+    }
+    kept.kept = choice.kept;
+    const bool custom = budgetIndex(shown, choice.custom) == 4;
+    if (const std::string sum = budgetHint(shown, custom); !sum.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", sum.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    if (custom) {
+        bool released = false, typing = false;
+        if (drawBudgetCustom(shown, nullptr, ImGui::GetContentRegionAvail().x, released, &typing)) {
+            draft.preset = -1;
+            draft.custom = true;
+            draft.budget = shown;
+        }
+        if (typing) delegate_.combo = true;  // Échap sort d'abord de la saisie
+    }
 }
 
 void App::drawDelegateForm(bool detached) {
@@ -340,40 +380,7 @@ void App::drawDelegateForm(bool detached) {
         }
 
         label(fontBold, "Combien dépenser ?");
-        // Tout se passe sur une copie : le projet n'est écrit qu'au lancement.
-        claude::OrchestratorSettings shown = draftSettings(s, draft);
-        claude::BudgetChoice& kept = budgetChoice_[delegate_.project];
-        claude::BudgetChoice choice{draft.preset < 0 && (draft.custom || kept.custom), kept.kept};
-        const int picked =
-            launchBudgetCombo(shown, budgetIndex(shown, choice.custom), -FLT_MIN, &delegate_.combo);
-        if (picked >= 0 && picked < 4) {
-            claude::chooseBudgetPreset(shown, choice, claude::kBudgetPresets[picked]);
-            draft.preset = picked;
-            draft.custom = false;
-            draft.budget.reset();
-        } else if (picked == 4) {
-            claude::chooseCustomBudget(shown, choice);
-            draft.preset = -1;
-            draft.custom = true;
-            draft.budget.reset();
-            if (!claude::sameBudget(shown, s)) draft.budget = shown;
-        }
-        kept.kept = choice.kept;
-        const bool custom = budgetIndex(shown, choice.custom) == 4;
-        if (const std::string sum = budgetHint(shown, custom); !sum.empty()) {
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextDisabled("%s", sum.c_str());
-            ImGui::PopTextWrapPos();
-        }
-        if (custom) {
-            bool released = false, typing = false;
-            if (drawBudgetCustom(shown, nullptr, ImGui::GetContentRegionAvail().x, released, &typing)) {
-                draft.preset = -1;
-                draft.custom = true;
-                draft.budget = shown;
-            }
-            if (typing) delegate_.combo = true;  // Échap sort d'abord de la saisie
-        }
+        drawDelegateBudget();
 
         ImGui::Spacing();
         const size_t team = f ? f->agents().size() : 0;

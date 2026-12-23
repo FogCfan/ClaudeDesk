@@ -81,7 +81,6 @@ void App::drawQuickBar(OpenConversation& oc) {
     };
 
     // Une seule puce pour modèle, effort et mode : fermée, elle nomme tout ce qui n'est pas au défaut.
-    static std::string pendingBypass;
     const float ctx = s.stats.contextWindow > 0 ? (float)s.stats.contextTokens / (float)s.stats.contextWindow : 0.0f;
     {
         const std::string model = s.config.model.empty() ? "Modèle par défaut" : claude::modelDisplayName(s.config.model);
@@ -129,17 +128,7 @@ void App::drawQuickBar(OpenConversation& oc) {
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu(("Mode : " + util::toLower(mode) + "###qmode").c_str())) {
-                for (auto& c : claude::permissionModeChoices()) {
-                    bool bad = std::string(c.value) == "bypassPermissions";
-                    if (bad) ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
-                    if (ImGui::Selectable(c.label, c.value == s.config.permissionMode)) {
-                        if (bad && settings_.confirmBypass) pendingBypass = s.localId;
-                        else s.setPermissionMode(c.value);
-                    }
-                    if (bad) ImGui::PopStyleColor();
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("%s", c.help);
-                }
+                drawPermissionModeItems(oc);
                 ImGui::EndMenu();
             }
             if (accounts) drawAccountMenu(oc);
@@ -167,21 +156,7 @@ void App::drawQuickBar(OpenConversation& oc) {
                                   util::humanTokens(s.stats.contextWindow).c_str());
         }
     }
-    if (pendingBypass == s.localId) {
-        ImGui::OpenPopup("Confirmer le mode « Tout autoriser »");
-        pendingBypass.clear();
-    }
-    if (ImGui::BeginPopupModal("Confirmer le mode « Tout autoriser »", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextColored(pal.err, "Claude pourra exécuter n'importe quelle commande et modifier n'importe quel fichier");
-        ImGui::TextColored(pal.err, "sans vous demander. À réserver aux environnements jetables.");
-        if (ImGui::Button("Activer quand même")) {
-            s.setPermissionMode("bypassPermissions");
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Annuler")) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
+    drawBypassConfirm(oc);
     // Joindre
     next("+ Joindre");
     if (ui::chip("+ Joindre", &pal.dim)) {
@@ -391,6 +366,41 @@ void App::drawSlashPopup(OpenConversation& oc, const std::string& prefix) {
         oc.hasReplace = true;
         oc.focusEditor = true;
         oc.slashSelection = 0;
+    }
+}
+
+void App::drawPermissionModeItems(OpenConversation& oc) {
+    auto& s = *oc.session;
+    for (auto& c : claude::permissionModeChoices()) {
+        const bool bad = std::string(c.value) == "bypassPermissions";
+        if (bad) ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().err);
+        if (ImGui::Selectable(c.label, c.value == s.config.permissionMode)) {
+            if (bad && settings_.confirmBypass) pendingBypass_ = s.localId;
+            else s.setPermissionMode(c.value);
+        }
+        if (bad) ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", c.help);
+    }
+}
+
+void App::drawBypassConfirm(OpenConversation& oc) {
+    const auto& pal = ui::palette();
+    auto& s = *oc.session;
+    if (pendingBypass_ == s.localId) {
+        ImGui::OpenPopup("Confirmer le mode « Tout autoriser »");
+        pendingBypass_.clear();
+    }
+    if (ImGui::BeginPopupModal("Confirmer le mode « Tout autoriser »", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextColored(pal.err, "Claude pourra exécuter n'importe quelle commande et modifier n'importe quel fichier");
+        ImGui::TextColored(pal.err, "sans vous demander. À réserver aux environnements jetables.");
+        if (ImGui::Button("Activer quand même")) {
+            s.setPermissionMode("bypassPermissions");
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Annuler")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 }
 

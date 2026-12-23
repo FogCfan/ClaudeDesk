@@ -483,6 +483,7 @@ void App::drawConversation(OpenConversation& oc) {
     // --- Hauteur réservée en bas : permissions + barre rapide + éditeur ---
     float lineH = ImGui::GetFrameHeightWithSpacing();
     float bottom = oc.editorHeight + (oc.quickBarHeight > 0 ? oc.quickBarHeight : lineH * 1.4f) + 10;
+    if (feedEmbed_) bottom = 1;  // dans le fil : pas d'éditeur, seulement les demandes
     if (!s.permissions.empty())
         bottom += oc.permPanelHeight > 0 ? oc.permPanelHeight
                                          : std::min(ImGui::GetContentRegionAvail().y * 0.55f, ImGui::GetFontSize() * 20);
@@ -759,6 +760,8 @@ void App::drawConversation(OpenConversation& oc) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Aller en bas");
         ImGui::SetCursorPos(saved);
     }
+
+    if (feedEmbed_) return;
 
     // Séparateur redimensionnable entre le fil et l'éditeur
     {

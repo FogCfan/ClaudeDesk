@@ -321,8 +321,8 @@ void App::drawApiLimitWindow() {
             OpenConversation& oc = *open_[idx];
             if (oc.session->state == claude::SessionState::Idle && authRestartPending_) oc.session->stop(false);
             if (oc.draft == apiPendingText_) sendDraft(oc);
-            else if (sendText(oc, apiPendingText_, apiPendingImages_, apiPendingRemember_) && oc.dashDraft == apiPendingText_)
-                oc.dashDraft.clear();
+            else if (sendText(oc, apiPendingText_, apiPendingImages_, apiPendingRemember_) && feed_.draft == apiPendingText_)
+                feed_.draft.clear();
         }
         apiPendingConv_.clear();
         apiPendingText_.clear();

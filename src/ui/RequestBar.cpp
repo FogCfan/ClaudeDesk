@@ -357,12 +357,17 @@ void App::drawRunQuestion(const std::string& id) {
         ImGui::PopID();
     }
     ImGui::Spacing();
-    ImGui::TextDisabled("Précisions pour l'orchestrateur (facultatif)");
-    ui::withMic("##extra", 0, [&](float w) {
-        return ImGui::InputTextMultiline("##extra", &form->extra, ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
-                                         ImGuiInputTextFlags_WordWrap);
-    });
-    placeholder(form->extra, "Une consigne pour la suite, une contrainte, un contexte…");
+    // Dans une carte du tableau de bord, le champ facultatif est replié.
+    const bool folded = feedCard_ && !ImGui::TreeNode("Précisions (facultatif)###extrafold");
+    if (!folded) {
+        if (!feedCard_) ImGui::TextDisabled("Précisions pour l'orchestrateur (facultatif)");
+        ui::withMic("##extra", 0, [&](float w) {
+            return ImGui::InputTextMultiline("##extra", &form->extra, ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
+                                             ImGuiInputTextFlags_WordWrap);
+        });
+        placeholder(form->extra, "Une consigne pour la suite, une contrainte, un contexte…");
+        if (feedCard_) ImGui::TreePop();
+    }
     ImGui::BeginDisabled(!anyAnswer);
     ui::pushAccentButton();
     bool submit = ImGui::Button("Envoyer la réponse");
