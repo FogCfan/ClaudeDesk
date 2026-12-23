@@ -317,7 +317,7 @@ int App::run(int argc, char** argv) {
         if (optPanel_ == "dashboard:deleguer-commencer") delegateStart();
     }
     // --panel a-vous[:voir|:clics] : les mêmes demandes inventées, vues depuis le cockpit (ligne « À vous »).
-    if (optPanel_.rfind("a-vous", 0) == 0) {
+    if (optPanel_.rfind("a-vous", 0) == 0 && optPanel_.rfind("a-vous:plusieurs", 0) != 0) {
         for (auto& p : workspace_.projects())
             if (!orch_ && p->name != "Divers" && !p->agents().empty()) loadOrchestrator(p.get());
         demoRequests();
@@ -327,6 +327,9 @@ int App::run(int argc, char** argv) {
         if (optPanel_ == "a-vous:voir")
             if (const auto all = barRequests(); !all.empty()) barKey_ = barDrawer_ = all.front().key;
     }
+    // --panel dashboard:plusieurs, a-vous:plusieurs[:voir] : deux projets inventés, deux orchestrations actives dont
+    // une pose une question. Rien n'est lancé.
+    if (optPanel_ == "dashboard:plusieurs" || optPanel_.rfind("a-vous:plusieurs", 0) == 0) demoSeveral();
     if (optPanel_ == "apilimit") showApiLimit_ = true;  // fenêtre « Limite de dépenses API » (capture)
     if (optPanel_ == "orchestrator:discussion") orchShowDiscussion_ = true;
     // --panel orchestrator[:budget|:modeles|:execution|:discussion] : ouvre la page (et un groupe des réglages).

@@ -6,10 +6,13 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <imgui_stdlib.h>
 
 #include "app/App.h"
 #include "claude/Transcript.h"
 #include "ui/Anim.h"
+#include "ui/Dictation.h"
+#include "ui/Markdown.h"
 #include "ui/Theme.h"
 #include "util/Strings.h"
 
@@ -57,7 +60,7 @@ std::vector<DashRequest> App::barRequests() {
         chefInView = true;
     }
     std::erase_if(all, [&](const DashRequest& r) {
-        return r.convId.empty() ? chefInView : std::find(inView.begin(), inView.end(), r.convId) != inView.end();
+        return r.convId.empty() ? chefInView && r.orch == orchProject_ : std::find(inView.begin(), inView.end(), r.convId) != inView.end();
     });
     return all;
 }
@@ -123,19 +126,19 @@ void App::drawRequestBar() {
     std::vector<std::string> options;
     bool permission = false, plan = false;
     const char* risk = nullptr;
-    if (!oc) {
-        const auto& qs = orch_->questions;
-        what = qs.empty() ? util::firstLine(orch_->humanQuestion, 400)
+    if (const claude::Orchestrator* e = oc ? nullptr : orchEngine(r.orch); !oc && e) {
+        const auto& qs = e->questions;
+        what = qs.empty() ? util::firstLine(e->humanQuestion, 400)
                           : (qs[0].title.empty() ? util::firstLine(qs[0].text, 400) : qs[0].title);
         if (qs.size() == 1) options = qs[0].options;
         if (qs.size() > 1) what = std::to_string(qs.size()) + " questions : " + what;
-    } else if (req.isQuestion) {
+    } else if (oc && req.isQuestion) {
         const json qs = req.input.value("questions", json::array());
         if (!qs.empty()) what = jstr(qs[0], "question");
         if (qs.size() == 1 && !qs[0].value("multiSelect", false))
             for (auto& o : qs[0].value("options", json::array())) options.push_back(jstr(o, "label"));
         if (qs.size() > 1) what = std::to_string(qs.size()) + " questions : " + what;
-    } else {
+    } else if (oc) {
         plan = req.toolName == "ExitPlanMode";
         permission = !plan;
         if (req.toolName == "Bash" || req.toolName == "PowerShell") risk = commandRisk(jstr(req.input, "command"));
@@ -251,12 +254,162 @@ void App::answerFromBar(const DashRequest& r, const std::string& choice) {
         }
         return;
     }
-    if (!orch_ || r.key != "question:" + std::to_string(orch_->questionSeq)) return;  // question remplacée entre-temps
+    const claude::Orchestrator* e = orchEngine(r.orch);
+    if (!e) return;
     std::string title;
-    if (!orch_->questions.empty())
-        title = orch_->questions[0].title.empty() ? util::firstLine(orch_->questions[0].text, 140) : orch_->questions[0].title;
-    if (!orchestratorAnswer((title.empty() ? "" : "**" + title + "**\n") + choice))
-        toast("Réponse impossible pour l'instant : le chef de projet est occupé.", true);
+    if (!e->questions.empty())
+        title = e->questions[0].title.empty() ? util::firstLine(e->questions[0].text, 140) : e->questions[0].title;
+    // Refusée (question remplacée, chef occupé) : la raison est dite, le choix reste coché.
+    const OrchVerdict v = orchAnswer(r.orch, r.questionSeq, (title.empty() ? "" : "**" + title + "**\n") + choice);
+    if (!v.ok) toast(v.reason, true);
+}
+
+// La question d'un chef de projet et son formulaire, pour l'orchestration `id`, affichée ou non. La saisie est
+// gardée par orchestration ; la réponse part avec le numéro de la question montrée.
+void App::drawRunQuestion(const std::string& id) {
+    const auto& pal = ui::palette();
+    const claude::Orchestrator* e = orchEngine(id);
+    claude::OrchForm* form = orchForm(id);
+    if (!e || !form || e->state != claude::OrchState::WaitingHuman) return;
+    std::vector<claude::HumanQuestion> qs = e->questions;
+    if (qs.empty()) {
+        claude::HumanQuestion q;
+        q.title = q.text = e->humanQuestion;
+        qs.push_back(q);
+    }
+    form->sync(e->questionSeq, qs);
+    const int seq = form->seq;
+    auto send = [&](const std::string& answer) {
+        const OrchVerdict v = orchAnswer(id, seq, answer);
+        if (v.ok) askError_.erase(id);
+        else askError_[id] = v.reason;
+    };
+    float pulse = settings_.animations ? 0.6f + 0.4f * (float)std::sin(now_ * 3.0) : 1.0f;
+    if (settings_.animations) ui::anim::markBusy();
+    ImGui::PushID(id.c_str());
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, pulse));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, 0.07f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 2.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 10,
+                                                                              ImGui::GetMainViewport()->WorkSize.y * 0.47f)));
+    ImGui::BeginChild("##question", ImVec2(0, 0),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PushFont(fontBold, 0.0f);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(pal.warn, qs.size() > 1 ? "❓ L'orchestrateur a %d questions pour vous" : "❓ L'orchestrateur a besoin de vous",
+                       (int)qs.size());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("L'orchestration est en attente. Elle reprend dès votre réponse.");
+    ImGui::PopTextWrapPos();
+    ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
+    auto placeholder = [](const std::string& value, const char* hint) {
+        if (!value.empty() || ImGui::IsItemActive()) return;
+        const ImVec2 p = ImGui::GetItemRectMin(), pad = ImGui::GetStyle().FramePadding;
+        ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + pad.x, p.y + pad.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), hint);
+    };
+    bool anyAnswer = !util::trim(form->extra).empty();
+    for (size_t i = 0; i < qs.size(); ++i) {
+        ImGui::PushID((int)i);
+        ImGui::Spacing();
+        if (qs.size() > 1) {
+            if (i > 0) ImGui::Separator();
+            ImGui::TextColored(pal.accent, "Question %d / %d", (int)i + 1, (int)qs.size());
+        }
+        ui::renderMarkdown(ui::parseMarkdown(qs[i].text), md, 885000 + (int)i);
+        int& sel = form->sel[i];
+        for (size_t k = 0; k < qs[i].options.size(); ++k) {
+            const bool on = sel == (int)k;
+            const bool rec = util::containsInsensitive(qs[i].options[k], "recommand");
+            ImGui::PushID((int)k);
+            if (on) ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.35f));
+            const std::string label = std::string(on ? "◉  " : "○  ") + qs[i].options[k];
+            if (ImGui::Selectable(label.c_str(), on)) sel = (int)k;
+            if (on) ImGui::PopStyleColor();
+            if (rec && !on && ImGui::IsItemHovered()) ImGui::SetTooltip("Option recommandée par l'orchestrateur");
+            ImGui::PopID();
+        }
+        if (!qs[i].options.empty()) {
+            const bool other = sel == -2;
+            if (ImGui::Selectable(other ? "◉  Autre :" : "○  Autre :", other, ImGuiSelectableFlags_None,
+                                  ImVec2(ImGui::CalcTextSize("○  Autre :").x, 0)))
+                sel = -2;
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-1);
+            if (ui::withMic("##other", ImGui::CalcItemWidth(), [&](float w) {
+                    ImGui::SetNextItemWidth(w);
+                    return ImGui::InputTextWithHint("##other", "votre propre réponse", &form->other[i]);
+                }))
+                sel = -2;
+        } else {
+            // Réponses suggérées dans la question (« réponds « … » ») : un clic remplit la réponse.
+            for (size_t k = 0; k < qs[i].suggestions.size(); ++k) {
+                ImGui::PushID(500 + (int)k);
+                const std::string b = "Répondre « " + qs[i].suggestions[k] + " »";
+                if (ImGui::Button(b.c_str())) form->other[i] = qs[i].suggestions[k];
+                ImGui::PopID();
+                ImGui::SameLine();
+            }
+            if (!qs[i].suggestions.empty()) ImGui::NewLine();
+            ui::withMic("##free", 0, [&](float w) {
+                return ImGui::InputTextMultiline("##free", &form->other[i], ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
+                                                 ImGuiInputTextFlags_WordWrap);
+            });
+            placeholder(form->other[i], "Votre réponse…");
+            if (!util::trim(form->other[i]).empty()) sel = -2;
+        }
+        if (sel >= 0 || (sel == -2 && !util::trim(form->other[i]).empty())) anyAnswer = true;
+        ImGui::PopID();
+    }
+    ImGui::Spacing();
+    ImGui::TextDisabled("Précisions pour l'orchestrateur (facultatif)");
+    ui::withMic("##extra", 0, [&](float w) {
+        return ImGui::InputTextMultiline("##extra", &form->extra, ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
+                                         ImGuiInputTextFlags_WordWrap);
+    });
+    placeholder(form->extra, "Une consigne pour la suite, une contrainte, un contexte…");
+    ImGui::BeginDisabled(!anyAnswer);
+    ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+    bool submit = ImGui::Button("Envoyer la réponse");
+    ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+    if (anyAnswer && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::GetIO().KeyCtrl &&
+        ImGui::IsKeyPressed(ImGuiKey_Enter, false))
+        submit = true;
+    ui::sameLineIfFits(ImGui::CalcTextSize("Ctrl+Entrée").x);
+    ImGui::TextDisabled("Ctrl+Entrée");
+    ui::sameLineIfFits(ui::buttonWidth("Laisse-le décider"));
+    if (ImGui::Button("Laisse-le décider"))
+        send("Je te laisse décider : choisis l'option la plus prudente (ou celle que tu recommandes), justifie-la en "
+             "une phrase, et continue.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("L'orchestrateur tranche lui-même et continue.");
+    ui::sameLineIfFits(ui::buttonWidth("Voir la discussion"));
+    const bool discussion = ImGui::Button("Voir la discussion");
+    if (submit) {
+        std::string answer;
+        for (size_t i = 0; i < qs.size(); ++i) {
+            const std::string a = form->sel[i] >= 0 ? qs[i].options[form->sel[i]] : util::trim(form->other[i]);
+            const std::string title = qs[i].title.empty() ? util::firstLine(qs[i].text, 140) : qs[i].title;
+            if (qs.size() > 1) answer += "**" + std::to_string(i + 1) + ". " + title + "**\n";
+            else if (!qs[i].options.empty()) answer += "**" + title + "**\n";
+            answer += (a.empty() ? "(pas de réponse : décide)" : a) + "\n\n";
+        }
+        if (!util::trim(form->extra).empty()) answer += "Précisions : " + util::trim(form->extra) + "\n";
+        send(util::trim(answer));
+    }
+    if (auto it = askError_.find(id); it != askError_.end()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(pal.warn, "%s", it->second.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::PopID();
+    if (discussion) orchShow(id, true);
 }
 
 // Volet « Voir » : la demande entière, à droite, sans quitter la page.
@@ -287,7 +440,8 @@ void App::drawRequestDrawer() {
     bool close = ui::smallButton("Fermer");
     ImGui::Separator();
     if (it->convId.empty()) {
-        drawOrchestratorQuestion();
+        if (orchList().size() > 1) ImGui::TextDisabled("%s", it->who.c_str());
+        drawRunQuestion(it->orch);
     } else if (const int i = indexOfConversation(it->convId); i >= 0) {
         OpenConversation& oc = *open_[i];
         for (auto& p : oc.session->permissions)

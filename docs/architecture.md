@@ -126,6 +126,9 @@ Une seule **travaille** à la fois ; plusieurs peuvent rester chargées (voir «
   `orchEngine`. Synthèses, tri et raisons de refus sont dans `OrchRuns` (testés sans fenêtre).
   ⚠ Garder l'`id` (chemin du projet) d'une image à l'autre, jamais un pointeur ; hors de la page Orchestrateur, ne pas
   lire `orch_`. `OrchRun::busy()` (au travail ou finissant ses tâches) garde la conception et le transfert.
+  Tableau de bord, barre du haut, « À vous » et « Déléguer » passent par là et montrent plusieurs orchestrations ; leur
+  formulaire de question est `App::drawRunQuestion(id)` (RequestBar.cpp), la saisie restant dans `OrchRun::form`.
+  Captures : `--panel dashboard:plusieurs`, `a-vous:plusieurs[:voir]`.
   ```cpp
   for (const OrchSummary& s : orchList()) {
       ImGui::TextUnformatted(s.name.c_str());  // toujours avec la question

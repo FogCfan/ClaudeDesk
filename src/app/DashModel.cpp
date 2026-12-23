@@ -94,8 +94,19 @@ std::string sinceLabel(int64_t since, int64_t now) {
     return buf;
 }
 
-std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations, const std::string& chefName,
-                                      int questionSeq) {
+std::vector<PendingChef> pendingChefs(const std::vector<claude::OrchSummary>& orchestrations) {
+    std::vector<PendingChef> out;
+    for (auto& s : orchestrations)
+        if (s.questions > 0) out.push_back({s.id, s.name + " › Chef", s.questionSeq});
+    return out;
+}
+
+int activeOrchestrations(const std::vector<claude::OrchSummary>& orchestrations) {
+    return (int)std::count_if(orchestrations.begin(), orchestrations.end(), [](const auto& s) { return s.active; });
+}
+
+std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations,
+                                      const std::vector<PendingChef>& chefs) {
     std::vector<DashRequest> out;
     for (auto& c : conversations)
         for (auto& i : c.items) {
@@ -108,12 +119,14 @@ std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversa
             r.what = i.question ? "question" : i.plan ? "plan à valider" : "autorisation : " + i.action;
             out.push_back(std::move(r));
         }
-    if (questionSeq >= 0) {
+    for (auto& c : chefs) {
         DashRequest r;
-        r.key = "question:" + std::to_string(questionSeq);
-        r.who = chefName;
+        r.key = "question:" + c.orch + "\n" + std::to_string(c.questionSeq);
+        r.who = c.who;
         r.what = "question, projet arrêté";
         r.question = true;
+        r.orch = c.orch;
+        r.questionSeq = c.questionSeq;
         out.push_back(std::move(r));
     }
     return out;
@@ -143,6 +156,11 @@ std::string launchBlock(const LaunchCheck& c) {
     if (!c.agents) return "Ce projet n'a pas encore d'équipe : ajoutez-lui un thème.";
     if (util::trim(c.objective).empty()) return "Écrivez ce qu'il faut obtenir.";
     return {};
+}
+
+std::string delegateBlock(const LaunchCheck& c, const claude::OrchVerdict& verdict) {
+    if (c.claudeFound && c.hasProject && !verdict.ok) return verdict.reason;
+    return launchBlock(c);
 }
 
 DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const std::string& live) {

@@ -89,14 +89,14 @@ TEST_CASE("demandes en attente : une seule liste, une ligne par demande et la qu
         {"c1", "Boutique › Code", {{"r1", "exécuter une commande"}, {"r2", "", true}}},
         {"c2", "Boutique › Tests", {}},
     };
-    const auto list = app::listRequests(convs, "Boutique › Chef", 4);
+    const auto list = app::listRequests(convs, {{"/boutique", "Boutique › Chef", 4}});
     REQUIRE(list.size() == 3);
     CHECK(list[0].key == "c1\nr1");
     CHECK(list[0].what == "autorisation : exécuter une commande");
     CHECK(list[1].question);
     CHECK(list[2].convId.empty());
-    CHECK(list[2].key == "question:4");
-    CHECK(app::listRequests(convs, "", -1).size() == 2);
+    CHECK(list[2].key == "question:/boutique\n4");
+    CHECK(app::listRequests(convs, {}).size() == 2);
 }
 
 TEST_CASE("demandes en attente : suppression et envoi en ligne repérés") {
@@ -229,4 +229,77 @@ TEST_CASE("budget personnalisé : un brouillon n'est appliqué qu'au lancement")
     app::applyDraftBudget(saved, c, d);
     CHECK(saved.usagePause == doctest::Approx(0.7));
     CHECK(c.custom);
+}
+
+namespace {
+
+// Deux projets : le second chargé pose une question, le premier travaille.
+void twoRuns(claude::OrchRuns& runs) {
+    claude::OrchRun& a = runs.add("/boutique");
+    a.engine.state = claude::OrchState::Working;
+    a.engine.questionSeq = 2;
+    claude::OrchRun& b = runs.add("/meteo");
+    b.engine.state = claude::OrchState::WaitingHuman;
+    b.engine.questionSeq = 2;
+    claude::HumanQuestion q;
+    q.title = "Quelle unité ?";
+    b.engine.questions = {q};
+}
+
+std::vector<claude::OrchSummary> summaries(const claude::OrchRuns& runs) {
+    return runs.summarize("/boutique", 1000, 0, [](const claude::OrchRun& r) {
+        claude::OrchFacts f;
+        f.name = r.project == "/meteo" ? "Météo" : "Boutique";
+        return f;
+    });
+}
+
+}  // namespace
+
+TEST_CASE("plusieurs orchestrations : la question en tête, nommée par son projet") {
+    claude::OrchRuns runs;
+    twoRuns(runs);
+    const auto list = summaries(runs);
+    REQUIRE(list.size() == 2);
+    CHECK(list[0].id == "/meteo");
+    CHECK(app::activeOrchestrations(list) == 2);
+    const auto chefs = app::pendingChefs(list);
+    REQUIRE(chefs.size() == 1);
+    CHECK(chefs[0].who == "Météo › Chef");
+    CHECK(chefs[0].questionSeq == 2);
+}
+
+TEST_CASE("plusieurs orchestrations : un seul compteur sur deux projets") {
+    claude::OrchRuns runs;
+    twoRuns(runs);
+    runs.find("/boutique")->engine.state = claude::OrchState::WaitingHuman;  // même numéro de question des deux côtés
+    const std::vector<app::PendingSource> convs = {{"c1", "Boutique › Code", {{"r1", "exécuter une commande"}}}};
+    const auto list = app::listRequests(convs, app::pendingChefs(summaries(runs)));
+    REQUIRE(list.size() == 3);
+    CHECK(list[1].key != list[2].key);
+    CHECK(list[1].orch != list[2].orch);
+}
+
+TEST_CASE("plusieurs orchestrations : réponse périmée refusée, l'autre projet intact") {
+    claude::OrchRuns runs;
+    twoRuns(runs);
+    const auto stale = runs.answerVerdict("/meteo", 1, "Degrés");
+    CHECK_FALSE(stale.ok);
+    CHECK_FALSE(stale.reason.empty());
+    CHECK_FALSE(runs.answerVerdict("/boutique", 2, "Degrés").ok);  // elle n'attend rien
+    CHECK(runs.answerVerdict("/meteo", 2, "Degrés").ok);
+    CHECK(runs.find("/meteo")->engine.state == claude::OrchState::WaitingHuman);
+    CHECK(runs.find("/boutique")->engine.state == claude::OrchState::Working);
+}
+
+TEST_CASE("Déléguer : le refus des orchestrations passe avant les vérifications du projet") {
+    app::LaunchCheck c;
+    c.agents = 1;
+    c.objective = "Faire la page";
+    CHECK(app::delegateBlock(c, {}).empty());
+    CHECK(app::delegateBlock(c, {false, "« Météo » travaille déjà.", "/meteo"}) == "« Météo » travaille déjà.");
+    c.ownActive = true;
+    CHECK_FALSE(app::delegateBlock(c, {}).empty());
+    c.hasProject = false;
+    CHECK(app::delegateBlock(c, {false, "Ce projet n'existe plus.", ""}) == "Choisissez un projet.");
 }

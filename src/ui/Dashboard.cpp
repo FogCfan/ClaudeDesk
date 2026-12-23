@@ -3,6 +3,7 @@
 // autorisations en un clic, réponse rapide) + un fil d'activité global.
 // S'affiche dans la fenêtre principale (Ctrl+2) ou dans sa propre fenêtre (Ctrl+Maj+D).
 #include <algorithm>
+#include <set>
 #include <cfloat>
 
 #include <SDL3/SDL.h>
@@ -136,17 +137,28 @@ void App::drawPageSwitch() {
         ImGui::SetTooltip("Toutes les conversations en cours d'un coup d'œil (Ctrl+2)\n"
                           "● = Claude travaille   ⚠ = attend votre décision");
     {
+        const auto& runs = orchList();
+        const int active = activeOrchestrations(runs);
+        bool question = false, running = false;
+        for (auto& s : runs) {
+            if (active <= 1 && !s.shown) continue;  // une seule : celle de la page
+            question |= s.state == claude::OrchState::WaitingHuman;
+            if (const claude::Orchestrator* e = orchEngine(s.id)) running |= e->running();
+        }
         std::string ol = "Orchestrateur";
-        if (orch_ && orch_->state == claude::OrchState::WaitingHuman) ol += "  ❓";
-        else if (orch_ && orch_->running()) ol += "  ●";
+        if (active > 1) ol += "  ● " + std::to_string(active) + (question ? "  ❓" : "");
+        else if (question) ol += "  ❓";
+        else if (running) ol += "  ●";
         ol += "###orchpage";
-        bool question = orch_ && orch_->state == claude::OrchState::WaitingHuman;
         if (question) ImGui::PushStyleColor(ImGuiCol_Text, pal.warn);  // le fond clignote (signal « page2 »)
         if (pageButton(ol.c_str(), page_ == 2, "page2")) page_ = 2;
         if (question) ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered())
+        if (ImGui::IsItemHovered()) {
+            const std::string count = active > 1 ? "\n" + std::to_string(active) + " orchestrations actives" : "";
             ImGui::SetTooltip("Le chef de projet automatique et son équipe d'agents (Ctrl+3)\n"
-                              "● = l'orchestration avance   ❓ = elle attend votre réponse");
+                              "● = l'orchestration avance   ❓ = elle attend votre réponse%s",
+                              count.c_str());
+        }
     }
     {
         std::string dl = "Designer";
@@ -241,18 +253,19 @@ void dimWrapped(const std::string& text) {
 
 }  // namespace
 
-// Membres de l'équipe affichée : conversation → nom (« Chef » pour le cerveau).
-std::map<std::string, std::string> App::dashTeam() {
-    std::map<std::string, std::string> team;
-    if (orch_ && orchProjectFolder()) {
-        for (auto& [agent, id] : orch_->agentConv) team[id] = agent;
-        if (!orch_->brainConvId.empty()) team[orch_->brainConvId] = "Chef";
+// Membres des équipes : conversation → orchestration et nom (« Projet › Chef » pour le cerveau).
+std::map<std::string, std::pair<std::string, std::string>> App::dashTeam() {
+    std::map<std::string, std::pair<std::string, std::string>> team;
+    for (auto& s : orchList()) {
+        const claude::Orchestrator* e = orchEngine(s.id);
+        if (!e) continue;
+        for (auto& [agent, id] : e->agentConv) team[id] = {s.id, s.name + " › " + agent};
+        if (!e->brainConvId.empty()) team[e->brainConvId] = {s.id, s.name + " › Chef"};
     }
     return team;
 }
 
 std::vector<DashRequest> App::dashRequests() {
-    ws::Folder* proj = orch_ ? orchProjectFolder() : nullptr;
     const auto team = dashTeam();
     std::vector<PendingSource> sources;
     for (auto& oc : open_) {
@@ -262,45 +275,56 @@ std::vector<DashRequest> App::dashRequests() {
         auto member = team.find(s.localId);
         PendingSource src;
         src.convId = s.localId;
-        src.who = member != team.end() ? proj->name + " › " + member->second
+        src.who = member != team.end() ? member->second.second
                   : f && !f->name.empty() ? f->name + " › " + s.title
                                           : s.title;
         for (auto& p : s.permissions)
             src.items.push_back({p.requestId, claude::toolAction(p.toolName), p.isQuestion, p.toolName == "ExitPlanMode"});
         sources.push_back(std::move(src));
     }
-    const bool asks = proj && orch_->state == claude::OrchState::WaitingHuman;
-    return listRequests(sources, asks ? proj->name + " › Chef" : std::string(), asks ? orch_->questionSeq : -1);
+    // La synthèse date du début de l'image : la question est relue sur le moteur.
+    std::vector<PendingChef> chefs;
+    for (auto& c : pendingChefs(orchList()))
+        if (const claude::Orchestrator* e = orchEngine(c.orch); e && e->state == claude::OrchState::WaitingHuman)
+            chefs.push_back({c.orch, c.who, e->questionSeq});
+    return listRequests(sources, chefs);
 }
 
 void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>& works) {
-    ws::Folder* proj = orch_ ? orchProjectFolder() : nullptr;
-    const bool shown = proj && (orch_->state != claude::OrchState::Idle || !orch_->brainConvId.empty() || orch_->cycle > 0);
     const auto team = dashTeam();
 
     requests = dashRequests();
 
-    if (shown) {
-        auto& o = *orch_;
+    std::set<std::string> listed;  // orchestrations montrées depuis la mémoire
+    for (auto& s : orchList()) {   // questions d'abord, puis actives
+        const claude::Orchestrator* e = orchEngine(s.id);
+        if (!e || (e->state == claude::OrchState::Idle && e->brainConvId.empty() && e->cycle == 0)) continue;
+        listed.insert(s.id);
         DashWork w;
-        w.key = kOrchKey + orchProject_;
-        w.project = orchProject_;
-        w.name = proj->name;
-        int active = 0;
-        for (ws::Folder* a : proj->agents()) active += agentView(a->name).working;
-        w.info = "étape " + std::to_string(o.cycle) +
-                 (o.settings.maxCycles > 0 ? "/" + std::to_string(o.settings.maxCycles) : std::string());
+        w.key = kOrchKey + s.id;
+        w.project = s.id;
+        w.name = s.name;
+        int active = s.working;
+        if (s.shown)  // l'équipe affichée : aussi les agents occupés hors d'une tâche
+            if (ws::Folder* proj = workspace_.findFolderByPath(util::pathFromUtf8(s.id))) {
+                active = 0;
+                for (ws::Folder* a : proj->agents()) active += agentView(a->name).working;
+            }
+        w.info = "étape " + std::to_string(s.cycle) +
+                 (s.maxCycles > 0 ? "/" + std::to_string(s.maxCycles) : std::string());
         if (active) w.info += " · " + std::to_string(active) + (active > 1 ? " actifs" : " actif");
-        w.state = claude::orchStateLabel(o.state);
-        const bool waits = o.state == claude::OrchState::WaitingHuman || o.state == claude::OrchState::Paused ||
-                           o.state == claude::OrchState::UsagePause;
-        w.tone = waits ? 2 : o.running() ? 1 : o.state == claude::OrchState::Finished ? 3 : 0;
-        w.icon = o.state == claude::OrchState::WaitingHuman ? "?" : waits ? "‖" : o.running() ? "▶" : "✓";
-        if (o.budgetFraction() >= 0) w.tail = "budget " + std::to_string((int)(o.budgetFraction() * 100 + 0.5)) + " %";
+        w.state = claude::orchStateLabel(s.state);
+        if (!s.waitReason.empty()) w.state += " · " + s.waitReason;
+        const bool waits = s.state == claude::OrchState::WaitingHuman || s.state == claude::OrchState::Paused ||
+                           s.state == claude::OrchState::UsagePause;
+        const bool running = e->running();
+        w.tone = waits ? 2 : running ? 1 : s.state == claude::OrchState::Finished ? 3 : 0;
+        w.icon = s.state == claude::OrchState::WaitingHuman ? "?" : waits ? "‖" : running ? "▶" : "✓";
+        if (s.budget >= 0) w.tail = "budget " + std::to_string((int)(s.budget * 100 + 0.5)) + " %";
         works.push_back(std::move(w));
     }
     for (auto& s : dashSaved_) {
-        if (shown && s.path == orchProject_) continue;
+        if (listed.count(s.path)) continue;
         DashWork w;
         w.key = kOrchKey + s.path;
         w.project = s.path;
@@ -315,7 +339,8 @@ void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>&
     std::vector<std::pair<int, DashWork>> convs;
     for (auto& oc : open_) {
         auto& s = *oc->session;
-        if (team.count(s.localId) && shown) continue;  // montrées avec leur orchestration
+        if (auto member = team.find(s.localId); member != team.end() && listed.count(member->second.first))
+            continue;  // montrées avec leur orchestration
         if (oc->hiddenTab) continue;
         const CardState st = cardState(s);
         ws::Folder* f = folderOf(*oc);
@@ -427,11 +452,12 @@ void App::drawDashboard(bool detached) {
         openDelegateForm(detached, works);
     }
     if (mainAction) ui::popAccentButton();
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Confier un objectif à une équipe d'agents%s",
-                          orch_ && orch_->running() && orchProjectFolder()
-                              ? ("\nEn cours : " + orchProjectFolder()->name).c_str()
-                              : "");
+    if (ImGui::IsItemHovered()) {
+        std::string running;
+        for (auto& s : orchList())
+            if (s.active) running += (running.empty() ? "\nEn cours : " : ", ") + s.name;
+        ImGui::SetTooltip("Confier un objectif à une équipe d'agents%s", running.c_str());
+    }
     if (detached)  // la fenêtre séparée n'a pas de barre d'état : usage du compte
         for (auto& w : usage_.windows)
             if (w.name == "five_hour" && !apiBilling()) {
@@ -586,7 +612,10 @@ void App::drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& 
     ImGui::BeginDisabled(inert);
     if (r.convId.empty()) {  // question du chef de projet : son formulaire
         heading(fontBold, r.who);
-        drawOrchestratorQuestion();
+        drawRunQuestion(r.orch);
+        if (const claude::Orchestrator* e = orchEngine(r.orch);
+            !e || e->state != claude::OrchState::WaitingHuman || e->questionSeq != r.questionSeq)
+            dashQueue_.answered(r.key, now_);
     } else if (index >= 0) {
         OpenConversation& oc = *open_[index];
         auto& perms = oc.session->permissions;
@@ -656,13 +685,16 @@ void App::drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& 
     if (ui::chip("Ouvrir", &pal.link)) {
         if (detached) SDL_RaiseWindow(window_);
         if (index >= 0) focusConversation(index);
-        else openOrchestratorPage(true);
+        else orchShow(r.orch, true);
     }
 }
 
 void App::drawDashOrchestration(const DashWork& w, bool detached) {
     const auto& pal = ui::palette();
-    const bool loaded = orch_ && w.project == orchProject_;
+    const std::string id = w.project;
+    OrchSummary s;  // copie : les actions changent les orchestrations
+    for (auto& it : orchList())
+        if (it.id == id) s = it;
     heading(fontBold, "Orchestration — " + w.name);
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(toneColor(w.tone), "%s", w.state.c_str());
@@ -670,52 +702,50 @@ void App::drawDashOrchestration(const DashWork& w, bool detached) {
     dimWrapped(w.info);
     auto goPage = [&] {
         if (detached) SDL_RaiseWindow(window_);
-        openOrchestratorPage(false);
+        orchShow(id, false);
     };
-    if (!loaded) {
-        const bool blocked = orch_ && orch_->running() && orchProjectFolder();
-        ImGui::BeginDisabled(blocked);
-        if (ui::chip("Ouvrir", &pal.link))
-            for (auto& p : workspace_.projects())
-                if (util::pathToUtf8(p->path) == w.project) {
-                    loadOrchestrator(p.get());
-                    goPage();
-                    break;
-                }
+    claude::Orchestrator* e = orchEngine(id);
+    const std::string other = orchRunningOther(id);
+    if (!e || !s.shown) {
+        ImGui::BeginDisabled(!other.empty());
+        if (ui::chip("Ouvrir", &pal.link)) goPage();
         ImGui::EndDisabled();
-        if (blocked) dimWrapped("Une seule orchestration à la fois : « " + orchProjectFolder()->name + " » est en cours.");
-        return;
-    }
-    auto& o = *orch_;
-    const bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
-    if (ui::chip("Ouvrir", &pal.link)) goPage();
-    if (o.running() && o.state != claude::OrchState::WaitingHuman && !paused) {
+        if (!other.empty()) dimWrapped("Une seule orchestration à la fois : « " + other + " » est en cours.");
+        if (!e) return;
+    } else if (ui::chip("Ouvrir", &pal.link))
+        goPage();
+    const bool paused = e->state == claude::OrchState::Paused || e->state == claude::OrchState::UsagePause;
+    if (e->running() && e->state != claude::OrchState::WaitingHuman && !paused) {
         ImGui::SameLine();
-        if (ui::chip("Pause", &pal.dim)) {
-            o.pause("mise en pause depuis le tableau de bord");
-            saveOrchestrator();
-        }
+        if (ui::chip("Pause", &pal.dim)) orchPause(id, "mise en pause depuis le tableau de bord");
     } else if (paused) {
         ImGui::SameLine();
-        if (ui::chip("Reprendre", &pal.link)) orchestratorResume();
+        if (ui::chip("Reprendre", &pal.link))
+            if (const OrchVerdict v = orchResume(id); !v.ok) toast(v.reason, true);
     }
-    dimWrapped("Budget : " + o.budgetLabel());
-    if (o.budgetFraction() >= 0)
-        drawBudgetGauge(o.budgetFraction(), o.tolerance(), std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 18),
+    e = orchEngine(id);  // la reprise a pu la relire du disque
+    if (!e) return;
+    dimWrapped("Budget : " + e->budgetLabel());
+    if (e->budgetFraction() >= 0)
+        drawBudgetGauge(e->budgetFraction(), e->tolerance(), std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 18),
                         ImGui::GetTextLineHeight() * 0.5f);
-    if (paused && !o.pauseReason.empty()) {
+    if (paused && !e->pauseReason.empty()) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(pal.warn, "En pause : %s", o.pauseReasonAt(util::nowUnix()).c_str());
+        ImGui::TextColored(pal.warn, "En pause : %s", e->pauseReasonAt(util::nowUnix()).c_str());
         ImGui::PopTextWrapPos();
     }
-    if (o.state == claude::OrchState::Finished && !o.finalSummary.empty()) {
-        std::string sum = util::firstLine(o.finalSummary, 240);
+    if (e->state == claude::OrchState::Finished && !e->finalSummary.empty()) {
+        std::string sum = util::firstLine(e->finalSummary, 240);
         util::replaceAll(sum, "**", "");
         dimWrapped("✓ " + sum);
     }
-    if (!o.log.empty()) dimWrapped("Dernier événement : " + o.log.back().text);
+    if (!e->log.empty()) dimWrapped("Dernier événement : " + e->log.back().text);
     ImGui::Spacing();
-    drawOrchestratorTeam(true);
+    if (s.shown)
+        drawOrchestratorTeam(true);
+    else  // les cartes de l'équipe sont celles de la page : ici, le compte seulement
+        dimWrapped("Équipe : " + std::to_string(s.agents) + " · tâches en cours : " + std::to_string(s.working) +
+                   " · en file : " + std::to_string(s.queued));
 }
 
 void App::drawDashConversation(OpenConversation& oc, int index) {

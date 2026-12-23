@@ -311,22 +311,41 @@ void App::drawStatusBar() {
                 ImGui::Separator();
                 ImGui::TextColored(pal.accent, "%d tâche(s) de fond", (int)jobs_.size());
             }
-            // Orchestration en cours : un clic ouvre sa fenêtre ; une question clignote.
-            if (orch_ && orch_->state != claude::OrchState::Idle) {
+            // Orchestration en cours : un clic ouvre sa fenêtre ; une question clignote. À plusieurs actives, leur
+            // nombre seulement.
+            const auto& runs = orchList();
+            const int active = activeOrchestrations(runs);
+            const OrchSummary* s = nullptr;  // celle qui pose une question, sinon celle de la page
+            for (auto& it : runs)
+                if (active > 1 ? it.questions > 0 : it.shown) {
+                    s = &it;
+                    break;
+                }
+            const claude::Orchestrator* e = s ? orchEngine(s->id) : nullptr;
+            if (active > 1 || (e && e->state != claude::OrchState::Idle)) {
                 ImGui::Separator();
-                bool question = orch_->state == claude::OrchState::WaitingHuman;
+                const bool question = e && e->state == claude::OrchState::WaitingHuman;
                 float blink = question ? 0.55f + 0.45f * (float)std::sin(now_ * 4.0) : 1.0f;
                 if (question) ui::anim::markBusy();
-                ImVec4 c = question ? pal.warn : orch_->running() ? pal.accent : pal.dim;
+                ImVec4 c = question ? pal.warn : active > 1 || e->running() ? pal.accent : pal.dim;
                 c.w *= blink;
-                std::string label = question ? "❓ L'orchestrateur vous pose une question"
-                                             : std::string("Orchestrateur : ") + (orch_->brainPaused() ? "en pause jusqu'à la prochaine session" : claude::orchStateLabel(orch_->state)) +
-                                                   " · cycle " + std::to_string(orch_->cycle);
+                std::string label;
+                if (active > 1) {
+                    label = (question ? "❓ " : "") + std::to_string(active) + " orchestrations actives";
+                } else if (question)
+                    label = "❓ L'orchestrateur vous pose une question";
+                else
+                    label = std::string("Orchestrateur : ") +
+                            (e->brainPaused() ? "en pause jusqu'à la prochaine session" : claude::orchStateLabel(e->state)) +
+                            " · cycle " + std::to_string(e->cycle);
                 ImGui::PushStyleColor(ImGuiCol_Text, c);
                 if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_None, ImGui::CalcTextSize(label.c_str()))) {
-                    page_ = 2;
+                    if (s && question) orchShow(s->id, false);
+                    else page_ = 2;
                 }
                 ImGui::PopStyleColor();
+                if (active > 1 && question && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s vous pose une question", s->name.c_str());
             }
             if (claudeExe_.empty()) {
                 ImGui::Separator();

@@ -9,16 +9,26 @@
 #include <string>
 #include <vector>
 
-#include "claude/Orchestrator.h"
+#include "claude/OrchRuns.h"
 
 namespace app {
 
 // Une demande en attente : d'une conversation (autorisation, question, plan) ou question du chef de projet
-// (convId vide).
+// (convId vide : `orch` désigne son orchestration, `questionSeq` la question).
 struct DashRequest {
     std::string key, convId, requestId, who, what;
     bool question = false;
+    std::string orch;
+    int questionSeq = -1;
 };
+
+// Question en attente d'un chef de projet ; `who` porte le nom de son projet.
+struct PendingChef {
+    std::string orch, who;
+    int questionSeq = 0;
+};
+std::vector<PendingChef> pendingChefs(const std::vector<claude::OrchSummary>& orchestrations);
+int activeOrchestrations(const std::vector<claude::OrchSummary>& orchestrations);
 
 struct PendingSource {  // les demandes d'une conversation
     struct Item {
@@ -30,9 +40,8 @@ struct PendingSource {  // les demandes d'une conversation
 };
 
 // La liste unique des demandes : tableau de bord, barre de titre et ligne « À vous » lisent celle-ci.
-// `questionSeq` < 0 : pas de question du chef de projet.
-std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations, const std::string& chefName,
-                                      int questionSeq);
+std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations,
+                                      const std::vector<PendingChef>& chefs);
 
 // Commande qui supprime ou envoie en ligne (ce qu'elle fait), sinon nullptr : jamais de bouton orange.
 const char* commandRisk(const std::string& command);
@@ -77,6 +86,9 @@ struct LaunchCheck {
     std::string runningName;  // autre orchestration en cours, "" sinon
 };
 std::string launchBlock(const LaunchCheck& c);
+// Formulaire « Déléguer » : le refus des orchestrations d'abord, puis ce qu'il ne voit pas (équipe et dossier du
+// projet, enregistrement illisible, pause, objectif).
+std::string delegateBlock(const LaunchCheck& c, const claude::OrchVerdict& verdict);
 
 // Orchestration d'un projet telle qu'elle serait chargée, lue sans rien écrire ni renommer : enregistrement (ou
 // `live`, l'état en mémoire) puis consignes préparées.

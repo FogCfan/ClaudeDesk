@@ -321,6 +321,7 @@ private:
     void drawQuestionFields(OpenConversation& oc, const claude::PermissionRequest& req);
     void sendQuestionAnswers(OpenConversation& oc, const claude::PermissionRequest& req);
     void demoRequests();  // --panel orchestrator:demandes / dashboard:demandes : demandes inventées (captures)
+    void demoSeveral();   // --panel dashboard:plusieurs / a-vous:plusieurs : deux orchestrations inventées
     void drawPageSwitch();                    // Dashboard.cpp
     void drawDashboard(bool detached);        // Dashboard.cpp
     // Formulaire « Déléguer » (DelegateForm.cpp).
@@ -363,7 +364,7 @@ private:
     void delegateRefresh();  // relit le projet choisi et la raison de blocage
     // Seul point de passage entre le tableau de bord et les orchestrations / conversations.
     void dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>& works);
-    std::map<std::string, std::string> dashTeam();
+    std::map<std::string, std::pair<std::string, std::string>> dashTeam();  // conversation → {orchestration, nom}
     std::vector<DashRequest> dashRequests();  // source unique des demandes en attente (DashModel::listRequests)
     // Ligne « À vous » (RequestBar.cpp) : en haut des pages, hauteur fixe.
     void drawRequestBar();
@@ -374,6 +375,8 @@ private:
     int barScriptStep_ = 0;
     double barScriptAt_ = 0;
     void answerFromBar(const DashRequest& r, const std::string& choice);
+    void drawRunQuestion(const std::string& id);  // formulaire de la question d'une orchestration donnée
+    std::map<std::string, std::string> askError_;  // réponse refusée : la raison, par orchestration
     void dashReadSaved();  // orchestrations enregistrées et nouvelles depuis le dernier passage (lu une fois)
     void drawDashList(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool narrow);
     void drawDashDetail(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool detached);
@@ -670,15 +673,18 @@ private:
     using OrchVerdict = claude::OrchVerdict;
     const std::vector<OrchSummary>& orchList();  // questions d'abord, puis actives ; refaite une fois par image
     OrchPool orchPool() const;
-    OrchVerdict orchCanLaunch(const std::string& id);  // sans effet : griser un bouton, expliquer
-    OrchVerdict orchLaunch(const std::string& id, const std::string& objective);  // "" : l'objectif enregistré
+    OrchVerdict orchCanLaunch(const std::string& id, const std::string& objective = {});  // sans effet
+    OrchVerdict orchLaunch(const std::string& id, const std::string& objective,   // "" : l'objectif enregistré
+                           const DelegateDraft* budget = nullptr);              // budget appliqué au lancement
     void orchShow(const std::string& id, bool discussion);
-    void orchPause(const std::string& id);
+    void orchPause(const std::string& id, const std::string& reason = {});
     OrchVerdict orchResume(const std::string& id);
     void orchStop(const std::string& id, AgentStop mode);  // id vide : toutes
     OrchVerdict orchAnswer(const std::string& id, int questionSeq, const std::string& answer);
     void orchInterrupt(const std::string& id, const std::string& agent, const std::string& reason);
     void orchClose(const std::string& id);  // retire de la liste, si inactive ; le fichier reste
+    claude::OrchForm* orchForm(const std::string& id);  // saisie de la réponse, gardée par orchestration
+    std::string orchRunningOther(const std::string& id);  // nom d'une autre qui travaille, "" sinon
     claude::Orchestrator* orchEngine(const std::string& id);  // lecture détaillée ; nullptr si non chargée
     bool orchLoad(const std::string& id);                     // chargée et affichée, sans changer de page
     claude::LaunchFacts orchLaunchFacts(const std::string& id);

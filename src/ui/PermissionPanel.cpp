@@ -11,6 +11,7 @@
 #include "ui/Dictation.h"
 #include "ui/Theme.h"
 #include "util/Strings.h"
+#include "util/Paths.h"
 
 namespace app {
 
@@ -308,6 +309,70 @@ void App::demoRequests() {
     }
     active_ = firstVisibleTab();
     selectTab_ = -1;
+}
+
+void App::demoSeveral() {
+    struct Invented {
+        const char *name, *agent, *task;
+    };
+    std::vector<ws::Folder*> projects;
+    for (const Invented& d : {Invented{"Boutique en ligne", "Paiement", "Brancher la page de paiement."},
+                              Invented{"Station météo", "Capteurs", "Lire les trois capteurs."}}) {
+        const auto cwd = workspace_.root().parent_path() / "depots" / util::pathFromUtf8(d.agent);
+        std::error_code ec;
+        std::filesystem::create_directories(cwd, ec);
+        ws::Folder* p = workspace_.createProject(d.name, util::pathToUtf8(cwd));
+        if (!p || !workspace_.createFolder(p, d.agent) || !loadOrchestrator(p)) return;
+        shownRun()->engaged = true;  // reste chargée quand l'autre est affichée
+        projects.push_back(p);
+    }
+    const int64_t now = util::nowUnix();
+    for (size_t i = 0; i < projects.size(); ++i) {
+        const std::string id = util::pathToUtf8(projects[i]->path);
+        claude::Orchestrator& o = *orchEngine(id);
+        o.cycle = i ? 1 : 3;
+        o.settings.maxCycles = 8;
+        o.settings.agentApprovals = "ask";
+        o.log.push_back({now - 60, i ? "Mise en pause : les tâches en cours se terminent." : "Question posée."});
+        claude::OrchTask t;
+        t.agent = projects[i]->agents().front()->name;
+        t.task = i ? "Lire les trois capteurs." : "Brancher la page de paiement.";
+        t.sent = true;
+        o.tasks.push_back(t);
+        if (i) {  // une seconde tâche en file, avec sa raison d'attente
+            claude::OrchTask next = t;
+            next.sent = false;
+            next.waitReason = "attend une place";
+            o.tasks.push_back(next);
+        }
+        OpenConversation* oc = newConversation(projects[i]->agents().front(), {}, false);
+        if (!oc) return;
+        oc->hiddenTab = true;
+        oc->session->title = "Demande inventée";
+        claude::PermissionRequest p;
+        p.requestId = "demo-" + std::to_string(i);
+        p.toolName = "Bash";
+        p.input = {{"command", i ? "python3 releve.py --essai" : "npm test"},
+                   {"description", i ? "Relever les capteurs" : "Lancer les tests du paiement"}};
+        oc->session->permissions.push_back(std::move(p));
+        o.agentConv[t.agent] = oc->session->localId;
+        if (i == 0) {
+            o.state = claude::OrchState::WaitingHuman;
+            claude::HumanQuestion q;
+            q.title = q.text = "Quel moyen de paiement proposer en premier ?";
+            q.options = {"Carte bancaire (recommandé)", "Virement"};
+            o.questions = {q};
+            o.humanQuestion = q.text;
+            ++o.questionSeq;
+        } else
+            o.state = claude::OrchState::Paused;
+    }
+    active_ = firstVisibleTab();
+    selectTab_ = -1;
+    ++orchFrame_;  // la synthèse de cette image date d'avant ces états
+    if (optPanel_ == "a-vous:plusieurs:voir")
+        for (auto& r : barRequests())
+            if (r.convId.empty()) barKey_ = barDrawer_ = r.key;
 }
 
 void App::drawPermissionPanel(OpenConversation& oc) {

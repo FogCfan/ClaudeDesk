@@ -70,8 +70,10 @@ claude::LaunchFacts App::orchLaunchFacts(const std::string& id) {
     return f;
 }
 
-App::OrchVerdict App::orchCanLaunch(const std::string& id) {
-    return orchRuns_.launchVerdict(id, orchLaunchFacts(id), [this](const std::string& p) { return orchName(p); });
+App::OrchVerdict App::orchCanLaunch(const std::string& id, const std::string& objective) {
+    claude::LaunchFacts facts = orchLaunchFacts(id);
+    if (!util::trim(objective).empty()) facts.objectiveMissing = false;
+    return orchRuns_.launchVerdict(id, facts, [this](const std::string& p) { return orchName(p); });
 }
 
 bool App::orchLoad(const std::string& id) {
@@ -79,7 +81,7 @@ bool App::orchLoad(const std::string& id) {
     return loadOrchestrator(workspace_.findFolderByPath(util::pathFromUtf8(id)));
 }
 
-App::OrchVerdict App::orchLaunch(const std::string& id, const std::string& objective) {
+App::OrchVerdict App::orchLaunch(const std::string& id, const std::string& objective, const DelegateDraft* budget) {
     claude::LaunchFacts facts = orchLaunchFacts(id);
     const bool given = !util::trim(objective).empty();
     if (given) facts.objectiveMissing = false;
@@ -95,6 +97,7 @@ App::OrchVerdict App::orchLaunch(const std::string& id, const std::string& objec
     v = orchRuns_.launchVerdict(id, facts, name);
     if (!v.ok) return v;
     if (given) orch_->settings.objective = objective, orch_->changed = true;
+    if (budget) applyDraftBudget(orch_->settings, budgetChoice_[id], *budget), orch_->changed = true;
     if (!orchestratorStart())
         return {false, orch_->log.empty() ? "Le lancement a échoué." : orch_->log.back().text, {}};
     return {};
@@ -111,11 +114,12 @@ void App::orchShow(const std::string& id, bool discussion) {
     openOrchestratorPage(discussion);
 }
 
-void App::orchPause(const std::string& id) {
+void App::orchPause(const std::string& id, const std::string& reason) {
     claude::OrchRun* run = orchRuns_.find(id);
     if (!run) return;
     run->cancelAuto();  // l'humain décide : plus de reprise d'office
-    if (run->engine.running()) run->engine.pause("mise en pause par vous (les tours en cours se terminent)");
+    if (run->engine.running())
+        run->engine.pause(reason.empty() ? "mise en pause par vous (les tours en cours se terminent)" : reason);
     saveOrchestrator(*run);
     syncOpenOrchestrations();
 }
@@ -152,6 +156,16 @@ void App::orchClose(const std::string& id) {
     orchRuns_.requestRemove(id);  // détruite au prochain tick
     if (orchProject_ == id) showOrchestrator({});
     syncOpenOrchestrations();
+}
+
+claude::OrchForm* App::orchForm(const std::string& id) {
+    claude::OrchRun* run = orchRuns_.find(id);
+    return run ? &run->form : nullptr;
+}
+
+std::string App::orchRunningOther(const std::string& id) {
+    const claude::OrchRun* other = orchRuns_.otherRunning(id);
+    return other ? orchName(other->project) : std::string();
 }
 
 claude::Orchestrator* App::orchEngine(const std::string& id) {

@@ -107,8 +107,7 @@ LaunchCheck App::launchCheckFor(ws::Folder* f) {
     LaunchCheck c;
     c.claudeFound = !claudeExe_.empty();
     c.hasProject = f != nullptr;
-    if (orch_ && orch_->running() && orchProjectFolder() && orchProjectFolder() != f)
-        c.runningName = orchProjectFolder()->name;
+    c.runningName = orchRunningOther(f ? util::pathToUtf8(f->path) : std::string());
     if (f) {
         std::error_code ec;
         const std::string cwd = f->effectiveCwd();
@@ -121,18 +120,13 @@ LaunchCheck App::launchCheckFor(ws::Folder* f) {
 // Lancement, commun à « Commencer » et « Démarrer ». `budget` : le budget du brouillon.
 bool App::launchOrchestration(ws::Folder* f, const std::string& objective, const DelegateDraft& budget,
                               std::string& error) {
-    if (!loadOrchestrator(f)) {
-        error = "Ce projet n'a pas pu être chargé.";
+    if (!f) {
+        error = "Choisissez un projet.";
         return false;
     }
-    orch_->settings.objective = objective;
-    applyDraftBudget(orch_->settings, budgetChoice_[util::pathToUtf8(f->path)], budget);
-    orch_->changed = true;
-    if (!orchestratorStart()) {  // le moteur dit pourquoi dans son journal
-        error = orch_->log.empty() ? "Le lancement a été refusé." : orch_->log.back().text;
-        return false;
-    }
-    return true;
+    const OrchVerdict v = orchLaunch(util::pathToUtf8(f->path), objective, &budget);
+    if (!v.ok) error = v.reason;
+    return v.ok;
 }
 
 bool App::subscriptionBilling() const {
@@ -179,14 +173,15 @@ void App::delegateRefresh() {
     ws::Folder* f = workspace_.findFolderByPath(util::pathFromUtf8(delegate_.project));
     LaunchCheck c = launchCheckFor(f);
     if (f) {
-        const claude::OrchRun* run = orchRuns_.find(delegate_.project);
-        delegate_.preview = delegatePreview(f->path, run ? run->engine.toJson().dump() : std::string());
+        const claude::Orchestrator* live = orchEngine(delegate_.project);
+        delegate_.preview = delegatePreview(f->path, live ? live->toJson().dump() : std::string());
         c.ownActive = delegate_.preview.state != claude::OrchState::Idle &&
                       delegate_.preview.state != claude::OrchState::Finished;
         c.unreadable = delegate_.preview.unreadable;
         c.objective = delegateObjective(draft, delegate_.preview.settings.objective);
     }
-    delegate_.block = launchBlock(c);
+    c.runningName.clear();  // dit par orchCanLaunch
+    delegate_.block = delegateBlock(c, orchCanLaunch(delegate_.project, c.objective));
 }
 
 void App::delegatePrepare() {
@@ -318,7 +313,7 @@ void App::drawDelegateForm(bool detached) {
                                          : "accepter les modifs");
         if (ui::beginDisclosure("autres", "Autres choix", summary.c_str())) {
             // Le moteur n'a qu'une orchestration en cours : pas de changement de projet pendant ce temps.
-            const bool busy = orch_ && orch_->running() && orchProject_ != delegate_.project;
+            const bool busy = !orchRunningOther(delegate_.project).empty();
             ImGui::BeginDisabled(busy);
             settings = ui::chip("Tous les réglages", &pal.link);
             ImGui::EndDisabled();
@@ -343,8 +338,7 @@ void App::drawDelegateForm(bool detached) {
     if (cancel) delegate_.open = false;
     else if ((go || chord) && !blocked) noProject ? delegatePrepare() : delegateStart();
     else if (settings) {
-        ws::Folder* f = workspace_.findFolderByPath(util::pathFromUtf8(delegate_.project));
-        if ((orch_ && orchProject_ == delegate_.project) || loadOrchestrator(f)) {
+        if (orchLoad(delegate_.project)) {
             delegate_.open = false;
             orchSettingsTab_ = 1;  // « Objectif et budget » ouvert
             openOrchestratorPage(false);
