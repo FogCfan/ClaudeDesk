@@ -53,3 +53,49 @@ Aucun chiffre fiable par tâche dans la sortie du script. † Journal depuis l'a
 | Ligne de mesure par tâche | 0 mesure réelle | pas encore d'effet |
 | Cause des préparations de worktree en échec | † aucun nouvel échec ; cause non recherchée | rien à conclure |
 | Seuil de relance (à décider par l'utilisateur) | inchangé | — |
+
+## 2026-12-23 (troisième audit) — frictions à l'usage
+
+Sources : script d'audit sans `--noter`, comptes rendus récents, transcriptions locales (compteurs de jetons et erreurs d'outils), code. « M » mesuré, « S » supposé ou signalé sans revérification.
+
+**Coût par modèle (M)**, 8 tâches chiffrées :
+| Modèle | Tâches | Coût | Appels moyens | Contexte final moyen / max |
+|---|---|---|---|---|
+| sonnet | 5 | 6,10 $ | 23 | 141 000 / 186 000 |
+| haiku | 3 | 0,028 $ | 8 | 51 000 / 61 000 |
+
+Les coûts sont justes : recalculés depuis les jetons et la grille publique, l'écart reste sous 5 %. Exemple : 0,0103 $ pour 10 appels haiku (554 464 jetons relus à 0,01 $ le million, 13 097 écrits à 0,20 $, 4 362 produits à 0,50 $). Au-delà de 100 000 jetons par requête, le tarif haiku est multiplié par 5.
+Le script annonce 9 tâches et non 8 : il compte une ligne « mesure » citée en exemple (sonnet, 1,47 $).
+
+**Frictions, par gêne**
+| Gêne | Qui | Combien, coût | Preuve |
+|---|---|---|---|
+| Ancien objectif mêlé au nouveau, objectif envoyé deux fois (correction en cours) | utilisateur, cerveau | non compté | S |
+| Parties jamais essayées en réel : clics, publication, Windows | utilisateur | 12 comptes rendus récents sur 16 ; clics cités dans 8, Windows dans 6 | M (recherche de mots) |
+| Envoi délégué alors que les réglages du projet l'interdisent : branche non publiée | utilisateur, exécutant | 1 tâche perdue, 8 appels, 0,0135 $ | M |
+| Historique effacé : coût du cerveau 8,11 $ puis 0,83 $, journal et tâches vides | audit | à chaque nouvel objectif (S) | M (deux sorties du script) |
+| Contexte final au-delà de 150 000 | utilisateur (coût) | 2 tâches sonnet sur 5 (1,72 $ et 1,54 $) | M |
+| `gh` introuvable : contrôle distant fait par l'API publique | exécutant | 3 comptes rendus | M |
+| Refus d'autorisation, comptés nulle part (comptage en cours d'ajout) | exécutant | 2 sur 2 290 appels d'outils depuis le 2026-12-22 ; 16 autres erreurs | M |
+
+**Hypothèses testées sans quota**
+- « Le coût annoncé est faux » : **réfutée**.
+- « L'interdiction d'envoyer était inconnue au départ » : **réfutée pour l'exécutant** (liste des refus reçue avant sa tentative), **confirmée pour le cerveau** (liste absente de sa session, et `src/claude/Orchestrator.cpp` ne lit pas les règles `deny`).
+- « `gh` est seulement absent du PATH » : **réfutée** sur cette machine (absent du PATH et des dossiers Homebrew : sans doute pas installé).
+- « Les consignes à 7 points ou plus font dépasser 150 000 » : **indécise** (168 000 et 186 000 à 7-8 points, 98 000 à 4 points ; 3 cas comparables).
+
+**Propositions**
+1. *Sécurité.* Constat : une action interdite a été déléguée. Hypothèse : le cerveau l'évite s'il connaît les refus. Changement : joindre à son contexte les règles `deny` du projet, en lecture seule. Réfutée si, sur un dépôt jetable et un objectif invitant à envoyer, le cerveau **sans** la liste ne délègue déjà pas l'envoi, ou le délègue **avec**. Fichiers : `src/claude/Orchestrator.cpp`, son test. Risque : contexte un peu plus long, tâche légitime écartée.
+2. *Technique.* Constat : historique perdu, mesure citée comptée. Hypothèse : les comptes rendus et un total par objectif suffisent à comparer deux séances. Changement : ne lire « mesure » qu'en tête ; garder une ligne de total à la fin de chaque objectif. Réfutée si, après deux objectifs, l'audit ne redonne pas les totaux du premier. Déjà testé : l'en-tête seul donne 8 tâches. Fichiers : script d'audit, `Orchestrator.cpp`. Risque : faible.
+3. *Principe.* Constat : ce qui n'a pas été essayé se perd dans les comptes rendus. Changement : en fin de séance, une liste « À essayer » de 5 gestes au plus pour l'utilisateur. Réfutée si les 5 essais ne révèlent aucun défaut ou si la liste n'est pas suivie deux fois de suite. Fichiers : procédure d'abord, puis le module. Risque : une liste de plus à lire.
+4. *Technique.* Constat : deux contextes au-delà de 150 000. Changement : un seul livrable et 5 points au plus par consigne sonnet. Réfutée si une consigne ainsi limitée dépasse 150 000, sur les 10 suivantes. Fichiers : consignes du cerveau. Risque : plus de tâches, donc plus de coût fixe.
+
+**Bilan des propositions précédentes**
+| Proposition | Verdict |
+|---|---|
+| Ligne de mesure par tâche, Release recompilée | réussie : 8 tâches chiffrées, coûts justes |
+| Ne lire « mesure » qu'en tête | pas faite (reprise en 2) |
+| Contexte sous 150 000 | manquée : 2 sur 5 au-dessus (application de la consigne non vérifiée) |
+| Diagnostic sans cause limité à 25 appels | non jugée : aucun cas chiffré |
+| Documents communs mis à jour une fois | indécise : aucun conflit lu, mais journal effacé |
+| Préparations de worktree en échec, seuil de relance | non jugées : pas de données |

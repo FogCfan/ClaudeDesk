@@ -42,3 +42,18 @@ Le script est un point de départ. Le module doit exister dans l'application, po
 - analyse approfondie ou banc réel en option, coût annoncé, désactivés par défaut.
 
 La logique va dans `src/claude`, testée sans interface. Une fois le module livré, le script devient inutile.
+
+## Fin de session
+Vaut pour tout projet travaillé avec l'orchestration, pas seulement celui-ci : rien ci-dessous ne dépend de son contenu.
+
+**Quand** : à la fin d'une séance de travail, avant de lancer un nouvel objectif (l'état enregistré ne garde que l'objectif en cours). Avec moins de cinq tâches, noter les frictions sans conclure sur les chiffres.
+
+**Sources**, en lecture seule et sans quota : le script d'audit sans `--noter`, avec `--comptes=<dossier des comptes rendus du projet>` ; les lignes « mesure » en tête des comptes rendus ; leurs rubriques « Reste / bloquant » ; les refus et erreurs d'outils ; ce que l'utilisateur a signalé.
+
+**Écrire** dans `ameliorations.md` du projet, 50 lignes au plus, daté :
+- les frictions classées par gêne réelle : combien de fois, quel coût, qui est gêné, quelle preuve ;
+- 3 à 5 propositions : constat, hypothèse, changement, test qui peut la réfuter, fichiers, risque, famille ;
+- les tests gratuits faits tout de suite, avec leur verdict ;
+- ce qui est mesuré et ce qui est supposé. Ni donnée personnelle ni nom de projet privé si le dépôt est public.
+
+**Juger la fois d'avant** : reprendre chaque proposition et son test. *Confirmée* : la mesure annoncée est atteinte. *Réfutée* : le test échoue ; annuler et noter pourquoi. *Indécise* : pas assez de cas ; garder, en disant combien il en manque. Une proposition non appliquée reste « pas faite », elle n'est ni l'une ni l'autre.
