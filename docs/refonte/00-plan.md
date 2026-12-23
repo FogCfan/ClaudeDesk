@@ -104,6 +104,20 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Publication de `main` faite : `d394f36`, vérifiée sur le dépôt distant, compilation macOS réussie.
 - Pas encore essayé en réel : premier cycle « Préparer » puis « Redémarrer » avec la vraie application ; première publication réelle depuis la carte ; exécution sous Windows ; deux vraies orchestrations en même temps.
 
+- Palette de commandes (Ctrl+K, Cmd+K sous macOS) ; journal des frictions ; champ d'objectif sans texte périmé, avec le choix « Me proposer des améliorations » ; banc de clics `docs/refonte/banc-clics/banc.py` (les clics essayés ne révèlent aucun défaut sur trois parcours).
+- Corrections du moteur : avertissement « code modifié ailleurs » limité aux vrais risques de conflit ; comptes rendus coupés seulement au-delà de 1,5 fois le plafond (49 comptes rendus : 2 coupes au lieu de 10) ; interdits du projet (`permissions.deny`) transmis à l'orchestrateur. Effet à constater après la prochaine compilation de la Release.
+- Vocabulaire, lot 1 (réglages et guide) : 583 → 389 textes à revoir.
+- Raccourcis affichés justes sous macOS (`src/util/Shortcuts.cpp`).
+
+**En cours**
+- Vocabulaire, lot 2 (`OrchestratorPanel.cpp`), puis lot 3 (autres panneaux et messages du moteur).
+- Total des coûts par objectif dans l'audit ; relevé des outils et commandes refusés aux agents ; libellé du curseur « Compte rendu transmis (max) », qui ne dit pas la marge de 1,5.
+
+**À faire**
+- « chef de projet » devient « orchestrateur » partout, y compris dans le lexique ; raccourcir « Part du reste de la limite de 5 h, pour l'orchestration ».
+- Décision : « orchestration » et « contexte » sont gardés.
+- Non essayé : vrai lancement de « Me proposer des améliorations », exécution sous Windows, Release.
+
 **Décisions de l'humain**
 - Version A « Épurée » retenue (2026-12-23).
 - Budget « Personnalisé » ajouté (2026-12-23).
