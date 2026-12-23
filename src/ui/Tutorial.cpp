@@ -110,10 +110,11 @@ const std::vector<TourStep>& tourSteps() {
          "Configuration", 0},
         {"Page 2 : le tableau de bord des conversations",
          "Quand plusieurs conversations tournent en même temps, cette page les montre **toutes d'un coup** :\n\n"
-         "- une **carte** par conversation : état, durée, tâches de Claude, dernières actions, dernière réponse ;\n"
-         "- les **autorisations en un clic** directement sur la carte ;\n"
-         "- une **réponse rapide** sans quitter la page ;\n"
-         "- à droite, le **fil d'activité** de toutes les conversations.\n\n"
+         "- une **colonne** : les demandes qui attendent (autorisation ou question) en tête, puis les travaux délégués "
+         "et les discussions ;\n"
+         "- la **première demande s'ouvre sur place** : **Alt+A** autorise, **Alt+R** refuse, ou « Passer » ;\n"
+         "- un champ **Demander** ou **Déléguer** en bas : une discussion ou une orchestration ;\n"
+         "- la puce **Activité** ouvre le **journal** de toutes les conversations.\n\n"
          "**Ctrl+1** / **Ctrl+2** pour changer de page, **Ctrl+Maj+D** pour l'ouvrir dans une **fenêtre séparée** "
          "(idéal sur un deuxième écran).",
          "#none", 1},
@@ -409,8 +410,8 @@ const std::vector<GuideSection>& guideSections() {
          "Usage, Inspecteur et Configuration s'ouvrent depuis le menu *Affichage* ; "
          "*Affichage › Réinitialiser la disposition* revient à la disposition de départ.\n\n"
          "### Page 2 — Tableau de bord (Ctrl+2)\n"
-         "Toutes les conversations ouvertes en cartes, pour suivre plusieurs travaux en parallèle "
-         "(voir *Travailler en parallèle*)."},
+         "Une colonne : les demandes qui attendent en tête, puis les travaux délégués et les discussions, à déplier "
+         "d'un clic (voir *Travailler en parallèle*)."},
         {"Mode d'emploi", "Écrire à Claude",
          "## Écrire à Claude\n\n"
          "L'éditeur se comporte comme un éditeur de texte classique :\n\n"
@@ -658,7 +659,7 @@ const std::vector<GuideSection>& guideSections() {
          "Claude travaille souvent plusieurs minutes d'affilée (lire le code, modifier, compiler, relancer les "
          "tests). Pendant ce temps, vous attendez. Le tableau de bord permet de **lancer plusieurs tâches "
          "indépendantes** et de les **superviser** d'un seul regard, comme un chef d'équipe qui passe de poste en "
-         "poste : vous n'intervenez que quand une carte vous le demande (⚠).\n\n"
+         "poste : vous n'intervenez que quand une demande vous attend, en tête de page (⚠).\n\n"
          "### Quand c'est utile\n"
          "- des tâches **indépendantes** et longues : écrire des tests pendant qu'une autre conversation documente, "
          "explorer deux pistes de correction, auditer deux modules ;\n"
@@ -670,13 +671,13 @@ const std::vector<GuideSection>& guideSections() {
          "tests/ »), ou mettez l'une en **mode Plan** (lecture seule) ;\n"
          "- des tâches qui **dépendent** l'une de l'autre : faites-les en séquence ;\n"
          "- quand votre **forfait** est serré : deux conversations consomment deux fois plus vite. Gardez un œil sur "
-         "la jauge 5 h en haut du tableau de bord.\n\n"
+         "la jauge 5 h, en haut de la fenêtre séparée (*Ctrl+Maj+D*).\n\n"
          "### Bien s'en servir\n"
          "- donnez à chaque conversation une consigne **autonome et complète** (objectif, périmètre, critère de fin) ;\n"
-         "- demandez à Claude de tenir une **liste de tâches** : sa progression s'affiche sur la carte ;\n"
-         "- les cartes qui vous attendent passent **en premier** : autorisez ou refusez directement sur la carte, ou "
-         "ajoutez une consigne avec la réponse rapide ;\n"
-         "- le **fil d'activité** à droite montre tout ce qui se passe, toutes conversations confondues."},
+         "- demandez à Claude de tenir une **liste de tâches** : sa progression s'affiche dans la discussion dépliée ;\n"
+         "- les demandes qui vous attendent passent **en premier** : autorisez (Alt+A) ou refusez (Alt+R) sur place, "
+         "ou répondez dans le champ *Demander* en bas de page ;\n"
+         "- la puce *Activité* ouvre le **journal** : tout ce qui se passe, toutes conversations confondues."},
         {"Comprendre et bien utiliser", "L'orchestrateur : des agents qui avancent seuls",
          "## L'orchestrateur : des agents qui avancent seuls\n\n"
          "### Le problème\n"
@@ -698,8 +699,9 @@ const std::vector<GuideSection>& guideSections() {
          "et son bilan. Vous pouvez lui écrire directement.\n"
          "- Cette discussion n'apparaît pas dans les onglets de conversations : c'est celle de l'orchestrateur, pas une "
          "conversation ordinaire.\n"
-         "- Le **tableau de bord** l'affiche en tête, avec son équipe : de quoi suivre le projet d'un coup d'œil pendant "
-         "que vous faites autre chose. Les autres conversations sont listées en dessous.\n\n"
+         "- Le **tableau de bord** la liste comme un travail : dépliez sa ligne pour voir son équipe et son budget, et "
+         "suivre le projet pendant que vous faites autre chose. Les autres demandes et conversations sont dans la même "
+         "liste.\n\n"
          "### Plusieurs projets à la fois\n"
          "Chaque projet a son orchestration, et plusieurs peuvent travailler en même temps : le sélecteur de projet, en "
          "haut de la page, donne l'état de chacune (les questions en premier) et « Arrêter » agit sur celle affichée. "
@@ -842,8 +844,8 @@ const std::vector<GuideSection>& guideSections() {
          "Claude reçoit automatiquement les notes du projet et les résumés de *Gameplay* ; il propose un plan qui "
          "respecte les conventions déjà décidées. On ajuste, on approuve, passage en **Accepter les modifs**.\n"
          "4. **En parallèle.** Pendant que le double saut s'implémente, une deuxième conversation dans *Outils* "
-         "écrit un script d'export des niveaux (autre zone du code : pas de conflit). **Ctrl+2** : les deux cartes "
-         "avancent ; une ⚠ demande l'autorisation de lancer la compilation, on autorise depuis la carte.\n"
+         "écrit un script d'export des niveaux (autre zone du code : pas de conflit). **Ctrl+2** : les deux discussions "
+         "avancent ; une ⚠ demande l'autorisation de lancer la compilation, on répond en tête de page (Alt+A).\n"
          "5. **Fin de journée.** Résumé des deux conversations. *Moteur* a accumulé six résumés : clic droit → "
          "**Synthèse du dossier**. Demain, n'importe quelle nouvelle conversation de *Moteur* démarrera avec cet "
          "état des lieux.\n\n"
