@@ -24,7 +24,7 @@ void OrchForm::sync(int questionSeq, const std::vector<HumanQuestion>& questions
 }
 
 bool OrchRun::active() const {
-    if (engine.running() || engine.draining() || engine.tasksWorking() > 0 || !engine.integ.idle()) return true;
+    if (engine.running() || engine.draining() || engine.tasksWorking() > 0 || engine.publishBusy() || !engine.integ.idle()) return true;
     for (auto& j : engine.jobs)
         if (j.running()) return true;
     return false;

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -1818,97 +1819,653 @@ static std::string ghExe() {
     return "gh";
 }
 
+// --- Contrôle des secrets ----------------------------------------------------------------------------------------
+
+namespace {
+
+// Préfixe + au moins `min` caractères de jeton. Comparaison à la main : std::regex déborde la pile sur les lignes
+// très longues. Les préfixes servent aussi de motif à `git log -G`.
+struct SecretRule {
+    const char* prefix;
+    size_t min;
+    const char* kind;
+};
+constexpr SecretRule kSecretRules[] = {
+    {"sk-ant-", 16, "clé Anthropic"},      {"sk-proj-", 24, "clé OpenAI"},       {"sk-", 32, "clé d'API"},
+    {"ghp_", 30, "jeton GitHub"},          {"gho_", 30, "jeton GitHub"},         {"ghu_", 30, "jeton GitHub"},
+    {"ghs_", 30, "jeton GitHub"},          {"ghr_", 30, "jeton GitHub"},         {"github_pat_", 30, "jeton GitHub"},
+    {"glpat-", 20, "jeton GitLab"},        {"AKIA", 16, "clé d'accès AWS"},      {"AIza", 30, "clé Google"},
+    {"xoxb-", 20, "jeton Slack"},          {"xoxp-", 20, "jeton Slack"},         {"hf_", 30, "jeton Hugging Face"},
+};
+constexpr const char* kPrivateKeyMark = "PRIVATE KEY-----";
+
+bool tokenChar(char c) { return std::isalnum((unsigned char)c) || c == '-' || c == '_'; }
+
+// Première valeur sensible de la ligne à partir de `from` : position, longueur, type.
+bool findSecret(const std::string& line, size_t from, size_t& pos, size_t& len, const char*& kind) {
+    pos = std::string::npos;
+    for (const SecretRule& r : kSecretRules) {
+        const size_t n = std::strlen(r.prefix);
+        for (size_t at = line.find(r.prefix, from); at != std::string::npos && at < pos; at = line.find(r.prefix, at + 1)) {
+            if (at > 0 && std::isalnum((unsigned char)line[at - 1])) continue;  // « risk-… » n'est pas une clé
+            size_t end = at + n;
+            while (end < line.size() && tokenChar(line[end])) ++end;
+            if (end - at - n < r.min) continue;
+            pos = at, len = end - at, kind = r.kind;
+            break;
+        }
+    }
+    size_t mark = line.find(kPrivateKeyMark, from);
+    if (mark != std::string::npos) {
+        size_t begin = line.rfind("-----BEGIN ", mark);
+        if (begin != std::string::npos && begin >= from && begin < pos)
+            pos = begin, len = mark + std::strlen(kPrivateKeyMark) - begin, kind = "clé privée";
+    }
+    return pos != std::string::npos;
+}
+
+json publishToJson(const PublishRequest& r) {
+    json w = json::array();
+    for (auto& x : r.warnings) w.push_back({{"file", x.file}, {"commit", x.commit}, {"kind", x.kind}});
+    return {{"state", (int)r.state},       {"summary", r.summary},       {"sha", r.sha},
+            {"branch", r.branch},          {"remoteBranch", r.remoteBranch}, {"remote", r.remote},
+            {"remoteUrl", r.remoteUrl},    {"createRepo", r.createRepo}, {"repoName", r.repoName},
+            {"commitCount", r.commitCount}, {"commits", r.commits},      {"verified", r.verified},
+            {"verification", r.verification}, {"blocked", r.blocked},    {"uncommittedCount", r.uncommittedCount},
+            {"uncommitted", r.uncommitted}, {"warnings", w},             {"approved", r.approved},
+            {"overridden", r.overridden},  {"failure", (int)r.failure},  {"message", r.message},
+            {"detail", r.detail},          {"at", r.at}};
+}
+
+PublishRequest publishFromJson(const json& j) {
+    PublishRequest r;
+    if (!j.is_object()) return r;
+    r.state = (PublishState)std::clamp(j.value("state", 0), 0, (int)PublishState::Refused);
+    r.summary = j.value("summary", std::string());
+    r.sha = j.value("sha", std::string());
+    r.branch = j.value("branch", std::string());
+    r.remoteBranch = j.value("remoteBranch", std::string());
+    r.remote = j.value("remote", std::string());
+    r.remoteUrl = j.value("remoteUrl", std::string());
+    r.createRepo = j.value("createRepo", false);
+    r.repoName = j.value("repoName", std::string());
+    r.commitCount = j.value("commitCount", 0);
+    r.commits = j.value("commits", std::vector<std::string>());
+    r.verified = j.value("verified", false);
+    r.verification = j.value("verification", std::string());
+    r.blocked = j.value("blocked", std::string());
+    r.uncommittedCount = j.value("uncommittedCount", 0);
+    r.uncommitted = j.value("uncommitted", std::vector<std::string>());
+    for (auto& w : j.value("warnings", json::array()))
+        r.warnings.push_back({w.value("file", std::string()), w.value("commit", std::string()), w.value("kind", std::string())});
+    r.approved = j.value("approved", false);
+    r.overridden = j.value("overridden", false);
+    r.failure = (PublishFailure)std::clamp(j.value("failure", 0), 0, (int)PublishFailure::Other);
+    r.message = j.value("message", std::string());
+    r.detail = j.value("detail", std::string());
+    r.at = j.value("at", (int64_t)0);
+    return r;
+}
+
+// Adresse d'un dépôt sans identifiants (« https://nom:jeton@hote/… »).
+std::string cleanUrl(std::string url) {
+    size_t scheme = url.find("://");
+    if (scheme == std::string::npos) return url;
+    size_t at = url.find('@', scheme + 3), slash = url.find('/', scheme + 3);
+    if (at != std::string::npos && (slash == std::string::npos || at < slash)) url.erase(scheme + 3, at - scheme - 2);
+    return url;
+}
+
+// `git log --format=%x01%h` découpé : {sha court, lignes qui suivent}.
+std::vector<std::pair<std::string, std::vector<std::string>>> logRecords(const std::string& out) {
+    std::vector<std::pair<std::string, std::vector<std::string>>> recs;
+    for (std::string line : util::splitLines(out)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty() && line[0] == '\x01') recs.push_back({line.substr(1), {}});
+        else if (!recs.empty()) recs.back().second.push_back(line);
+    }
+    return recs;
+}
+
+constexpr size_t kOutputCap = 4u << 20;  // au-delà, ProcessRunner coupe la sortie
+
+}  // namespace
+
+std::string secretSearchRegex() {
+    std::string re;
+    for (const SecretRule& r : kSecretRules) re += std::string(r.prefix) + "|";
+    return re + kPrivateKeyMark;
+}
+
+std::string secretKindIn(const std::string& line) {
+    size_t pos = 0, len = 0;
+    const char* kind = "";
+    return findSecret(line, 0, pos, len, kind) ? kind : "";
+}
+
+std::string maskSecrets(std::string text) {
+    size_t from = 0, pos = 0, len = 0;
+    const char* kind = "";
+    while (findSecret(text, from, pos, len, kind)) {
+        text.replace(pos, len, "***");
+        from = pos + 3;
+    }
+    return text;
+}
+
+std::string sensitiveFileKind(const std::string& path) {
+    std::string name = path.substr(path.find_last_of('/') + 1);
+    for (char& c : name) c = (char)std::tolower((unsigned char)c);
+    auto ends = [&](const char* s) {
+        const size_t n = std::strlen(s);
+        return name.size() >= n && name.compare(name.size() - n, n, s) == 0;
+    };
+    if (ends(".example") || ends(".sample") || ends(".template") || ends(".pub")) return "";
+    if (name == ".env" || util::startsWith(name, ".env.") || ends(".env")) return "fichier .env";
+    if (name == "id_rsa" || name == "id_ed25519" || name == "id_ecdsa" || ends(".pem") || ends(".p12") || ends(".pfx"))
+        return "fichier de clé";
+    if (name == "credentials.json" || name == ".credentials.json" || name == "secrets.json" || name == ".netrc" ||
+        name == ".git-credentials")
+        return "fichier d'identifiants";
+    return "";
+}
+
+PublishFailure classifyPublishFailure(const std::string& out) {
+    auto has = [&](std::initializer_list<const char*> marks) {
+        for (const char* m : marks)
+            if (out.find(m) != std::string::npos) return true;
+        return false;
+    };
+    if (has({"No configured push destination", "does not appear to be a git repository", "No such remote"}))
+        return PublishFailure::NoRemote;
+    if (has({"Could not resolve host", "Failed to connect", "Connection timed out", "Connection refused",
+             "Network is unreachable", "Operation timed out", "Could not connect", "délai dépassé"}))
+        return PublishFailure::Network;
+    if (has({"Authentication failed", "could not read Username", "could not read Password", "terminal prompts disabled",
+             "Permission denied", "Permission to ", "error: 401", "error: 403", "Repository not found",
+             "interactivity has been disabled", "Cannot prompt", "gh auth login"}))
+        return PublishFailure::Auth;
+    if (has({"non-fast-forward", "fetch first", "Updates were rejected"})) return PublishFailure::RemoteAhead;
+    if (has({"unable to access", "Could not read from remote repository"})) return PublishFailure::Network;
+    return PublishFailure::Other;
+}
+
+const char* publishFailureText(PublishFailure f) {
+    switch (f) {
+        case PublishFailure::NoRemote: return "Ce projet n'a pas encore de dépôt en ligne où publier.";
+        case PublishFailure::Auth:
+            return "La connexion à GitHub est absente ou refusée : connectez-vous à GitHub sur cet ordinateur, puis réessayez.";
+        case PublishFailure::RemoteAhead:
+            return "La version en ligne contient des changements que vous n'avez pas encore : il faut les récupérer avant "
+                   "de publier.";
+        case PublishFailure::Network: return "Le serveur est injoignable : vérifiez la connexion internet, puis réessayez.";
+        case PublishFailure::Other: return "La publication a échoué.";
+        case PublishFailure::None: break;
+    }
+    return "";
+}
+
+std::vector<EnvOverride> quietGitEnv(bool sshBatch) {
+    std::vector<EnvOverride> env = {{"GIT_TERMINAL_PROMPT", "0"}, {"GCM_INTERACTIVE", "never"}, {"GIT_ASKPASS", ""},
+                                    {"SSH_ASKPASS_REQUIRE", "never"}, {"GH_PROMPT_DISABLED", "1"},
+                                    {"LC_ALL", "C"}};  // messages en anglais : c'est ce qu'on classe
+    if (sshBatch && !std::getenv("GIT_SSH_COMMAND") && !std::getenv("GIT_SSH"))
+        env.push_back({"GIT_SSH_COMMAND", "ssh -o BatchMode=yes"});
+    return env;
+}
+
+// --- Publication -------------------------------------------------------------------------------------------------
+
+struct Orchestrator::PublishRun {
+    CommandRunner& runner;
+    std::string dir;
+    PublishJob& job;
+    size_t next = 0;
+    std::vector<EnvOverride> env = quietGitEnv(false);
+    // Résultat de la commande suivante de la suite ; nullptr : elle vient d'être lancée (ou tourne), on s'arrête là.
+    const CommandResult* cmd(const std::string& exe, const std::vector<std::string>& args, int timeout = 60) {
+        if (next < job.results.size()) return &job.results[next++];
+        if (job.op < 0) job.op = runner.startWithEnv(exe, args, dir, timeout, env);
+        return nullptr;
+    }
+    const CommandResult* git(std::vector<std::string> args, int timeout = 60) {
+        args.insert(args.begin(), {"-c", "core.quotePath=false"});
+        return cmd("git", args, timeout);
+    }
+};
+
+void Orchestrator::publishStart(bool send) {
+    pubJob_ = std::make_unique<PublishJob>();
+    pubJob_->send = send;
+}
+
+void Orchestrator::publishCancel(OrchestratorHost& h) {
+    if (pubJob_ && pubJob_->op >= 0)
+        if (CommandRunner* r = h.gitRunner()) r->cancel(pubJob_->op);
+    pubJob_.reset();
+}
+
 void Orchestrator::startPush(OrchestratorHost& h, const std::string& reason) {
     changed = true;
     if (!brainPushes()) {
-        teamNotes_.push_back(settings.agentGit == "push"
+        teamNotes_.push_back(settings.publish != kPublishNever && settings.agentGit == "push"
                                  ? "@@POUSSER ignoré : dans ce projet, ce sont les agents qui poussent leur propre travail."
-                                 : "@@POUSSER refusé : l'humain ne t'a pas autorisé à pousser dans ce projet. Demande-le "
-                                   "par @@HUMAIN si une étape doit partir.");
+                                 : "@@POUSSER refusé : l'humain ne t'a pas autorisé à publier dans ce projet.");
         return;
     }
-    if (pushOp_ >= 0) return;  // déjà en cours
-    CommandRunner* r = h.gitRunner();
-    const std::string dir = h.projectDir();
-    if (!r || dir.empty()) {
-        teamNotes_.push_back("Push impossible : dossier de travail du projet inconnu.");
+    if (!h.gitRunner() || h.projectDir().empty()) {
+        teamNotes_.push_back("Publication impossible : dossier de travail du projet inconnu.");
         return;
     }
-    pushReason_ = util::firstLine(util::trim(reason), 160);
-    pushCreated_.clear();
-    if (settings.createRemote) {
-        pushStep_ = kPushRemotes;  // un dépôt distant existe-t-il ?
-        pushOp_ = r->start("git", {"remote"}, dir, 60);
-    } else {
-        pushStep_ = kPush;
-        pushOp_ = r->start("git", {"push"}, dir, 180);
+    const std::string summary = maskSecrets(util::truncateUtf8(util::trim(reason), 600));
+    if (publish_.state == PublishState::Sending) {
+        publishNote_ = "Un envoi est déjà en cours : attends son résultat avant de proposer la suite.";
+        return;
     }
-    addLog(&h, "Push demandé par l'orchestrateur" + (pushReason_.empty() ? std::string() : " : " + pushReason_) + ".");
+    publishCancel(h);
+    // La nouvelle demande remplace la précédente : l'accord est à redonner, sauf si rien n'a changé (voir publishReady).
+    if (publish_.state != PublishState::Pending) publish_ = {};
+    publish_.state = PublishState::Checking;
+    publish_.summary = summary;
+    publish_.at = h.now();
+    publishAsked_ = true;
+    publishStart(false);
+    addLog(&h, "Publication proposée par l'orchestrateur" +
+                   (summary.empty() ? std::string() : " : " + util::firstLine(summary, 160)) + ".");
 }
 
 void Orchestrator::tickPush(OrchestratorHost& h) {
-    if (pushOp_ < 0) return;
     CommandRunner* r = h.gitRunner();
-    if (!r) {
-        pushOp_ = -1;
-        return;
+    if (!r) return;
+    // Demande bloquée (votre branche attend) : réexaminée de temps en temps.
+    if (!pubJob_ && publish_.state == PublishState::Pending && !publish_.blocked.empty() && h.now() - publish_.at >= 10) {
+        publish_.at = h.now();
+        publishAsked_ = false;
+        publishStart(false);
     }
-    CommandResult res;
-    if (!r->poll(pushOp_, res)) return;
-    pushOp_ = -1;
-    changed = true;
-    const std::string out = util::trim(res.output);
+    if (!pubJob_) return;
+    if (pubJob_->op >= 0) {
+        CommandResult res;
+        if (!r->poll(pubJob_->op, res)) return;
+        pubJob_->op = -1;
+        pubJob_->results.push_back(std::move(res));
+    }
     const std::string dir = h.projectDir();
-    auto has = [&](const char* s) { return out.find(s) != std::string::npos; };
-    std::string note;
-    bool failed = false;
-    if (pushStep_ == kPushRemotes) {
-        if (res.ok() && out.empty()) {  // aucun dépôt distant : création du dépôt GitHub privé
-            const std::string name = remoteRepoName(dir);
-            pushStep_ = kPushCreate;
-            pushCreated_ = name;
-            addLog(&h, "Aucun dépôt distant : création du dépôt GitHub privé « " + name + " ».", true);
-            pushOp_ = r->start(ghExe(), {"repo", "create", name, "--private", "--source", dir, "--remote", "origin"}, dir, 180);
-        } else {
-            pushStep_ = kPush;
-            pushOp_ = r->start("git", {"push"}, dir, 180);
+    if (dir.empty()) return;
+    PublishRun run{*r, dir, *pubJob_};
+    if (pubJob_->send) publishSend(h, run);
+    else publishInspect(h, run);
+}
+
+void Orchestrator::publishFail(OrchestratorHost& h, PublishFailure f, const std::string& detail, const std::string& message) {
+    publish_.state = PublishState::Failed;
+    publish_.failure = f;
+    publish_.message = message.empty() ? std::string(publishFailureText(f)) : message;
+    publish_.detail = maskSecrets(util::truncateUtf8(util::trim(detail), 400));
+    publish_.at = h.now();
+    publishNote_ = "Publication en échec : " + publish_.message +
+                   (publish_.detail.empty() ? std::string() : " (" + publish_.detail + ")") +
+                   (f == PublishFailure::NoRemote ? " Ne la redemande pas : l'humain ajoutera un dépôt s'il le souhaite."
+                    : f == PublishFailure::RemoteAhead
+                        ? " Ne force jamais. Les commits du dépôt distant doivent d'abord être récupérés (`git pull "
+                          "--rebase`, sans conflit résolu à l'aveugle), puis propose de nouveau."
+                        : " Elle reste réessayable par l'humain : ne force jamais, ne la redemande pas.");
+    publishHold_ = false;
+    changed = true;
+    pubJob_.reset();
+    addLog(&h, "Publication en échec : " + publish_.message, true);
+}
+
+void Orchestrator::publishInspect(OrchestratorHost& h, PublishRun& run) {
+    const bool isolated = isolationOn(h);
+    PublishRequest d;
+    d.summary = publish_.summary;
+    const CommandResult* r = nullptr;
+    auto text = [&] { return util::trim(r->output); };
+
+    // Branche et sha à publier.
+    if (isolated) {
+        d.branch = integ.target;
+        if (d.branch.empty()) {
+            if (!(r = run.git({"symbolic-ref", "--short", "-q", "HEAD"}))) return;
+            d.branch = text();
         }
-        return;
-    }
-    if (pushStep_ == kPushCreate) {
-        if (res.ok()) {
-            pushStep_ = kPushUpstream;
-            pushOp_ = r->start("git", {"push", "-u", "origin", "HEAD"}, dir, 180);
-            return;
-        }
-        failed = true;
-        note = "Création du dépôt GitHub « " + pushCreated_ + " » impossible : " +
-               (out.empty() ? res.error : util::truncateUtf8(out, 400)) +
-               ". Rien n'a été poussé. Ne la redemande pas : signale-le à l'humain (il crée le dépôt avec `gh repo create`).";
-        pushCreated_.clear();
-    } else if (res.ok()) {
-        note = has("Everything up-to-date") ? "Push : rien de nouveau à pousser (le dépôt distant est à jour)."
-                                            : "Push effectué" + (pushReason_.empty() ? std::string() : " (" + pushReason_ + ")") +
-                                                  ". Si le dépôt a une CI, consulte-la dans quelques minutes (`gh run list -L 3`).";
-        if (!pushCreated_.empty())
-            note = "Dépôt GitHub privé « " + pushCreated_ + " » créé et relié sous « origin ». " + note;
-    } else if (pushStep_ == kPush && has("has no upstream branch")) {
-        pushStep_ = kPushUpstream;  // première fois sur cette branche : on la publie sur origin
-        pushOp_ = r->start("git", {"push", "-u", "origin", "HEAD"}, dir, 180);
-        return;
-    } else if (has("No configured push destination") || has("does not appear to be a git repository") ||
-               has("No such remote") || has("not a git repository")) {
-        failed = true;
-        note = "Push impossible : aucun dépôt distant n'est configuré pour ce projet. Ne redemande pas de push ; l'humain "
-               "en ajoutera un s'il le souhaite.";
     } else {
-        failed = true;
-        std::string why = out.empty() ? res.error : util::truncateUtf8(out, 400);
-        note = "Push en échec : " + why + ". Ne force jamais : si le dépôt distant a avancé, confie à un agent "
-               "`git pull --rebase` (sans conflit à résoudre à l'aveugle), puis redemande le push.";
+        if (!(r = run.git({"symbolic-ref", "--short", "-q", "HEAD"}))) return;
+        if (!r->ok()) return publishFail(h, PublishFailure::Other, r->output, "Le projet n'est sur aucune branche git : rien à publier.");
+        d.branch = text();
     }
-    teamNotes_.push_back(note);
-    addLog(&h, note, failed);
+    if (!(r = run.git({"rev-parse", "--verify", "-q", "refs/heads/" + d.branch + "^{commit}"}))) return;
+    if (!r->ok()) return publishFail(h, PublishFailure::Other, r->output, "Ce projet n'a encore aucun commit à publier.");
+    d.sha = text();
+
+    if (isolated) {
+        // Ne part que ce qui est vérifié ET arrivé sur votre branche.
+        const std::string verified = integ.verifiedHead;
+        if (verified.empty()) {
+            d.blocked = "Rien n'a encore été vérifié.";
+        } else {
+            if (!(r = run.git({"rev-list", "--count", d.branch + ".." + verified}))) return;
+            const int waiting = r->ok() ? std::atoi(text().c_str()) : 0;
+            if (waiting > 0) {
+                d.sha = verified;
+                d.blocked = "Votre branche « " + d.branch + " » n'a pas encore reçu le travail vérifié : " +
+                            (integ.targetNote.empty() ? std::string("elle doit d'abord être avancée.") : integ.targetNote + ".");
+            } else {
+                if (!(r = run.git({"merge-base", d.branch, verified}))) return;
+                if (r->ok() && !text().empty()) d.sha = text();
+            }
+        }
+        d.verified = !verified.empty() && (!settings.isolation.verifyCommand.empty());
+        for (auto& [name, l] : integ.lanes) {
+            if (l.verifyNote.empty()) continue;
+            d.verification = l.verifyNote;
+            if (l.verifyNote.find("non vérifiée") == std::string::npos) d.verified = !verified.empty();
+        }
+        if (d.verification.empty())
+            d.verification = d.verified ? "vérifiée après fusion" : "aucune vérification configurée";
+    } else {
+        d.verification = "non vérifiée par ClaudeDesk (voir les comptes rendus)";
+    }
+
+    if (!(r = run.git({"status", "--porcelain"}))) return;
+    for (const std::string& line : util::splitLines(r->output)) {
+        if (line.size() < 4) continue;
+        if (++d.uncommittedCount <= 5) d.uncommitted.push_back(util::trim(line.substr(3)));
+    }
+
+    // Dépôt distant : celui que suit la branche, sinon « origin », sinon le premier.
+    if (!(r = run.git({"remote"}))) return;
+    std::vector<std::string> remotes;
+    for (const std::string& line : util::splitLines(r->output))
+        if (!util::trim(line).empty()) remotes.push_back(util::trim(line));
+    if (!(r = run.git({"config", "--get", "branch." + d.branch + ".remote"}))) return;
+    const std::string upstream = r->ok() ? text() : std::string();
+    if (!(r = run.git({"config", "--get", "branch." + d.branch + ".merge"}))) return;
+    const std::string merge = r->ok() ? text() : std::string();
+    d.remoteBranch = d.branch;
+    if (std::find(remotes.begin(), remotes.end(), upstream) != remotes.end()) {
+        d.remote = upstream;
+        if (util::startsWith(merge, "refs/heads/")) d.remoteBranch = merge.substr(11);
+    } else if (!remotes.empty()) {
+        d.remote = std::find(remotes.begin(), remotes.end(), "origin") != remotes.end() ? "origin" : remotes.front();
+    } else if (settings.createRemote) {
+        d.createRepo = true;
+        d.remote = "origin";
+        d.repoName = remoteRepoName(run.dir);
+    } else {
+        publish_.sha = d.sha;
+        publish_.branch = d.branch;
+        publish_.approved = false;
+        return publishFail(h, PublishFailure::NoRemote, "");
+    }
+
+    std::vector<std::string> known;  // ce que le dépôt distant a déjà
+    if (!d.createRepo) {
+        if (!(r = run.git({"remote", "get-url", "--push", d.remote}))) return;
+        d.remoteUrl = cleanUrl(text());
+        if (!(r = run.git({"config", "--get", "core.sshCommand"}))) return;
+        run.env = quietGitEnv(!r->ok());
+        if (!(r = run.git({"ls-remote", "--heads", d.remote}, 60))) return;
+        if (r->ok()) {
+            for (const std::string& line : util::splitLines(r->output))
+                if (line.size() > 40 && known.size() < 200) known.push_back(line.substr(0, 40));
+        } else {
+            known = {"--remotes=" + d.remote};  // injoignable : ce qu'on en sait ; l'envoi recontrôlera
+        }
+    }
+    std::vector<std::string> range = {d.sha, "--not"};
+    range.insert(range.end(), known.begin(), known.end());
+    auto log = [&](std::vector<std::string> args) {
+        args.insert(args.begin(), "log");
+        args.push_back("--ignore-missing");
+        args.insert(args.end(), range.begin(), range.end());
+        return run.git(args, 180);
+    };
+
+    std::vector<std::string> count = {"rev-list", "--count", "--ignore-missing"};
+    count.insert(count.end(), range.begin(), range.end());
+    if (!(r = run.git(count))) return;
+    if (!r->ok()) return publishFail(h, PublishFailure::Other, r->output);
+    d.commitCount = std::atoi(text().c_str());
+
+    // Contrôle de tout l'historique à envoyer : messages, noms de fichiers, lignes ajoutées.
+    auto warn = [&](const std::string& file, const std::string& commit, const std::string& kind) {
+        PublishWarning w{file, commit, kind};
+        if (d.warnings.size() < 50 && std::find(d.warnings.begin(), d.warnings.end(), w) == d.warnings.end())
+            d.warnings.push_back(std::move(w));
+    };
+    bool scanFailed = false, truncated = false;
+    auto check = [&](const CommandResult* res) {
+        if (!res->ok()) scanFailed = true;
+        if (res->output.size() >= kOutputCap) truncated = true;
+    };
+    if (!(r = log({"--format=%x01%h%n%B"}))) return;
+    check(r);
+    for (auto& [commit, lines] : logRecords(r->output)) {
+        if (!lines.empty() && d.commits.size() < 30) d.commits.push_back(maskSecrets(util::truncateUtf8(lines.front(), 120)));
+        for (auto& line : lines)
+            if (std::string k = secretKindIn(line); !k.empty()) warn("(message du commit)", commit, k);
+    }
+    if (!(r = log({"--name-only", "--diff-filter=AMR", "--diff-merges=first-parent", "--format=%x01%h"}))) return;
+    check(r);
+    for (auto& [commit, lines] : logRecords(r->output))
+        for (auto& line : lines)
+            if (std::string k = sensitiveFileKind(line); !k.empty()) warn(line, commit, k);
+    if (!(r = log({"-p", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent",
+                   "-G" + secretSearchRegex(), "--format=%x01%h"})))
+        return;
+    check(r);
+    for (auto& [commit, lines] : logRecords(r->output)) {
+        std::string file;
+        bool header = false;
+        for (auto& line : lines) {
+            if (util::startsWith(line, "diff --git ")) header = true, file.clear();
+            else if (header && util::startsWith(line, "+++ "))
+                file = util::startsWith(line, "+++ b/") ? line.substr(6) : line.substr(4);
+            else if (util::startsWith(line, "@@")) header = false;
+            else if (!header && !line.empty() && line[0] == '+')
+                if (std::string k = secretKindIn(line); !k.empty()) warn(file, commit, k);
+        }
+    }
+    if (scanFailed) return publishFail(h, PublishFailure::Other, "", "Le contrôle avant publication a échoué : rien ne part.");
+    if (truncated) warn("", "", "contrôle incomplet (trop de contenu à relire)");
+    publishReady(h, std::move(d));
+}
+
+void Orchestrator::publishReady(OrchestratorHost& h, PublishRequest d) {
+    const bool asked = publishAsked_;
+    const PublishRequest old = publish_;
+    const bool same = old.sha == d.sha && old.branch == d.branch && old.remote == d.remote && old.blocked == d.blocked &&
+                      old.warnings == d.warnings;
+    pubJob_.reset();
+    changed = true;
+    d.at = h.now();
+    const std::string shortSha = d.sha.substr(0, 8);
+    if (d.commitCount == 0 && d.blocked.empty() && !d.createRepo) {
+        d.state = PublishState::Published;
+        d.message = "Rien de nouveau à publier : le dépôt en ligne est à jour.";
+        publish_ = d;
+        publishNote_ = d.message;
+        publishHold_ = false;
+        addLog(&h, d.message);
+        return;
+    }
+    d.state = PublishState::Pending;
+    publish_ = d;
+    // Redemandée à l'identique : inutile de le lui redire, on attend l'humain.
+    if (asked && same && !old.sha.empty()) {
+        publishHold_ = true;
+        return;
+    }
+    publishHold_ = false;
+    if (settings.publish == kPublishAuto && d.blocked.empty() && d.warnings.empty()) {
+        publish_.approved = true;
+        publish_.state = PublishState::Sending;
+        publishStart(true);
+        return;
+    }
+    if (same && !asked) return;  // réexamen sans changement
+    std::string what = std::to_string(d.commitCount) + " commit(s), branche « " + d.branch + " », " + shortSha;
+    if (!d.blocked.empty()) {
+        publishNote_ = "La publication (" + what + ") ne peut pas partir encore. " + d.blocked;
+    } else if (!d.warnings.empty()) {
+        std::string list;
+        for (size_t i = 0; i < d.warnings.size() && i < 8; ++i)
+            list += (list.empty() ? "" : " ; ") + d.warnings[i].kind + " dans " +
+                    (d.warnings[i].file.empty() ? std::string("l'envoi") : d.warnings[i].file) + " (" + d.warnings[i].commit + ")";
+        publishNote_ = "La publication (" + what + ") est retenue, contenu sensible possible : " + list +
+                       ". L'humain en décide. Si c'est un vrai secret, fais-le retirer de l'historique non publié.";
+    } else {
+        publishNote_ = "Publication proposée à l'humain (" + what + ") : elle attend son accord dans l'application. Ne la "
+                       "redemande pas ; si l'objectif est atteint, termine par @@TERMINE.";
+    }
+    addLog(&h, !d.blocked.empty() ? "Publication en attente : " + d.blocked
+               : !d.warnings.empty() ? std::string("Publication retenue : contenu sensible possible, à vous de décider.")
+                                     : "Publication prête (" + what + ") : elle attend votre accord.",
+           true);
+}
+
+void Orchestrator::publishSend(OrchestratorHost& h, PublishRun& run) {
+    PublishRequest& p = publish_;
+    const CommandResult* r = nullptr;
+    auto text = [&] { return util::trim(r->output); };
+    auto failed = [&](const CommandResult* res) {
+        const std::string out = res->output + "\n" + res->error;
+        publishFail(h, classifyPublishFailure(out), util::trim(res->output).empty() ? res->error : res->output);
+    };
+
+    if (!(r = run.git({"merge-base", "--is-ancestor", p.sha, "refs/heads/" + p.branch}))) return;
+    if (!r->ok())
+        return publishFail(h, PublishFailure::Other, "",
+                           "La branche « " + p.branch + " » a changé depuis votre accord : demandez une nouvelle publication.");
+    if (!(r = run.git({"config", "--get", "core.sshCommand"}))) return;
+    run.env = quietGitEnv(!r->ok());
+
+    bool create = false;
+    if (p.createRepo) {
+        if (!(r = run.git({"remote"}))) return;
+        create = text().empty();
+    }
+    if (create) {
+        if (!(r = run.cmd(ghExe(), {"repo", "create", p.repoName, "--private", "--source", run.dir, "--remote", "origin"}, 180)))
+            return;
+        if (!r->ok()) {
+            const PublishFailure f = classifyPublishFailure(r->output + "\n" + r->error);
+            return publishFail(h, f, r->output.empty() ? r->error : r->output,
+                               "Impossible de créer le dépôt GitHub « " + p.repoName + " » : rien n'a été publié.");
+        }
+    } else {
+        // Contrôle refait sur ce que le dépôt distant a réellement maintenant.
+        if (!(r = run.git({"ls-remote", "--heads", p.remote}, 90))) return;
+        if (!r->ok()) return failed(r);
+        std::vector<std::string> args = {"log", "--ignore-missing", "--name-only", "--diff-merges=first-parent",
+                                         "--diff-filter=AMR", "--format=%x01%h", p.sha, "--not"};
+        std::vector<std::string> known;
+        for (const std::string& line : util::splitLines(r->output))
+            if (line.size() > 40 && known.size() < 200) known.push_back(line.substr(0, 40));
+        args.insert(args.end(), known.begin(), known.end());
+        if (!p.overridden) {
+            auto log = [&](std::vector<std::string> head) {
+                head.insert(head.begin(), {"log", "--ignore-missing"});
+                head.push_back(p.sha);
+                head.push_back("--not");
+                head.insert(head.end(), known.begin(), known.end());
+                return run.git(head, 180);
+            };
+            bool found = false;
+            if (!(r = run.git(args, 180))) return;
+            if (!r->ok() || r->output.size() >= kOutputCap) found = true;
+            for (auto& [commit, lines] : logRecords(r->output))
+                for (auto& line : lines) found = found || !sensitiveFileKind(line).empty();
+            if (!(r = log({"-p", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
+                           "--diff-merges=first-parent", "-G" + secretSearchRegex(), "--format=%x01%h"})))
+                return;
+            if (!r->ok() || r->output.size() >= kOutputCap) found = true;
+            for (auto& line : util::splitLines(r->output))
+                found = found || (!line.empty() && line[0] == '+' && !secretKindIn(line).empty());
+            if (!(r = log({"--format=%B"}))) return;
+            for (auto& line : util::splitLines(r->output)) found = found || !secretKindIn(line).empty();
+            if (found) {  // apparu depuis la demande : on la refait, avec ses avertissements
+                p.state = PublishState::Checking;
+                p.approved = false;
+                publishAsked_ = false;
+                changed = true;
+                publishStart(false);
+                return;
+            }
+        }
+    }
+
+    // Exactement le sha validé, jamais forcé.
+    if (!(r = run.git({"push", "--porcelain", "--no-follow-tags", p.remote, p.sha + ":refs/heads/" + p.remoteBranch}, 180)))
+        return;
+    if (!r->ok()) return failed(r);
+    if (!(r = run.git({"config", "--get", "branch." + p.branch + ".remote"}))) return;
+    if (!r->ok() && !(r = run.git({"branch", "--set-upstream-to=" + p.remote + "/" + p.remoteBranch, p.branch}))) return;
+
+    p.state = PublishState::Published;
+    p.failure = PublishFailure::None;
+    p.detail.clear();
+    p.message = "Publié sur « " + p.remote + " », branche « " + p.remoteBranch + " ».";
+    p.at = h.now();
+    publishNote_ = "Publication faite : « " + p.branch + " » → « " + p.remote + " » (" + p.sha.substr(0, 8) + ")." +
+                   (create ? " Dépôt GitHub privé « " + p.repoName + " » créé et relié sous « origin »." : "") +
+                   " Si le dépôt a une CI, consulte-la dans quelques minutes (`gh run list -L 3`).";
+    publishHold_ = false;
+    changed = true;
+    pubJob_.reset();
+    addLog(&h, p.message, true);
+}
+
+bool Orchestrator::publishAccept(OrchestratorHost& h) {
+    if (!publish_.warnings.empty()) return false;
+    return publishAcceptDespiteWarnings(h);
+}
+
+bool Orchestrator::publishAcceptDespiteWarnings(OrchestratorHost& h) {
+    if (settings.publish == kPublishNever || !publish_.sendable() || !h.gitRunner()) return false;
+    publishCancel(h);
+    publish_.approved = true;
+    publish_.overridden = !publish_.warnings.empty();
+    publish_.state = PublishState::Sending;
+    publish_.at = h.now();
+    publishHold_ = false;
+    changed = true;
+    publishStart(true);
+    addLog(&h, publish_.overridden ? "Publication acceptée malgré l'avertissement." : "Publication acceptée.");
+    return true;
+}
+
+bool Orchestrator::publishRefuse(OrchestratorHost& h) {
+    if (publish_.state != PublishState::Pending && publish_.state != PublishState::Failed) return false;
+    publishCancel(h);
+    publish_.state = PublishState::Refused;
+    publish_.approved = false;
+    publish_.at = h.now();
+    publishNote_ = "L'humain a refusé la publication : ne la redemande pas, sauf après un nouveau travail.";
+    publishHold_ = false;
+    changed = true;
+    addLog(&h, "Publication refusée.");
+    return true;
+}
+
+bool Orchestrator::publishRetry(OrchestratorHost& h) {
+    if (settings.publish == kPublishNever || !h.gitRunner()) return false;
+    const bool blocked = publish_.state == PublishState::Pending && !publish_.blocked.empty();
+    if (publish_.state != PublishState::Failed && !blocked) return false;
+    publishCancel(h);
+    publish_.failure = PublishFailure::None;
+    publish_.message.clear();
+    publish_.detail.clear();
+    publish_.at = h.now();
+    // Accord déjà donné pour ce sha : on renvoie ; sinon on refait la demande.
+    const bool send = !blocked && publish_.approved;
+    publish_.state = send ? PublishState::Sending : PublishState::Checking;
+    publishAsked_ = false;
+    publishStart(send);
+    changed = true;
+    return true;
 }
 
 std::string Orchestrator::applyPrepared(const json& p) {
@@ -1921,6 +2478,7 @@ std::string Orchestrator::applyPrepared(const json& p) {
         if (!p["settings"].contains("quality") && p["settings"].contains("localModes") &&
             p["settings"]["localModes"].value("mode", std::string("standard")) != "standard")
             full["settings"]["quality"] = kQualityBalanced;
+        if (p["settings"].contains("brainPush") && !p["settings"].contains("publish")) full["settings"].erase("publish");
         fromJson(full);
         for (auto& [k, v] : p["settings"].items()) what += (what.empty() ? "" : ", ") + k;
         what = "réglages (" + what + ")";
@@ -2243,19 +2801,28 @@ std::string Orchestrator::brainPrompt() const {
         p += "Eux seuls peuvent ouvrir une page web dans Chrome (rendu, clics, console, captures).";
     }
     if (brainPushes())
-        p += "\n\n## Push (autorisé par l'humain, à ta décision)\n"
-             "Les agents committent leur travail ; c'est toi qui décides quand l'envoyer sur le dépôt distant, par un bloc\n"
-             "@@POUSSER\n<raison en une ligne>\n@@FIN\n"
-             "ClaudeDesk lance alors `git push` (jamais forcé) et te rend le résultat au compte rendu suivant. Pousse quand "
-             "c'est pertinent : une étape vérifiée et cohérente (jalon, fonctionnalité finie, tests verts), notamment pour "
-             "déclencher la CI du dépôt — consulte ensuite son résultat avec `gh run list -L 3`, et confie la correction "
-             "d'une CI rouge à l'agent concerné. Ne pousse ni un état intermédiaire cassé, ni à chaque commit ; avant un "
-             "@@TERMINE, pousse ce qui est livré. Ne demande jamais aux agents de pousser. " +
+        p += std::string("\n\n## Publication (dépôt distant)\n") +
+             (settings.publish == kPublishAuto
+                  ? "L'humain t'autorise à publier sans lui demander. "
+                  : "Rien ne part sans l'accord de l'humain : tu proposes, il valide dans l'application. ") +
+             (settings.isolation.enabled ? "ClaudeDesk committe et fusionne le travail des agents"
+                                         : "Les agents committent leur travail") +
+             " ; quand l'objectif est atteint et vérifié, propose sa publication par un bloc\n"
+             "@@POUSSER\n<ce qui sera publié, en mots simples, pour quelqu'un qui ne connaît pas git>\n@@FIN\n"
+             "avant ton @@TERMINE, ou dans la même réponse. ClaudeDesk contrôle ce qui partirait puis " +
+             (settings.publish == kPublishAuto ? "l'envoie" : "attend l'accord") +
+             " (jamais forcé) ; tu apprends le résultat avec ton message suivant, sans avoir à l'attendre. Seul ce qui "
+             "est enregistré dans un commit" +
+             (settings.isolation.enabled ? ", vérifié et arrivé sur la branche de l'humain" : "") +
+             " part. Propose aussi un jalon intermédiaire quand sa publication est utile (CI du dépôt, `gh run list -L "
+             "3`), jamais un état cassé ni chaque commit. Ne demande jamais aux agents de pousser, et ne redemande pas "
+             "une publication refusée ou déjà en attente. " +
              (settings.createRemote
-                  ? "S'il n'existe encore aucun dépôt distant, ton premier @@POUSSER le crée (l'humain l'autorise) : dépôt "
-                    "GitHub PRIVÉ " + (util::trim(settings.remoteName).empty() ? std::string("nommé d'après le dossier de travail")
-                                                                               : "« " + remoteRepoName("") + " »") +
-                    ", relié sous « origin »."
+                  ? "S'il n'existe encore aucun dépôt distant, la première publication le crée (l'humain l'autorise) : "
+                    "dépôt GitHub PRIVÉ " +
+                        (util::trim(settings.remoteName).empty() ? std::string("nommé d'après le dossier de travail")
+                                                                 : "« " + remoteRepoName("") + " »") +
+                        ", relié sous « origin »."
                   : std::string("S'il n'y a pas de dépôt distant, ClaudeDesk te le dira : ne le redemande pas."));
     if (brainWritesDocs())
         p += "\n\n## Documents de coordination : tu les tiens à jour toi-même\n"
@@ -2317,7 +2884,7 @@ bool Orchestrator::isBrowserAgent(const std::string& agent) const {
 
 std::string Orchestrator::systemPrompt(bool brainReadOnly, bool canCreateAgents, bool visualChecks,
                                       const std::string& projectKind, const std::string& agentGit, bool isolation,
-                                      int maxFixRounds, bool brainPush) {
+                                      int maxFixRounds, bool publication) {
     const ProjectKind kind = projectKindFromId(projectKind);
     const std::string folder = projectFolderWord(kind);
     std::string role = brainReadOnly
@@ -2506,10 +3073,12 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
     std::string humanRule =
         isolation ? std::string("- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou "
                                 "externe (envoi, publication, achat, matériel physique). Les commits et fusions sont faits "
-                                "par ClaudeDesk : ne demande aux agents ni commit, ni changement de branche, ni push.") :
+                                "par ClaudeDesk : ne demande aux agents ni commit, ni changement de branche, ni push.") +
+                        (publication ? " La publication du dépôt ne passe pas par @@HUMAIN mais par @@POUSSER." : "") :
         commits ? std::string("- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou "
                               "externe (envoi, publication, achat, matériel physique") +
-                      (push || brainPush ? "" : ", push") + ")."
+                      (push || publication ? "" : ", push") + ")." +
+                      (publication ? " La publication du dépôt ne passe pas par @@HUMAIN mais par @@POUSSER." : "")
                 : "- @@HUMAIN pour : décision majeure non tranchée, information manquante, action irréversible ou externe "
                   "(envoi, publication, commit, push, achat, matériel physique). Ne demande jamais de commit, de push ni "
                   "d'envoi aux agents.";
@@ -2530,11 +3099,11 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
                    "vague de pushes, confie le suivi de la CI à UN seul agent (haiku, effort low) et dis aux autres de ne "
                    "pas la surveiller" +
                    std::string(brainReadOnly ? " ; tu peux aussi la consulter toi-même (`gh run list -L 5`)." : ".") + "\n";
-        else if (brainPush)
-            git += "- Le push, c'est toi qui le décides (@@POUSSER, voir « Push » plus bas) : ne le demande jamais aux "
-                   "agents.\n";
+        else if (publication)
+            git += "- Le push, c'est ClaudeDesk qui le fait, quand tu le proposes (@@POUSSER, voir « Publication » plus "
+                   "bas) : ne le demande jamais aux agents.\n";
         else
-            git += "- Le push reste réservé à l'humain : demande-le par @@HUMAIN quand une étape est prête.\n";
+            git += "- La publication est désactivée par l'humain : n'envoie rien et ne demande à personne de pousser.\n";
     }
     if (isolation)
         git = "\n\n## Isolation des agents (worktrees git)\n"
@@ -3241,6 +3810,10 @@ bool Orchestrator::start(OrchestratorHost& h) {
     questions.clear();
     pendingAgents.clear();
     teamNotes_.clear();
+    publishCancel(h);
+    publish_ = {};
+    publishNote_.clear();
+    publishHold_ = false;
     pauseReason.clear();
     pauseNote.clear();
     pauseUntil = 0;
@@ -3319,6 +3892,10 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     if (!preparedNote_.empty()) {
         text = "## Consigne de l'humain, préparée pour cette session\n" + preparedNote_ + "\n\n---\n\n" + text;
         preparedNote_.clear();
+    }
+    if (!publishNote_.empty()) {
+        text += "\n\n## Publication\n" + publishNote_;
+        publishNote_.clear();
     }
     // Qualité changée en cours d'orchestration : le cerveau l'apprend avec ce message.
     if (st.turns > 0 && (qualityTold_.empty() ? std::string(kQualityBalanced) : qualityTold_) != settings.quality)
@@ -4159,7 +4736,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         return;
     }
     if (d.delegations.empty() && d.push) {
-        // @@POUSSER seul : le compte rendu suivant (avec le résultat du push) part dès que le push est fini.
+        // @@POUSSER seul : le compte rendu suivant (avec le sort de la demande) part dès qu'elle est prête.
         nudges_ = 0;
         state = OrchState::Working;
         return;
@@ -5735,7 +6312,8 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
         if (partialReportUseful(h) && usageOk(h)) sendReport(h, true);
         return;
     }
-    if (pushOp_ >= 0) return;  // son résultat part avec ce compte rendu
+    if (pubJob_) return;                // son résultat part avec ce compte rendu
+    if (publishHold_ && publish_.state == PublishState::Pending) return;  // rien à dire avant la réponse de l'humain
     // Plus aucun agent au travail, mais une tâche de fond tourne : le compte rendu attend sa fin, sauf s'il y a du neuf
     // (tâche d'agent terminée, tâche de fond finie) — le cerveau peut alors relancer l'équipe pendant qu'elle tourne.
     if (jobsRunning() > 0) {
@@ -5934,7 +6512,7 @@ json Orchestrator::toJson() const {
               {"visualChecks", s.visualChecks}, {"projectKind", s.projectKind},
               {"browserAgents", s.browserAgents},
               {"agentGit", s.agentGit},
-              {"brainPush", s.brainPush},
+              {"publish", s.publish},
               {"createRemote", s.createRemote},
               {"remoteName", s.remoteName},
               {"workerMode", s.workerMode},
@@ -6019,6 +6597,10 @@ json Orchestrator::toJson() const {
             {"pendingAgents", ja},
             {"teamNotes", teamNotes_},
             {"preparedNote", preparedNote_},
+            {"publishRequest", publishToJson(publish_)},
+            {"publishChecking", pubJob_ && !pubJob_->send},
+            {"publishNote", publishNote_},
+            {"publishHold", publishHold_},
             {"qualityTold", qualityTold_},
             {"excellenceBrainModel", excellenceBrainModel},
             {"excellenceBrainEffort", excellenceBrainEffort},
@@ -6074,7 +6656,6 @@ void Orchestrator::fromJson(const json& j) {
         for (auto& a : s["browserAgents"])
             if (a.is_string()) st.browserAgents.push_back(a.get<std::string>());
     st.agentGit = s.value("agentGit", st.agentGit);
-    st.brainPush = s.value("brainPush", st.brainPush);
     st.createRemote = s.value("createRemote", st.createRemote);
     st.remoteName = s.value("remoteName", st.remoteName);
     st.workerMode = s.value("workerMode", st.workerMode);
@@ -6140,6 +6721,13 @@ void Orchestrator::fromJson(const json& j) {
     if (s.contains("localModes")) st.localModes.fromJson(s["localModes"]);
     st.setQuality(st.quality);  // Excellence et mode d'économie ne coexistent pas
     if (s.contains("isolation")) st.isolation = isolationFromJson(s["isolation"]);
+    // Publication. Projets d'avant le réglage : case « pousser » décochée → jamais ; cochée → sans demander, comme
+    // jusque-là, sauf avec isolation où rien n'était poussé → demander.
+    if (s.contains("publish"))
+        st.publish = s.value("publish", st.publish);
+    else if (s.contains("brainPush"))
+        st.publish = !s.value("brainPush", true) ? kPublishNever : st.isolation.enabled ? kPublishAsk : kPublishAuto;
+    if (st.publish != kPublishAuto && st.publish != kPublishNever) st.publish = kPublishAsk;
 
     state = stateFromKey(j.value("state", std::string("idle")));
     resumeState_ = stateFromKey(j.value("resumeState", std::string("idle")));
@@ -6337,6 +6925,17 @@ void Orchestrator::fromJson(const json& j) {
     brainCostAtSend_ = j.value("brainCostAtSend", 0.0);
     lastBrainMessage_ = j.value("lastBrainMessage", std::string());
     preparedNote_ = j.value("preparedNote", std::string());
+    publish_ = publishFromJson(j.value("publishRequest", json::object()));
+    publishNote_ = j.value("publishNote", std::string());
+    publishHold_ = j.value("publishHold", false);
+    pubJob_.reset();
+    if (publish_.state == PublishState::Sending) {  // fermé pendant l'envoi : on ne sait pas s'il a abouti
+        publish_.state = PublishState::Failed;
+        publish_.failure = PublishFailure::Other;
+        publish_.message = "L'envoi a été interrompu par la fermeture : réessayez.";
+    } else if (publish_.state == PublishState::Checking || j.value("publishChecking", false)) {
+        publishStart(false);  // préparation interrompue : refaite au prochain tick
+    }
     qualityTold_ = j.value("qualityTold", std::string());
     excellenceBrainModel = j.value("excellenceBrainModel", std::string());
     excellenceBrainEffort = j.value("excellenceBrainEffort", std::string());

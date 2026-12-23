@@ -381,7 +381,12 @@ void Integrator::startProc(Op& op, const std::string& exe, const std::vector<std
         return;
     }
     gitBusy_ = true;
-    op.cmd = runner_->start(exe, args, cwd, timeoutSeconds);
+    // Un push ne pose jamais de question dans un terminal invisible.
+    if (exe == gitExe && !args.empty() && args.front() == "push")
+        op.cmd = runner_->startWithEnv(exe, args, cwd, timeoutSeconds,
+                                       {{"GIT_TERMINAL_PROMPT", "0"}, {"GCM_INTERACTIVE", "never"}});
+    else
+        op.cmd = runner_->start(exe, args, cwd, timeoutSeconds);
 }
 
 bool Integrator::verifying() const {

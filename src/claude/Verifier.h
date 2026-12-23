@@ -30,6 +30,12 @@ public:
     virtual ~CommandRunner() = default;
     virtual int start(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
                       int timeoutSeconds) = 0;
+    // `extra` : variables propres à cette commande (ajoutées après `env`). Par défaut, ignorées (faux des tests).
+    virtual int startWithEnv(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
+                             int timeoutSeconds, const std::vector<EnvOverride>& extra) {
+        (void)extra;
+        return start(exe, args, cwd, timeoutSeconds);
+    }
     virtual bool poll(int id, CommandResult& out) = 0;  // vrai une seule fois, quand la commande est finie
     virtual void cancel(int id) = 0;
 };
@@ -42,6 +48,8 @@ public:
     std::vector<EnvOverride> env;
     int start(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
               int timeoutSeconds) override;
+    int startWithEnv(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
+                     int timeoutSeconds, const std::vector<EnvOverride>& extra) override;
     bool poll(int id, CommandResult& out) override;
     void cancel(int id) override;
 

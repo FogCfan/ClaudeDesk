@@ -234,19 +234,19 @@ const std::vector<Entry>& entries() {
          "Commit : chaque agent committe ses fichiers, ajoutés nommément (jamais git add -A),\n"
          "sans ligne Co-Authored-By. Commit + push : il pousse aussi ; un seul agent suit la CI.\n"
          "S'applique aux tâches suivantes.\n\n"
-         "Défaut : Commit, et l'orchestrateur décide du push (case ci-dessous).",
+         "Défaut : Commit, et la publication vous est proposée (choix ci-dessous).",
          ""},
-        {"brainPush", Group::Exec, Sub::Git, "L'orchestrateur pousse quand c'est pertinent",
-         "Il décide quand une étape vérifiée part sur le dépôt distant (directive @@POUSSER),\n"
-         "par exemple pour déclencher la CI GitHub ; il en lit ensuite le résultat (gh run list).\n"
-         "ClaudeDesk lance lui-même « git push », jamais forcé, et lui rend le résultat.\n"
-         "Sans dépôt distant configuré, rien n'est poussé (voir la case suivante).",
+        {"publish", Group::Exec, Sub::Git, "Publication",
+         "À la fin d'un objectif, l'orchestrateur propose de publier (directive @@POUSSER). ClaudeDesk\n"
+         "contrôle ce qui partirait (clés, fichiers .env), puis envoie lui-même, jamais forcé.\n"
+         "Me demander : rien ne part sans votre accord. Sans me demander : envoi direct, sauf avertissement.\n"
+         "Ne jamais publier : rien ne part.",
          "agentGit"},
         {"createRemote", Group::Exec, Sub::Git, "Créer un dépôt GitHub privé s'il n'y en a pas",
          "Au premier @@POUSSER, si le projet n'a aucun dépôt distant, ClaudeDesk crée un dépôt\n"
          "GitHub PRIVÉ sur ton compte (gh repo create --private), le relie sous « origin »\n"
          "puis pousse. Nécessite GitHub CLI (gh) connecté. Rien n'est jamais rendu public.",
-         "brainPush"},
+         "publish"},
         {"remoteName", Group::Exec, Sub::Git, "Nom du dépôt",
          "Nom du dépôt GitHub créé.",
          "createRemote"},
@@ -537,7 +537,9 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
             add(s.agentGit != d.agentGit, s.agentGit == "push"     ? "agents : commit + push"
                                           : s.agentGit == "commit" ? "agents : commit"
                                                                    : "agents : ni commit ni push");
-            toggle(s.brainPush, d.brainPush, "push par le chef", "sans push du chef");
+            add(s.publish != d.publish, s.publish == claude::kPublishAuto    ? "publication sans demander"
+                                        : s.publish == claude::kPublishNever ? "jamais de publication"
+                                                                             : "publication sur accord");
             toggle(s.createRemote, d.createRemote, "dépôt privé créé", "sans création de dépôt");
             add(s.remoteName != d.remoteName, "dépôt « " + s.remoteName + " »");
             toggle(s.cleanProduct, d.cleanProduct, "produit sans traces", "traces permises");

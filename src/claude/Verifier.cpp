@@ -229,10 +229,16 @@ ProcessRunner::~ProcessRunner() = default;
 
 int ProcessRunner::start(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
                          int timeoutSeconds) {
+    return startWithEnv(exe, args, cwd, timeoutSeconds, {});
+}
+
+int ProcessRunner::startWithEnv(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
+                                int timeoutSeconds, const std::vector<EnvOverride>& extra) {
     int id = impl_->next++;
     Impl::Job j;
     j.proc = std::make_unique<Process>();
     j.proc->extraEnv = env;
+    j.proc->extraEnv.insert(j.proc->extraEnv.end(), extra.begin(), extra.end());
     j.t0 = std::chrono::steady_clock::now();
     j.timeout = timeoutSeconds;
     if (!j.proc->start(exe, args, cwd)) {

@@ -3219,12 +3219,19 @@ void App::drawOrchestratorSettings() {
                     if (o.settings.isolation.enabled)
                         ImGui::TextDisabled("Isolation active : ClaudeDesk committe et fusionne lui-même.");
                 }
-                if (o.settings.agentGit == "commit" && !o.settings.isolation.enabled) {
-                    if (show("brainPush")) {
-                        changedIf(ImGui::Checkbox("L'orchestrateur pousse quand c'est pertinent", &o.settings.brainPush));
-                        help("brainPush");
+                if (o.settings.agentGit == "commit" || o.settings.isolation.enabled) {
+                    if (show("publish")) {
+                        static const char* const ids[] = {claude::kPublishAsk, claude::kPublishAuto, claude::kPublishNever};
+                        static const char* const items[] = {"Me demander avant de publier", "Publier sans me demander",
+                                                            "Ne jamais publier"};
+                        int cur = o.settings.publish == ids[1] ? 1 : o.settings.publish == ids[2] ? 2 : 0;
+                        if (ui::segmented("##publish", &cur, items, 3)) {
+                            o.settings.publish = ids[cur];
+                            changedIf(true);
+                        }
+                        help("publish");
                     }
-                    if (o.settings.brainPush) {
+                    if (o.settings.publish != claude::kPublishNever) {
                         ImGui::Indent();
                         if (show("createRemote")) {
                             changedIf(ImGui::Checkbox("Créer un dépôt GitHub privé s'il n'y en a pas", &o.settings.createRemote));

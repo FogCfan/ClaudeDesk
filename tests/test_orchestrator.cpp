@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <thread>
 
@@ -2470,8 +2471,8 @@ TEST_CASE("orchestrateur : git des agents, consignes du cerveau et des tâches c
         REQUIRE(o.start(h));
         CHECK(h.brainPrompt.find("Ne demande jamais de commit") == std::string::npos);
         CHECK(h.brainPrompt.find("## Commits") != std::string::npos);
-        CHECK(h.brainPrompt.find("Le push, c'est toi qui le décides") != std::string::npos);
-        CHECK(h.brainPrompt.find("## Push (autorisé") != std::string::npos);
+        CHECK(h.brainPrompt.find("Le push, c'est ClaudeDesk qui le fait") != std::string::npos);
+        CHECK(h.brainPrompt.find("## Publication (dépôt distant)") != std::string::npos);
         CHECK(h.brainPrompt.find("@@POUSSER") != std::string::npos);
         h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
         o.tick(h);
@@ -2488,9 +2489,9 @@ TEST_CASE("orchestrateur : git des agents, consignes du cerveau et des tâches c
         FakeHost h;
         Orchestrator o;
         o.settings.objective = "x";
-        o.settings.brainPush = false;
+        o.settings.publish = kPublishNever;
         REQUIRE(o.start(h));
-        CHECK(h.brainPrompt.find("Le push reste réservé à l'humain") != std::string::npos);
+        CHECK(h.brainPrompt.find("La publication est désactivée") != std::string::npos);
         CHECK(h.brainPrompt.find("@@POUSSER") == std::string::npos);
     }
     // Commit + push : la CI est suivie par un seul agent.
@@ -2875,132 +2876,404 @@ struct PushRunner : CommandRunner {
 };
 }  // namespace
 
-TEST_CASE("orchestrateur : @@POUSSER, push lancé par ClaudeDesk et résultat rendu au cerveau") {
+namespace {
+
+namespace fs = std::filesystem;
+
+// Dépôts temporaires : « projet » sur main et, en option, un dépôt distant local « --bare ». Jamais GitHub.
+struct PubRepo {
+    ProcessRunner runner;
+    fs::path root, work, bare;
+    explicit PubRepo(const char* name, bool withRemote = true) {
+        root = fs::temp_directory_path() /
+               ("desk_publish_" + std::string(name) + "_" +
+                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        work = root / "projet";
+        bare = root / "distant.git";
+        fs::create_directories(work);
+        git({"init", "-q", "-b", "main"});
+        git({"config", "user.name", "Essai"});
+        git({"config", "user.email", "essai@example.invalid"});
+        git({"config", "commit.gpgsign", "false"});
+        commit("LISEZMOI.md", "projet\n", "départ");
+        if (withRemote) {
+            git({"init", "-q", "--bare", "-b", "main", bare.string()}, root);
+            git({"remote", "add", "origin", bare.string()});
+            git({"push", "-q", "-u", "origin", "main"});
+        }
+    }
+    ~PubRepo() {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+    std::string git(const std::vector<std::string>& args, const fs::path& cwd = {}) {
+        int id = runner.start("git", args, (cwd.empty() ? work : cwd).string(), 60);
+        CommandResult r;
+        while (!runner.poll(id, r)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        INFO(r.output);
+        CHECK(r.ok());
+        return util::trim(r.output);
+    }
+    void write(const std::string& file, const std::string& text, const fs::path& cwd = {}) {
+        std::ofstream((cwd.empty() ? work : cwd) / file, std::ios::binary) << text;
+    }
+    std::string commit(const std::string& file, const std::string& text, const std::string& title, const fs::path& cwd = {}) {
+        write(file, text, cwd);
+        git({"add", file}, cwd);
+        git({"commit", "-q", "-m", title}, cwd);
+        return git({"rev-parse", "HEAD"}, cwd);
+    }
+    std::string remoteHead() { return git({"rev-parse", "main"}, bare); }
+};
+
+template <typename F>
+bool tickUntil(Orchestrator& o, FakeHost& h, F done) {
+    for (int i = 0; i < 4000; ++i) {
+        o.tick(h);
+        if (done()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    return false;
+}
+bool settle(Orchestrator& o, FakeHost& h) {
+    return tickUntil(o, h, [&] { return !o.publishBusy() && o.publishRequest().state != PublishState::Checking; });
+}
+
+// Orchestration démarrée sur le dépôt, puis réponse du cerveau.
+void startOn(PubRepo& repo, FakeHost& h, Orchestrator& o, const std::string& answer = "@@POUSSER\nLa page d'accueil\n@@FIN") {
+    h.git = &repo.runner;
+    h.projDir = repo.work.string();
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", answer);
+    o.tick(h);
+    REQUIRE(settle(o, h));
+}
+
+}  // namespace
+
+TEST_CASE("publication : l'accord envoie le sha affiché, même si un commit s'est ajouté") {
     Directives d = parseDirectives("Étape vérifiée.\n@@POUSSER\nJalon 1 fini, CI\n@@FIN");
     CHECK(d.push);
     CHECK(d.pushNote == "Jalon 1 fini, CI");
-    CHECK_FALSE(d.empty());
 
-    // @@POUSSER seul : le push part, puis le compte rendu suivant en donne le résultat.
-    {
-        FakeHost h;
-        PushRunner git;
-        git.answers = {{1, "fatal: The current branch main has no upstream branch.", "", 0}, {0, "To github.com:x/y.git", "", 0}};
-        h.git = &git;
-        h.projDir = "C:/depot";
-        Orchestrator o;
-        o.settings.objective = "x";
-        REQUIRE(o.start(h));
-        h.answer("brain", "@@POUSSER\nJalon 1\n@@FIN");
-        o.tick(h);  // lance le push (échec : pas de branche amont)
-        o.tick(h);  // seconde tentative, qui publie la branche
-        o.tick(h);  // fini : compte rendu au cerveau
-        REQUIRE(git.commands.size() == 2);
-        CHECK(git.commands[0] == "git push");
-        CHECK(git.commands[1] == "git push -u origin HEAD");
-        for (auto& c : git.commands) CHECK(c.find("force") == std::string::npos);
-        REQUIRE(h.convs["brain"].received.size() == 2);
-        CHECK(h.convs["brain"].received[1].find("Push effectué (Jalon 1)") != std::string::npos);
+    PubRepo repo("accord");
+    const std::string before = repo.remoteHead();
+    const std::string sha = repo.commit("a.txt", "a\n", "ajoute la page d'accueil");
+    repo.write("brouillon.txt", "pas enregistré\n");
+    FakeHost h;
+    Orchestrator o;
+    startOn(repo, h, o);
+    const PublishRequest& p = o.publishRequest();
+    CHECK(p.state == PublishState::Pending);
+    CHECK(p.summary == "La page d'accueil");
+    CHECK(p.sha == sha);
+    CHECK(p.branch == "main");
+    CHECK(p.remote == "origin");
+    CHECK(p.commitCount == 1);
+    REQUIRE(p.commits.size() == 1);
+    CHECK(p.commits[0] == "ajoute la page d'accueil");
+    CHECK_FALSE(p.verified);
+    CHECK(p.uncommittedCount == 1);
+    CHECK(p.warnings.empty());
+    CHECK(repo.remoteHead() == before);  // rien sans accord
+    // Le cerveau, seul sur son @@POUSSER, apprend que la demande attend.
+    CHECK(tickUntil(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    CHECK(h.convs["brain"].received[1].find("attend son accord") != std::string::npos);
+
+    repo.commit("b.txt", "b\n", "travail arrivé entre-temps");
+    REQUIRE(o.publishAccept(h));
+    CHECK(p.state == PublishState::Sending);
+    REQUIRE(settle(o, h));
+    CHECK(p.state == PublishState::Published);
+    CHECK(repo.remoteHead() == sha);
+    CHECK_FALSE(o.publishAccept(h));
+}
+
+TEST_CASE("publication : la même demande répétée attend l'humain, le refus n'envoie rien") {
+    PubRepo repo("refus");
+    const std::string before = repo.remoteHead();
+    repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    Orchestrator o;
+    startOn(repo, h, o);
+    REQUIRE(tickUntil(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    h.answer("brain", "@@POUSSER\nencore\n@@FIN");
+    o.tick(h);
+    REQUIRE(settle(o, h));
+    for (int i = 0; i < 20; ++i) o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 2);  // pas réveillé pour rien
+    REQUIRE(o.publishRefuse(h));
+    CHECK(o.publishRequest().state == PublishState::Refused);
+    CHECK_FALSE(o.publishAccept(h));
+    CHECK(tickUntil(o, h, [&] { return h.convs["brain"].received.size() == 3; }));
+    CHECK(h.convs["brain"].received[2].find("refusé la publication") != std::string::npos);
+    CHECK(repo.remoteHead() == before);
+}
+
+TEST_CASE("publication : accord après @@TERMINE et après un redémarrage, sans réveiller le cerveau") {
+    PubRepo repo("termine");
+    const std::string sha = repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    Orchestrator o;
+    startOn(repo, h, o, "@@POUSSER\nFini\n@@FIN\n@@TERMINE\nbilan\n@@FIN");
+    CHECK(o.state == OrchState::Finished);
+    CHECK(o.publishRequest().state == PublishState::Pending);
+
+    Orchestrator back;
+    back.fromJson(o.toJson());
+    CHECK(back.publishRequest().state == PublishState::Pending);
+    CHECK(back.publishRequest().sha == sha);
+    CHECK(back.publishRequest().summary == "Fini");
+    CHECK(back.publishRequest().commits == o.publishRequest().commits);
+    REQUIRE(back.publishAccept(h));
+    // Fermé pendant l'envoi : on ne prétend pas qu'il a abouti, et « réessayer » renvoie le même sha.
+    Orchestrator cut;
+    cut.fromJson(back.toJson());
+    CHECK(cut.publishRequest().state == PublishState::Failed);
+    CHECK(cut.publishRequest().approved);
+    REQUIRE(cut.publishRetry(h));
+    REQUIRE(settle(cut, h));
+    CHECK(cut.publishRequest().state == PublishState::Published);
+    CHECK(repo.remoteHead() == sha);
+    CHECK(cut.state == OrchState::Finished);
+    CHECK(h.convs["brain"].received.size() == 1);
+}
+
+TEST_CASE("publication : un secret dans l'historique bloque, l'humain peut lever l'avertissement") {
+    PubRepo repo("secret");
+    const std::string before = repo.remoteHead();
+    const std::string key = std::string("sk-ant-") + "api03-FAUSSEFAUSSEFAUSSEFAUSSE";
+    const std::string bad = repo.commit("config.txt", "cle=" + key + "\n", "config");
+    repo.commit("config.txt", "cle=\n", "retire la clé");  // retirée ensuite : elle part quand même avec l'historique
+    repo.commit(".env", "A=1\n", "environnement");
+    FakeHost h;
+    Orchestrator o;
+    o.settings.publish = kPublishAuto;
+    startOn(repo, h, o);
+    const PublishRequest& p = o.publishRequest();
+    CHECK(p.state == PublishState::Pending);
+    REQUIRE(p.warnings.size() == 2);
+    bool keyFound = false, envFound = false;
+    for (auto& w : p.warnings) {
+        keyFound = keyFound || (w.file == "config.txt" && w.kind == "clé Anthropic" && bad.rfind(w.commit, 0) == 0);
+        envFound = envFound || (w.file == ".env" && w.kind == "fichier .env");
     }
-    // Pas de dépôt distant : le cerveau est prévenu de ne pas redemander.
+    CHECK(keyFound);
+    CHECK(envFound);
+    CHECK(o.toJson().dump().find(key) == std::string::npos);  // jamais la valeur
+    CHECK(repo.remoteHead() == before);
+    CHECK_FALSE(o.publishAccept(h));
+    REQUIRE(o.publishAcceptDespiteWarnings(h));
+    REQUIRE(settle(o, h));
+    CHECK(p.state == PublishState::Published);
+    CHECK(repo.remoteHead() == p.sha);
+}
+
+TEST_CASE("publication : contrôle des secrets et classement des échecs") {
+    const std::string gh = std::string("ghp") + "_abcdefghijklmnopqrstuvwxyz0123456789";
+    CHECK(secretKindIn("token = " + gh) == "jeton GitHub");
+    CHECK(secretKindIn(std::string("-----BEGIN OPENSSH ") + "PRIVATE KEY-----") == "clé privée");
+    CHECK(secretKindIn("une risk-analysis-de-tres-grande-longueur-sans-aucune-cle").empty());
+    CHECK(secretKindIn("sk-ant-… et ghp_ cités dans un texte").empty());
+    CHECK(secretKindIn(std::string("sk-") + std::string(200000, 'a')) == "clé d'API");  // ligne énorme
+    CHECK(maskSecrets("a " + gh + " b") == "a *** b");
+    CHECK(sensitiveFileKind("app/.env.local") == "fichier .env");
+    CHECK(sensitiveFileKind(".env.example").empty());
+    CHECK(sensitiveFileKind("cles/serveur.pem") == "fichier de clé");
+    CHECK(sensitiveFileKind("src/env.cpp").empty());
+    CHECK(classifyPublishFailure("fatal: could not read Username for 'https://github.com': terminal prompts disabled") ==
+          PublishFailure::Auth);
+    CHECK(classifyPublishFailure("git@github.com: Permission denied (publickey).") == PublishFailure::Auth);
+    CHECK(classifyPublishFailure("fatal: unable to access 'x': Could not resolve host: github.com") == PublishFailure::Network);
+    CHECK(classifyPublishFailure(" ! [rejected] main -> main (fetch first)") == PublishFailure::RemoteAhead);
+    CHECK(classifyPublishFailure("fatal: 'x' does not appear to be a git repository") == PublishFailure::NoRemote);
+    CHECK(classifyPublishFailure("remote: error: GH006: Protected branch") == PublishFailure::Other);
+}
+
+TEST_CASE("publication : dépôt distant en avance, puis absent") {
     {
+        PubRepo repo("avance");
+        const fs::path other = repo.root / "autre";
+        repo.git({"clone", "-q", repo.bare.string(), other.string()}, repo.root);
+        repo.git({"config", "user.name", "Autre"}, other);
+        repo.git({"config", "user.email", "autre@example.invalid"}, other);
+        repo.commit("a.txt", "a\n", "a");
         FakeHost h;
-        PushRunner git;
-        git.answers = {{128, "fatal: No configured push destination.", "", 0}};
-        h.git = &git;
-        h.projDir = "C:/depot";
         Orchestrator o;
-        o.settings.objective = "x";
-        REQUIRE(o.start(h));
-        h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@POUSSER\nx\n@@FIN");
-        o.tick(h);
-        h.answer("conv:01 Modèle", "fait");
-        o.tick(h);
-        o.tick(h);
-        REQUIRE(h.convs["brain"].received.size() == 2);
-        CHECK(h.convs["brain"].received[1].find("aucun dépôt distant") != std::string::npos);
+        startOn(repo, h, o);
+        const std::string theirs = repo.commit("c.txt", "c\n", "ailleurs", other);
+        repo.git({"push", "-q"}, other);
+        REQUIRE(o.publishAccept(h));
+        REQUIRE(settle(o, h));
+        CHECK(o.publishRequest().state == PublishState::Failed);
+        CHECK(o.publishRequest().failure == PublishFailure::RemoteAhead);
+        CHECK_FALSE(o.publishRequest().message.empty());
+        CHECK(repo.remoteHead() == theirs);  // jamais forcé
     }
-    // Push non autorisé (réglage décoché) : rien n'est lancé, le cerveau le sait.
     {
+        PubRepo repo("sansdistant", false);
         FakeHost h;
-        PushRunner git;
-        h.git = &git;
-        h.projDir = "C:/depot";
         Orchestrator o;
-        o.settings.objective = "x";
-        o.settings.brainPush = false;
-        REQUIRE(o.start(h));
-        h.answer("brain", "@@POUSSER\nx\n@@FIN");
-        o.tick(h);
-        o.tick(h);
-        CHECK(git.commands.empty());
-        REQUIRE(h.convs["brain"].received.size() == 2);
-        CHECK(h.convs["brain"].received[1].find("@@POUSSER refusé") != std::string::npos);
-        Orchestrator back;
-        back.fromJson(o.toJson());
-        CHECK_FALSE(back.settings.brainPush);
+        startOn(repo, h, o);
+        CHECK(o.publishRequest().state == PublishState::Failed);
+        CHECK(o.publishRequest().failure == PublishFailure::NoRemote);
+        // Le dépôt est ajouté : « réessayer » refait la demande, qui attend l'accord.
+        repo.git({"init", "-q", "--bare", "-b", "main", repo.bare.string()}, repo.root);
+        repo.git({"remote", "add", "origin", repo.bare.string()});
+        REQUIRE(o.publishRetry(h));
+        REQUIRE(settle(o, h));
+        CHECK(o.publishRequest().state == PublishState::Pending);
+        CHECK(o.publishRequest().commitCount == 1);
+        REQUIRE(o.publishAccept(h));
+        REQUIRE(settle(o, h));
+        CHECK(o.publishRequest().state == PublishState::Published);
+        CHECK(repo.remoteHead() == o.publishRequest().sha);
     }
 }
 
-TEST_CASE("orchestrateur : dépôt GitHub privé créé au premier @@POUSSER") {
-    auto run = [](std::vector<CommandResult> answers, bool create, const std::string& name, Orchestrator& o, FakeHost& h,
-                  PushRunner& git) {
-        git.answers = std::move(answers);
-        h.git = &git;
-        h.projDir = "C:/Dev/Ia Poker QUANTIQUE/Simulateur";
-        o.settings.objective = "x";
-        o.settings.createRemote = create;
-        o.settings.remoteName = name;
-        REQUIRE(o.start(h));
-        h.answer("brain", "@@POUSSER\nJalon 1\n@@FIN");
-        for (int i = 0; i < 6; ++i) o.tick(h);
+TEST_CASE("publication : sans demander, ou jamais") {
+    {
+        PubRepo repo("auto");
+        const std::string sha = repo.commit("a.txt", "a\n", "a");
+        FakeHost h;
+        Orchestrator o;
+        o.settings.publish = kPublishAuto;
+        startOn(repo, h, o);
+        CHECK(o.publishRequest().state == PublishState::Published);
+        CHECK(repo.remoteHead() == sha);
+        CHECK(tickUntil(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+        CHECK(h.convs["brain"].received[1].find("Publication faite") != std::string::npos);
+    }
+    {
+        PubRepo repo("jamais");
+        const std::string before = repo.remoteHead();
+        repo.commit("a.txt", "a\n", "a");
+        FakeHost h;
+        Orchestrator o;
+        o.settings.publish = kPublishNever;
+        startOn(repo, h, o);
+        CHECK(h.brainPrompt.find("@@POUSSER") == std::string::npos);
+        CHECK(o.publishRequest().state == PublishState::None);
+        REQUIRE(tickUntil(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+        CHECK(h.convs["brain"].received[1].find("@@POUSSER refusé") != std::string::npos);
+        CHECK(repo.remoteHead() == before);
+    }
+}
+
+TEST_CASE("publication : avec isolation, la branche en attente retient la demande") {
+    PubRepo repo("isolation");
+    const std::string before = repo.remoteHead();
+    FakeHost h;
+    Orchestrator o;
+    h.git = &repo.runner;
+    h.projDir = repo.work.string();
+    o.settings.objective = "x";
+    o.settings.isolation.enabled = true;
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("@@POUSSER") != std::string::npos);
+    const fs::path integDir = repo.root / "projet.agents" / "_integration";
+    REQUIRE(tickUntil(o, h, [&] {
+        return o.toJson()["integrator"].value("verifiedHead", "").size() == 40 && fs::exists(integDir / "LISEZMOI.md");
+    }));
+    // L'intégrateur a fini de préparer ses copies.
+    REQUIRE(tickUntil(o, h, [&] { return o.integ.ready() && o.integ.idle(); }));
+    // Un travail vérifié attend : l'arbre de l'humain est modifié.
+    repo.write("LISEZMOI.md", "en cours\n");
+    const std::string verified = repo.commit("a.txt", "a\n", "travail vérifié", integDir);
+    repo.git({"reset", "-q", "HEAD"});
+    o.integ.verifiedHead = verified;
+    o.integ.pokeTarget();
+    REQUIRE(tickUntil(o, h, [&] { return !o.integ.targetNote.empty(); }));
+    h.answer("brain", "@@POUSSER\nLe travail\n@@FIN");
+    o.tick(h);
+    REQUIRE(settle(o, h));
+    const PublishRequest& p = o.publishRequest();
+    CHECK(p.state == PublishState::Pending);
+    CHECK(p.sha == verified);
+    CHECK(p.blocked.find("modifications non committées") != std::string::npos);
+    CHECK_FALSE(o.publishAccept(h));
+    CHECK(repo.remoteHead() == before);
+    // L'arbre redevient propre : la branche avance, la demande se débloque.
+    repo.git({"checkout", "-q", "LISEZMOI.md"});
+    REQUIRE(tickUntil(o, h, [&] {
+        h.t += 5;
+        return p.state == PublishState::Pending && p.blocked.empty() && !o.publishBusy();
+    }));
+    CHECK(p.sha == verified);
+    REQUIRE(o.publishAccept(h));
+    REQUIRE(settle(o, h));
+    CHECK(p.state == PublishState::Published);
+    CHECK(repo.remoteHead() == verified);
+}
+
+TEST_CASE("publication : reprise des anciens réglages") {
+    auto load = [](bool push, bool isolation) {
+        auto j = Orchestrator().toJson();
+        j["settings"].erase("publish");
+        j["settings"]["brainPush"] = push;
+        j["settings"]["isolation"]["enabled"] = isolation;
+        Orchestrator o;
+        o.fromJson(j);
+        return o.settings.publish;
     };
-    // Aucun distant : liste vide → création privée → push -u.
-    {
-        FakeHost h;
-        PushRunner git;
-        Orchestrator o;
-        run({{0, "", "", 0}, {0, "https://github.com/x/simulateur", "", 0}, {0, "To github.com", "", 0}}, true, "", o, h, git);
-        REQUIRE(git.commands.size() == 3);
-        CHECK(git.commands[0] == "git remote");
-        CHECK(git.commands[1].find("repo create simulateur --private --source") != std::string::npos);
-        CHECK(git.commands[1].find("--remote origin") != std::string::npos);
-        CHECK(git.commands[1].find("--public") == std::string::npos);
-        CHECK(git.commands[2] == "git push -u origin HEAD");
-        REQUIRE(h.convs["brain"].received.size() == 2);
-        CHECK(h.convs["brain"].received[1].find("Dépôt GitHub privé « simulateur » créé") != std::string::npos);
-        CHECK(o.brainPrompt().find("ton premier @@POUSSER le crée") != std::string::npos);
-    }
-    // Nom réglé, nettoyé ; création refusée : rien n'est poussé, le cerveau ne redemande pas.
-    {
-        FakeHost h;
-        PushRunner git;
-        Orchestrator o;
-        run({{0, "", "", 0}, {1, "GraphQL: Name already exists on this account", "", 0}}, true, "Poker Quantique!", o, h, git);
-        REQUIRE(git.commands.size() == 2);
-        CHECK(git.commands[1].find("repo create poker-quantique --private") != std::string::npos);
-        REQUIRE(h.convs["brain"].received.size() == 2);
-        CHECK(h.convs["brain"].received[1].find("impossible") != std::string::npos);
-        CHECK(h.convs["brain"].received[1].find("Rien n'a été poussé") != std::string::npos);
-    }
-    // Un distant existe déjà : push ordinaire, aucune création.
-    {
-        FakeHost h;
-        PushRunner git;
-        Orchestrator o;
-        run({{0, "origin", "", 0}, {0, "To github.com", "", 0}}, true, "", o, h, git);
-        REQUIRE(git.commands.size() == 2);
-        CHECK(git.commands[1] == "git push");
-    }
-    // Réglage décoché (défaut) : jamais de gh.
-    {
-        FakeHost h;
-        PushRunner git;
-        Orchestrator o;
-        run({{128, "fatal: No configured push destination.", "", 0}}, false, "", o, h, git);
-        REQUIRE(git.commands.size() == 1);
-        CHECK(git.commands[0] == "git push");
-    }
+    CHECK(Orchestrator().settings.publish == kPublishAsk);
+    CHECK(load(false, false) == kPublishNever);
+    CHECK(load(false, true) == kPublishNever);
+    CHECK(load(true, false) == kPublishAuto);
+    CHECK(load(true, true) == kPublishAsk);
+    Orchestrator a;
+    a.settings.publish = kPublishNever;
+    Orchestrator b;
+    b.fromJson(a.toJson());
+    CHECK(b.settings.publish == kPublishNever);
+    b.applyPrepared(nlohmann::json::parse(R"({"settings":{"brainPush":true}})"));
+    CHECK(b.settings.publish == kPublishAuto);
+}
+
+TEST_CASE("publication : dépôt GitHub privé créé seulement après l'accord") {
+    // Faux exécutant : répond selon la commande (aucun appel à gh ni à GitHub).
+    struct ByCommand : PushRunner {
+        int start(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd, int t) override {
+            std::string c;
+            for (auto& a : args) c += " " + a;
+            CommandResult r{0, "", "", 0};
+            const std::string sha(40, 'a');
+            if (c.find("symbolic-ref") != std::string::npos) r.output = "main";
+            else if (c.find("rev-parse") != std::string::npos) r.output = sha;
+            else if (c.find("config --get") != std::string::npos) r.exitCode = 1;
+            else if (c.find("rev-list") != std::string::npos) r.output = "1";
+            answers = {r};
+            return PushRunner::start(exe, args, cwd, t);
+        }
+        bool ran(const char* s) const {
+            for (auto& c : commands)
+                if (c.find(s) != std::string::npos) return true;
+            return false;
+        }
+    } git;
+    FakeHost h;
+    Orchestrator o;
+    h.git = &git;
+    h.projDir = "C:/Dev/Ia Poker QUANTIQUE/Simulateur";
+    o.settings.objective = "x";
+    o.settings.createRemote = true;
+    REQUIRE(o.start(h));
+    CHECK(o.brainPrompt().find("la première publication le crée") != std::string::npos);
+    h.answer("brain", "@@POUSSER\nJalon 1\n@@FIN");
+    o.tick(h);
+    REQUIRE(settle(o, h));
+    CHECK(o.publishRequest().createRepo);
+    CHECK(o.publishRequest().repoName == "simulateur");
+    CHECK_FALSE(git.ran("repo create"));
+    REQUIRE(o.publishAccept(h));
+    REQUIRE(settle(o, h));
+    CHECK(git.ran("repo create simulateur --private --source"));
+    CHECK_FALSE(git.ran("--public"));
+    CHECK_FALSE(git.ran("force"));
+    CHECK(git.ran(("push --porcelain --no-follow-tags origin " + std::string(40, 'a') + ":refs/heads/main").c_str()));
+    CHECK(o.publishRequest().state == PublishState::Published);
+
     Orchestrator a;
     a.settings.createRemote = true;
     a.settings.remoteName = "poker-quantique";

@@ -85,13 +85,32 @@ super agents (`src/claude/SuperAgents.cpp`, `OrchestratorSettings::superAgents` 
 ### Git des agents, push, dépôt distant
 
 `OrchestratorSettings::agentGit` ("" | "commit" | "push", réglage « Git des agents ») règle À LA FOIS le prompt du
-cerveau et la consigne de fin des tâches — ne jamais les laisser se contredire ; défaut "commit" (pas de dépôt →
-pas de commit) + `brainPush` (défaut oui) : le cerveau décide du push par `@@POUSSER … @@FIN`, ClaudeDesk lance
-`git push` (jamais forcé ; « no upstream » → `push -u origin HEAD` ; pas de distant → il est prévenu) via
-`startPush`/`tickPush`, résultat dans `teamNotes_` au compte rendu suivant (`brainPushes()` : commit, sans isolation) ;
-`createRemote` (défaut NON, action sur le compte de l'humain) : au premier @@POUSSER sans distant (`git remote` vide),
-`gh repo create <remoteRepoName> --private --source <dir> --remote origin` puis `push -u origin HEAD` (étapes
-`pushStep_`) ; jamais public.
+cerveau et la consigne de fin des tâches — ne jamais les laisser se contredire ; défaut "commit" (pas de dépôt → pas de commit).
+
+**Publication validée** (2026-12-23) : ClaudeDesk envoie lui-même sur le dépôt distant ; les agents ne poussent pas.
+`OrchestratorSettings::publish` : `ask` (défaut, l'humain valide), `auto`, `never`. Anciens projets : `brainPush=false` →
+`never`, `true` → `auto`, ou `ask` avec isolation. `brainPushes()` : `publish != never` et (isolation ou agents en
+« commit »). `@@POUSSER <résumé> … @@FIN` prépare une `PublishRequest` (une par orchestration, enregistrée avec elle) :
+états `Checking → Pending → Sending → Published | Failed | Refused`.
+
+- Interface : `publishRequest()`, `publishBusy()`, `publishAccept(h)` (refusé s'il reste un avertissement ou un blocage),
+  `publishAcceptDespiteWarnings(h)`, `publishRefuse(h)`, `publishRetry(h)`. Elles valent aussi orchestration terminée ou
+  en pause et ne réveillent pas le cerveau : le résultat (`publishNote_`) part avec son prochain message.
+- Envoi : `git push <distant> <sha>:refs/heads/<branche>`, jamais forcé ; le sha est celui de la demande. Une nouvelle
+  demande remplace la précédente ; la même redemandée seule fait attendre l'humain sans relancer le cerveau.
+- Isolation : seul part ce qui est vérifié et arrivé sur la branche de l'humain ; sinon `blocked` (avec `targetNote`),
+  réexaminé toutes les 10 s. Les fichiers non enregistrés sont signalés, jamais committés.
+- Contrôle avant demande et avant envoi (`secretKindIn`, `sensitiveFileKind`) : messages, noms de fichiers et lignes
+  ajoutées de tous les commits absents du distant (`ls-remote`). Un avertissement donne fichier, commit et type, jamais
+  la valeur ; il bloque aussi le mode `auto`.
+  ⚠ ProcessRunner coupe une sortie à 4 Mo : « contrôle incomplet » est alors un avertissement.
+- Aucune question dans un terminal invisible (`quietGitEnv`, `CommandRunner::startWithEnv`). Échecs classés
+  (`PublishFailure` : NoRemote, Auth, RemoteAhead, Network, Other), tous réessayables.
+- Code : `tickPush` rejoue à chaque résultat la suite de commandes (`publishInspect` / `publishSend`, `PublishRun`) : tout
+  effet de bord se place après la dernière commande.
+- `createRemote` (défaut NON, action sur le compte de l'humain) : sans distant, l'envoi accepté fait
+  `gh repo create <remoteRepoName> --private --source <dir> --remote origin` ; jamais public.
+- `IsolationSettings::pushTarget` reste à part : `git push` après chaque avance, sans demande ni contrôle.
 
 ### Orchestrations chargées (`OrchRuns`)
 

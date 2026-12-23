@@ -26,6 +26,7 @@
 #include "claude/LocalModes.h"
 #include "claude/LocalTask.h"
 #include "claude/QuotaPacer.h"
+#include "claude/Verifier.h"
 #include "claude/Worktrees.h"
 #include "claude/Transcript.h"
 
@@ -371,6 +372,61 @@ public:
 std::string cleanAgentName(const std::string& name);
 
 // --- Moteur -------------------------------------------------------------------
+// --- Publication validée : ClaudeDesk envoie lui-même sur le dépôt distant, après accord ----------------------------
+
+// Réglage « Publication ».
+inline constexpr const char* kPublishAsk = "ask";      // me demander avant de publier (défaut)
+inline constexpr const char* kPublishAuto = "auto";    // publier sans me demander
+inline constexpr const char* kPublishNever = "never";  // ne jamais publier
+
+enum class PublishState { None, Checking, Pending, Sending, Published, Failed, Refused };
+enum class PublishFailure { None, NoRemote, Auth, RemoteAhead, Network, Other };
+
+// Contenu sensible repéré dans ce qui partirait. Jamais la valeur elle-même.
+struct PublishWarning {
+    std::string file;    // "" : tout l'envoi ; « (message du commit) » : le texte d'un commit
+    std::string commit;  // sha court
+    std::string kind;    // « clé Anthropic », « fichier .env »…
+    bool operator==(const PublishWarning&) const = default;
+};
+
+// La demande de publication d'une orchestration (une seule à la fois : la nouvelle remplace la précédente).
+struct PublishRequest {
+    PublishState state = PublishState::None;
+    std::string summary;               // résumé en mots simples (celui de @@POUSSER)
+    std::string sha;                   // sha complet : c'est lui, et lui seul, qui part
+    std::string branch;                // branche locale
+    std::string remoteBranch;          // branche visée sur le dépôt distant
+    std::string remote;                // nom du dépôt distant (« origin »)
+    std::string remoteUrl;             // son adresse, sans identifiants
+    bool createRepo = false;           // pas de dépôt distant : l'envoi crée d'abord un dépôt GitHub privé
+    std::string repoName;              // ... de ce nom
+    int commitCount = 0;
+    std::vector<std::string> commits;  // titres, du plus récent au plus ancien (30 au plus)
+    bool verified = false;             // vérifié par ClaudeDesk (isolation avec build ou commande de vérification)
+    std::string verification;          // état de la vérification, en clair
+    std::string blocked;               // non vide : ne peut pas partir (votre branche attend…)
+    int uncommittedCount = 0;          // fichiers non enregistrés : ils ne partent pas
+    std::vector<std::string> uncommitted;  // les premiers
+    std::vector<PublishWarning> warnings;
+    bool approved = false;             // l'humain (ou le mode auto) a donné son accord pour ce sha
+    bool overridden = false;           // ... malgré les avertissements
+    PublishFailure failure = PublishFailure::None;
+    std::string message;               // phrase simple : échec, rien à publier…
+    std::string detail;                // sortie de la commande en échec (secrets masqués)
+    int64_t at = 0;                    // dernier changement d'état
+    bool sendable() const { return state == PublishState::Pending && blocked.empty(); }
+};
+
+// Contrôle des secrets (fonctions pures).
+std::string secretSearchRegex();                            // motif pour `git log -G`
+std::string secretKindIn(const std::string& line);          // "" = rien
+std::string maskSecrets(std::string text);                  // remplace les valeurs trouvées par « *** »
+std::string sensitiveFileKind(const std::string& path);     // "" = fichier ordinaire
+PublishFailure classifyPublishFailure(const std::string& output);
+const char* publishFailureText(PublishFailure f);           // phrase simple
+std::vector<EnvOverride> quietGitEnv(bool sshBatch);        // jamais de question dans un terminal invisible
+
 struct OrchestratorSettings {
     std::string objective;
     // Type de projet (claude/ProjectKind : software, concept, data, document, hybrid, auto) : méthode de travail,
@@ -416,9 +472,9 @@ struct OrchestratorSettings {
     // une tâche qui autorise le commit alors que la consigne de fin l'interdit laissait les agents bloqués (Harvest,
     // 06/12 : trois relances juste pour committer, deux livrables testés mais jamais committés).
     std::string agentGit = "commit";
-    // Avec "commit" : l'orchestrateur décide lui-même du push (@@POUSSER, quand une étape vérifiée doit partir, par
-    // exemple pour lancer la CI) ; ClaudeDesk lance `git push`, jamais forcé, et lui rend le résultat.
-    bool brainPush = true;
+    // Publication (@@POUSSER) : "ask" = l'humain valide chaque envoi, "auto" = ClaudeDesk envoie sans demander,
+    // "never" = rien n'est publié. Toujours par ClaudeDesk, jamais forcé, jamais par les agents.
+    std::string publish = kPublishAsk;
     // ... et, si le projet n'a aucun dépôt distant, ClaudeDesk en crée un au premier @@POUSSER : dépôt GitHub PRIVÉ
     // (gh repo create --private), relié sous « origin ». Non par défaut : c'est une action sur le compte de l'humain.
     bool createRemote = false;
@@ -888,7 +944,7 @@ public:
 
     static std::string systemPrompt(bool brainReadOnly = true, bool canCreateAgents = false, bool visualChecks = false,
                                     const std::string& projectKind = "software", const std::string& agentGit = "",
-                                    bool isolation = false, int maxFixRounds = 2, bool brainPush = false);
+                                    bool isolation = false, int maxFixRounds = 2, bool publication = false);
     std::string brainPrompt() const;  // systemPrompt(…) + agents équipés du navigateur
     // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
     std::string economyReport(OrchestratorHost& h) const;
@@ -908,10 +964,18 @@ public:
     // Outils du cerveau selon les réglages (vide = tous), règles de commandes permises et mode de permission
     // (lecture seule : dontAsk, tout ce qui n'est pas dans brainAllowRules est refusé sans question).
     std::vector<std::string> brainTools() const;
-    // Push décidé par l'orchestrateur (@@POUSSER) : agents en « commit », sans isolation (l'intégrateur pousse alors).
+    // Publication proposée par l'orchestrateur (@@POUSSER) : agents en « commit » ou isolation. Avec « commit + push »
+    // sans isolation, ce sont les agents qui poussent.
     bool brainPushes() const {
-        return settings.brainPush && settings.agentGit == "commit" && !settings.isolation.enabled;
+        return settings.publish != kPublishNever && (settings.isolation.enabled || settings.agentGit == "commit");
     }
+    // Publication, pour l'interface. La demande et son état ; les actions renvoient faux si elles ne s'appliquent pas.
+    const PublishRequest& publishRequest() const { return publish_; }
+    bool publishBusy() const { return pubJob_ != nullptr; }  // une commande (contrôle ou envoi) est en cours
+    bool publishAccept(OrchestratorHost& h);                 // refusé s'il reste un avertissement ou un blocage
+    bool publishAcceptDespiteWarnings(OrchestratorHost& h);
+    bool publishRefuse(OrchestratorHost& h);
+    bool publishRetry(OrchestratorHost& h);                  // après un échec, ou pour revoir une demande bloquée
     bool brainWritesDocs() const {
         return settings.brainReadOnly && settings.brainEditDocs && !settings.isolation.enabled;
     }
@@ -984,16 +1048,28 @@ private:
     std::string reservationConflict(const OrchTask& t) const;
     // Consigne préparée par l'humain (fichier _orchestrateur.suite.json) : jointe une fois au prochain message au cerveau.
     std::string preparedNote_;
-    // @@POUSSER : `git push` dans le dossier du projet (une fois en même temps), résultat au compte rendu suivant.
-    int pushOp_ = -1;
-    // Étapes : liste des dépôts distants (si createRemote) → création du dépôt GitHub → push → push -u origin HEAD
-    // (« no upstream branch » : la branche est publiée).
-    enum PushStep { kPushRemotes, kPushCreate, kPush, kPushUpstream };
-    int pushStep_ = kPush;
-    std::string pushReason_, pushCreated_;
+    // @@POUSSER : contrôle puis envoi, commande par commande. Chaque image rejoue la suite avec les résultats déjà
+    // obtenus (PublishRun) jusqu'à la première commande qui manque.
+    struct PublishJob {
+        bool send = false;  // envoi (sinon : préparation de la demande)
+        int op = -1;
+        std::vector<CommandResult> results;
+    };
+    struct PublishRun;
+    std::unique_ptr<PublishJob> pubJob_;
+    PublishRequest publish_;
+    std::string publishNote_;   // à dire au cerveau avec son prochain message (ne le réveille pas)
+    bool publishHold_ = false;  // il a redemandé la même publication sans rien d'autre : on attend l'humain
+    bool publishAsked_ = false; // la préparation en cours vient d'un @@POUSSER (et non d'un réexamen)
     std::string remoteRepoName(const std::string& dir) const;
     void startPush(OrchestratorHost& h, const std::string& reason);
     void tickPush(OrchestratorHost& h);
+    void publishStart(bool send);
+    void publishCancel(OrchestratorHost& h);
+    void publishInspect(OrchestratorHost& h, PublishRun& run);
+    void publishSend(OrchestratorHost& h, PublishRun& run);
+    void publishFail(OrchestratorHost& h, PublishFailure f, const std::string& detail, const std::string& message = {});
+    void publishReady(OrchestratorHost& h, PublishRequest r);  // demande prête : attend l'accord, ou part (auto)
     std::string observedCostsNote() const;  // coûts observés par modèle et effort (pour doser les délégations)
     void addBrainCost(double d) {
         d = d > 0 ? d : 0;
