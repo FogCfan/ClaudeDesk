@@ -26,8 +26,8 @@ struct StepState {
     // Mesures de l'image précédente : pied d'écran, et notification placée juste au-dessus (place réservée).
     float footerH = 40, footerTop = 0, width = 0, toastH = 0;
 
-    // Répondre : demande montrée, rang de la question, réponse tapée ; frappes ignorées jusqu'à `armedAt`.
-    std::string request, reply;
+    // Répondre : demande voulue (« Plus tard » désigne la suivante), demande montrée, rang de la question, réponse tapée ; frappes ignorées jusqu'à `armedAt`.
+    std::string request, shown, reply;
     int question = 0;
     bool detail = false;
     double armedAt = 0;
@@ -44,6 +44,13 @@ struct StepState {
     void back() {
         if (stack.size() > 1) stack.pop_back();
         changed();
+    }
+    // La demande `key` va être dessinée. Si ce n'était pas la demande montrée : saisie vidée, focus reposé, frappes
+    // ignorées jusqu'à `until`.
+    void show(const std::string& key, double until) {
+        request = key;
+        if (shown == key) return;
+        shown = key, question = 0, reply.clear(), detail = false, focus = true, scrollTop = true, armedAt = until;
     }
 };
 

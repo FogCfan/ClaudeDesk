@@ -21,6 +21,24 @@ TEST_CASE("Une chose à la fois : demande montrée, ligne de choix, marge haute"
     CHECK(app::stepTopMargin(400, 500) == 0);
 }
 
+TEST_CASE("écrans à une chose : « Plus tard » présente la suivante comme une demande neuve") {
+    app::StepState st;
+    st.show("a", 1);
+    st.focus = st.scrollTop = false, st.reply = "brouillon", st.question = 1, st.detail = true;
+    st.show("a", 2);  // même demande à l'image suivante : rien n'est touché
+    CHECK(st.reply == "brouillon");
+    CHECK_FALSE(st.focus);
+    CHECK(st.armedAt == 1);
+    st.request = "b";  // « Plus tard »
+    st.show("b", 3);
+    CHECK(st.reply.empty());
+    CHECK(st.focus);
+    CHECK(st.scrollTop);
+    CHECK(st.question == 0);
+    CHECK_FALSE(st.detail);
+    CHECK(st.armedAt == 3);
+}
+
 TEST_CASE("écrans à une chose : quel chiffre agit, et quand") {
     const std::vector<int> home{1, 2, 4, 5};  // « Répondre » masqué : le 3 reste libre
     CHECK(stepDigit(2, false, false, false, home) == 2);

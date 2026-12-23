@@ -44,7 +44,7 @@ bool textStep(std::string& text, bool& focus, const char* send, float lines) {
 
 }  // namespace
 
-// Une demande par écran : autorisation, plan, question d'agent ou question du chef de projet.
+// Une demande par écran : autorisation, plan, question d'agent ou question de l'orchestrateur.
 void App::drawStepAnswer(std::string& keys) {
     StepState& st = step_;
     const auto& pal = ui::palette();
@@ -59,11 +59,7 @@ void App::drawStepAnswer(std::string& keys) {
     for (auto& r : requests) ids.push_back(r.key);
     const int at = stepRequestIndex(ids, st.request);
     const DashRequest r = requests[at];
-    if (st.request != r.key) {  // nouvelle demande : saisie vidée, frappes ignorées un instant
-        st.request = r.key, st.question = 0, st.reply.clear(), st.detail = false, st.focus = true;
-        st.armedAt = now_ + DashQueue::kInert;
-        st.scrollTop = true;
-    }
+    st.show(r.key, now_ + DashQueue::kInert);
     const bool armed = now_ >= st.armedAt;
     const std::string rank = requests.size() > 1 ? "Demande " + std::to_string(at + 1) + " sur " +
                                                        std::to_string(requests.size()) + " · "
@@ -85,9 +81,9 @@ void App::drawStepAnswer(std::string& keys) {
         const int n = step::drawChoices({{1, "Ouvrir la page"}, {2, "Plus tard"}}, st.focus);
         if (armed && n == 1) leaveStepPage(2), orchShow(r.orch, false);
         if (armed && n == 2) st.request = next;
-    } else if (r.convId.empty()) {  // question du chef de projet
+    } else if (r.convId.empty()) {  // question de l'orchestrateur
         if (const claude::Orchestrator* e = orchEngine(r.orch)) {
-            step::title(fontBold, "Le chef de projet demande");
+            step::title(fontBold, "L'orchestrateur demande");
             step::paragraph(e->humanQuestion);
             const bool send = textStep(st.reply, st.focus, "Répondre", 4);
             const bool later = requests.size() > 1 && bigButton("Plus tard", false);

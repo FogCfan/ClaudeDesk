@@ -583,6 +583,24 @@ def scenario_o():
     return b, "refus par « 2 », puis retour à l'interface complète enregistré (menu visible)"
 
 
+def scenario_p():
+    """Mode simplifié : « Plus tard » sur une autorisation, puis réponse tapée à la question de l'orchestrateur."""
+    shots = os.environ.get("BANC_CAPTURES")
+    for size in ("640x480", "1280x800"):
+        b = simple("p", Alpha={"question": True}, Beta={"autorisation": True})
+        shot = [{"capture": os.path.join(shots or b.tmp, "p-saisie-%s.bmp" % size)}, {"pause": 1}]
+        b.start([launch("Beta", reglages={"autorisations": "ask"}), *waits("Beta", "autorisation"), launch("Alpha"),
+                 *waits("Alpha", "question"), *keys("3", "5", "=Oui, avec un journal"), *shot, *keys("Enter"),
+                 {"capture": os.path.join(shots or b.tmp, "p-notification-%s.bmp" % size)}, {"pause": 3}, *keys("1"), finished("Beta"), finished("Alpha"), {"fin": True}], "--size", size).wait_exit()
+        history = b.saved("Alpha").get("qaHistory", [])
+        check(history and history[-1].get("a", "").endswith("Oui, avec un journal"),
+              "%s, réponse saisie non reçue : %r" % (size, history))
+        check(decisions(b) == ["allow"], "%s, autorisation : %s" % (size, decisions(b)))
+        if size == "640x480":
+            b.cleanup()
+    return b, "« Plus tard », réponse tapée puis reçue par l'orchestrateur, à 640×480 et 1280×800"
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--capture"]:
@@ -591,7 +609,7 @@ def main():
     every = {"a": scenario_a, "b": scenario_b, "c": scenario_c, "d": scenario_d, "e": scenario_e,
              "f": scenario_f, "g": scenario_g, "h": scenario_h, "i": scenario_i, "j": scenario_j,
              "k": scenario_k, "l": scenario_l,
-             "m": scenario_m, "n": scenario_n, "o": scenario_o}
+             "m": scenario_m, "n": scenario_n, "o": scenario_o, "p": scenario_p}
     failed = 0
     for key in args or every:
         try:
