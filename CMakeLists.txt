@@ -39,6 +39,8 @@ add_library(imgui_lib STATIC
 # Polices rendues par FreeType (plus nettes, emoji en couleur) ; stb_truetype reste disponible.
 target_compile_definitions(imgui_lib PUBLIC IMGUI_ENABLE_FREETYPE IMGUI_ENABLE_STB_TRUETYPE
     IMGUI_USE_WCHAR32)  # sans lui, tout caractère au-delà de U+FFFF (emoji) s'affiche « � »
+# Essais de vrais clics (src/app/ClickProbe) : points d'accroche de test d'ImGui, en Debug seulement.
+target_compile_definitions(imgui_lib PUBLIC $<$<CONFIG:Debug>:IMGUI_ENABLE_TEST_ENGINE>)
 target_include_directories(imgui_lib PUBLIC
     ${imgui_SOURCE_DIR}/misc/freetype
     ${imgui_SOURCE_DIR}
@@ -167,6 +169,7 @@ add_executable(ClaudeDesk
     src/ui/OrchControl.cpp
     src/ui/PublishCard.cpp
     src/app/Scenario.cpp
+    src/app/ClickProbe.cpp
     src/ui/OrchestratorPanel.cpp
     src/ui/LocalModesPanel.cpp
     src/ui/DesignerPanel.cpp

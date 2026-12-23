@@ -1,4 +1,5 @@
 #include "app/App.h"
+#include "app/ClickProbe.h"
 
 #include <algorithm>
 #include <cmath>
@@ -509,7 +510,7 @@ int App::run(int argc, char** argv) {
     int idleFrames = 0;
     uint64_t lastFrameNs = SDL_GetTicksNS();
     while (running_) {
-        bool busy = !jobs_.empty() || !toasts_.empty() || ui::anim::busy() || tourStep_ >= 0;
+        bool busy = !jobs_.empty() || !toasts_.empty() || ui::anim::busy() || tourStep_ >= 0 || probe::enabled();
         for (auto& oc : open_)
             if (oc->session->state == claude::SessionState::Busy || oc->session->state == claude::SessionState::Starting)
                 busy = true;
@@ -1064,6 +1065,7 @@ void App::frame() {
     if (!optScreenshot_.empty()) scriptProjectsClick();
     if (!optScreenshot_.empty()) scriptPlayer();
     if (!optScreenshot_.empty()) scriptRequestBar();
+    probe::feed();
     ImGui::NewFrame();
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
 
@@ -1231,6 +1233,11 @@ void App::frame() {
             running_ = false;
         }
     }
+    if (const std::string shot = probe::takeCapture(); !shot.empty())  // --scenario : la fenêtre seule
+        if (SDL_Surface* surf = SDL_RenderReadPixels(renderer_, nullptr)) {
+            SDL_SaveBMP(surf, shot.c_str());
+            SDL_DestroySurface(surf);
+        }
     SDL_RenderPresent(renderer_);
     dashboardFrame();
 }

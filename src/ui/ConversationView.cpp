@@ -356,8 +356,8 @@ void App::drawWelcome() {
             ImGui::SameLine(ImGui::GetStyle().ItemSpacing.x);
             ImGui::BeginGroup();
             ImGui::TextUnformatted(title.c_str());
-            ImGui::TextDisabled("%s  ·  %s  ·  %d messages", f->displayPath().c_str(), util::humanDate(m->updated).c_str(),
-                                m->messages);
+            ImGui::TextDisabled("%s  ·  %s  ·  %d message%s", f->displayPath().c_str(), util::humanDate(m->updated).c_str(),
+                                m->messages, m->messages > 1 ? "s" : "");
             ImGui::EndGroup();
             ImGui::PopID();
         }

@@ -12,12 +12,18 @@
 //   {"autoriser":"<projet>"}           accepte celles de ce projet seulement
 // « lancer » accepte aussi "reglages": {"isolation":true, "verification":"…", "autorisations":"ask"}.
 //   {"fin":true}                       quitte l'application
+// Vrais clics (build Debug, voir ClickProbe.h) ; « delai » (secondes, 5 par défaut) borne chaque attente :
+//   {"cliquer":"<libellé>", "dans":"<fenêtre>", "rang":2}      « echec":"grisé" : l'étape réussit si le clic échoue ainsi
+//   {"saisir":"texte"}   {"touche":"Escape"|"Ctrl+K"}   {"capture":"<chemin.bmp>"}
+//   {"voir":"<libellé>"}   {"absent":"<libellé>"}
 #include <algorithm>
 #include <fstream>
 
+#include <imgui.h>
 #include <nlohmann/json.hpp>
 
 #include "app/App.h"
+#include "app/ClickProbe.h"
 #include "app/DashModel.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -40,6 +46,8 @@ void App::tickScenario() {
         running_ = false;
     };
     if (optDataDir_.empty() || optWorkspace_.empty()) return stop("--data-dir et --workspace obligatoires");
+    ImGui::SetCurrentContext(mainCtx_);
+    probe::enable();
 
     std::string txt;
     if (!util::readFile(util::pathFromUtf8(optScenario_), txt)) return stop("scénario illisible");
@@ -62,7 +70,7 @@ void App::tickScenario() {
                            {"travail", o.working}, {"questions", o.questions}, {"cycle", o.cycle}, {"pause", o.pauseReason}});
         return all;
     };
-    auto next = [&] { ++scenarioStep_, scenarioSince_ = -1; };
+    auto next = [&] { ++scenarioStep_, scenarioSince_ = -1, probe::reset(); };
     // Demandes d'autorisation des conversations d'un projet : {qui, outil, commande}.
     auto requestsOf = [&](const std::string& id) {
         json reqs = json::array();
@@ -177,6 +185,33 @@ void App::tickScenario() {
                 for (auto& p : reqs) answerRequest(*oc, p.requestId, true), ++count;
             }
         note({{"autoriser", name}, {"acceptees", count}, {"demandes", allRequests()}});
+        return next();
+    }
+    const bool timedOut = now_ - scenarioSince_ >= s.value("delai", 5.0);
+    auto target = [&](const char* key) {
+        return probe::Target{s.value(key, std::string()), s.value("dans", std::string()), s.value("rang", 1)};
+    };
+    auto finish = [&](const probe::Result& r) {
+        if (!r.done) return;
+        // « echec » : un clic qui DOIT échouer, pour la raison donnée.
+        if (const std::string expected = s.value("echec", std::string()); !expected.empty()) {
+            if (r.error.find(expected) == std::string::npos)
+                return stop("échec attendu (" + expected + "), obtenu : " + (r.error.empty() ? "réussite" : r.error));
+            note({{"echec attendu", r.error}});
+            return next();
+        }
+        if (!r.error.empty()) return stop(s.dump() + " : " + r.error);
+        note({{"ok", s}});
+        next();
+    };
+    if (s.contains("cliquer")) return finish(probe::click(target("cliquer"), timedOut));
+    if (s.contains("voir")) return finish(probe::see(target("voir"), true, timedOut));
+    if (s.contains("absent")) return finish(probe::see(target("absent"), false, timedOut));
+    if (s.contains("saisir")) return finish(probe::type(s.value("saisir", std::string()), timedOut));
+    if (s.contains("touche")) return finish(probe::key(s.value("touche", std::string())));
+    if (s.contains("capture")) {
+        probe::requestCapture(s.value("capture", std::string()));
+        note({{"ok", s}});
         return next();
     }
     stop("étape inconnue : " + s.dump());

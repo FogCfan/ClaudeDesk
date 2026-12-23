@@ -8,6 +8,7 @@
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
+#include "app/ClickProbe.h"
 #include "app/App.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
@@ -44,6 +45,7 @@ void wrapped(const std::string& text, const ImVec4* color = nullptr) {
     ImGui::TextUnformatted(text.c_str());
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
+    app::probe::name(text.c_str());  // essais de vrais clics : « voir » ce texte
 }
 
 const char* choiceLabel(PublishChoice c, const claude::PublishRequest& p) {

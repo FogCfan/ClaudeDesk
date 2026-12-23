@@ -6,6 +6,7 @@
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
+#include "app/ClickProbe.h"
 #include "app/App.h"
 #include "app/OrchSettingsModel.h"
 #include "claude/Models.h"
@@ -44,6 +45,7 @@ bool row(const palette::Item& it, bool selected, float height) {
     const float width = ImGui::GetContentRegionAvail().x;
     ImGui::PushID(it.id.c_str());
     const bool clicked = ImGui::Selectable("##row", selected, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(width, height));
+    app::probe::name(it.label.c_str());  // essais de vrais clics : la ligne est dessinée à la main
     ImGui::PopID();
     const bool blocked = !it.blocked.empty();
     const std::string side = blocked ? it.blocked : it.detail;

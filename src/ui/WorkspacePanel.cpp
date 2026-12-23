@@ -314,8 +314,9 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
         ui::icon(ic);
         ImGui::SameLine();
         ImGui::TextUnformatted(m.title.c_str());
-        ImGui::TextDisabled("%s · %s · %d messages · %s", brain ? "Orchestrateur" : "Conversation",
-                            util::humanDate(m.updated).c_str(), m.messages, util::formatUsd(m.costUsd).c_str());
+        ImGui::TextDisabled("%s · %s · %d message%s · %s", brain ? "Orchestrateur" : "Conversation",
+                            util::humanDate(m.updated).c_str(), m.messages, m.messages > 1 ? "s" : "",
+                            util::formatUsd(m.costUsd).c_str());
         if (current)
             ImGui::TextColored(pal.link, "Session %d (l'actuelle) : les %d précédentes ont été résumées pour repartir\n"
                                          "d'un contexte léger. Flèche à gauche : les afficher.",

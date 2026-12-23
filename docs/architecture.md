@@ -679,6 +679,21 @@ Le workflow `.github/workflows/macos.yml` compile et teste sur macOS à chaque p
 **`set_effort` n'existe pas** → changer l'effort = relancer avec `--resume`.
 `--append-system-prompt-file` fonctionne.
 
+## Vrais clics dans les essais (`src/app/ClickProbe`, `docs/refonte/banc-clics/`)
+
+Étapes de `--scenario` (instance isolée) : `cliquer` (`dans`, `rang`, `echec`), `saisir`, `touche`, `voir`, `absent`,
+`capture` ; `delai` borne l'attente (5 s). Les éléments sont repérés par les points d'accroche de test d'ImGui
+(`IMGUI_ENABLE_TEST_ENGINE`, **Debug seulement** : rien dans la Release) et les clics passent par sa file
+d'événements, jamais par le système. Un clic échoue si l'élément est absent, grisé, hors de l'écran ou recouvert.
+
+- Libellé : la partie visible (avant `##`) ; `##id` pour un champ sans libellé ; `Début*` pour un préfixe.
+- Un élément dessiné à la main ou un texte simple n'est vu que s'il est nommé par `app::probe::name("…")`, juste
+  après son dessin (lignes de la palette, texte de la carte de publication).
+- ⚠ Pendant un scénario, la vraie souris et le vrai clavier sont ignorés par la fenêtre. La fenêtre détachée et les
+  fenêtres de dialogue du système ne sont pas couvertes. `Ctrl` vaut Cmd sous macOS.
+- `python3 docs/refonte/banc-clics/banc.py [--captures <dossier>]` : palette, réponse depuis « À vous », carte de
+  publication (jamais « Oui, publier »), et la preuve qu'un clic impossible échoue.
+
 ## Captures (`--panel`) : liste complète
 
 Syntaxe d'une instance isolée : `CLAUDE.md`, « Vérification visuelle ». Les `--panel` généraux y sont aussi.
