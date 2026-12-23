@@ -22,7 +22,7 @@ const std::vector<Entry>& entries() {
         {"budgetMode", Group::Goal, Sub::None, "Type de budget",
          "Abonnement : part du forfait. API : dollars.",
          ""},
-        {"share", Group::Goal, Sub::None, "Part du reste de la limite de 5 h, pour l'orchestration",
+        {"share", Group::Goal, Sub::None, "Part du restant sur 5 h",
          "Forfait, sans limite, repères, relancer le budget.",
          ""},
         {"usagePause", Group::Goal, Sub::None, "Pause sur la limite de 5 h",
@@ -60,9 +60,9 @@ const std::vector<Entry>& entries() {
          "Limite de la réflexion avant d'agir (terme technique : effort).",
          ""},
         {"workerModel", Group::Models, Sub::None, "Modèle et réflexion des agents",
-         "Si le chef de projet ne précise rien.",
+         "Si l'orchestrateur ne précise rien.",
          ""},
-        {"brain", Group::Models, Sub::None, "Modèle et réflexion du chef de projet",
+        {"brain", Group::Models, Sub::None, "Modèle et réflexion de l'orchestrateur",
          "L'orchestrateur relit toute sa discussion à chaque tour. Opus se justifie pour un projet\n"
          "flou ou une architecture à trancher ; une fois le plan et les contrats posés, Sonnet\n"
          "suffit souvent pour confier les tâches et contrôler, pour bien moins de forfait.",
@@ -138,7 +138,8 @@ const std::vector<Entry>& entries() {
          "Audit d'AIDGE : un AGENTS.md devenu journal de mesures (51 Ko) chargé partout.",
          ""},
         {"reportMax", Group::Exec, Sub::Follow, "Compte rendu transmis (max)",
-         "Longueur en caractères.",
+         "Longueur en caractères. Un compte rendu passe entier jusqu'à 1,5 fois ce réglage ;\n"
+         "au-delà, il est raccourci.",
          ""},
         {"maxCalls", Group::Exec, Sub::Follow, "Garde-fou : appels par tâche",
          "Une tâche qui dépasse ce nombre d'appels API (boucle d'essais, exploration sans fin) est\n"
@@ -520,8 +521,8 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
                 add(s.maxEffort != d.maxEffort, "réflexion au plus " + effortName(s.maxEffort));
                 add(s.defaultWorkerModel != d.defaultWorkerModel, "agents " + modelName(s.defaultWorkerModel));
                 add(s.defaultWorkerEffort != d.defaultWorkerEffort, "réflexion des agents " + effortName(s.defaultWorkerEffort));
-                add(s.brainModel != d.brainModel, "chef de projet " + modelName(s.brainModel));
-                add(s.brainEffort != d.brainEffort, "réflexion du chef " + effortName(s.brainEffort));
+                add(s.brainModel != d.brainModel, "orchestrateur " + modelName(s.brainModel));
+                add(s.brainEffort != d.brainEffort, "réflexion de l'orchestrateur " + effortName(s.brainEffort));
                 toggle(s.brainSelfModel, d.brainSelfModel, "modèle selon la phase", "modèle fixe");
             }
             break;
@@ -570,7 +571,7 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
         case Sub::Approvals:
             add(s.workerMode != d.workerMode, "agents : " + modeName(s.workerMode));
             add(s.agentApprovals != d.agentApprovals, "demandes : " + approvalName(s.agentApprovals));
-            add(s.brainMode != d.brainMode && !s.brainReadOnly, "chef de projet : " + modeName(s.brainMode));
+            add(s.brainMode != d.brainMode && !s.brainReadOnly, "orchestrateur : " + modeName(s.brainMode));
             break;
         case Sub::Git:
             add(s.agentGit != d.agentGit, s.agentGit == "push"     ? "agents : commit + push"
@@ -643,7 +644,7 @@ std::string summary(const claude::OrchestratorSettings& s, const claude::LocalLl
 std::string summary(const claude::OrchestratorSettings& s, const claude::LocalLlmSettings& llm, Sub sub) {
     if (sub == Sub::Approvals)  // toujours montré : mode réellement appliqué au chef de projet
         return "agents : " + modeName(s.workerMode) + " · demandes : " + approvalName(s.agentApprovals) +
-               " · chef de projet : " + modeName(s.brainReadOnly ? "dontAsk" : s.brainMode);
+               " · orchestrateur : " + modeName(s.brainReadOnly ? "dontAsk" : s.brainMode);
     return orDefault(changes(s, llm, sub == Sub::Local || sub == Sub::Context ? Group::Economy : Group::Exec, sub));
 }
 

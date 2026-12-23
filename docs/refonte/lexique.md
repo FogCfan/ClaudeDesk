@@ -21,6 +21,7 @@ L'outil lit ce tableau. 1re colonne : les formes à remplacer, entre accents gra
 |---|---|---|---|---|
 | `orchestration` | *(gardé)* | non | | mot de l'usage |
 | `cerveau` | orchestrateur | non | « L'orchestrateur reste sur Claude » | deux mots pour la même chose |
+| `chef de projet` | orchestrateur | non | « Droits de l'orchestrateur » | second nom de la même chose ; « chef d'équipe » reste l'agent qui en dirige d'autres |
 | `super agent` | chef d'équipe | oui | « Cet agent devient chef d'équipe » | « super » ne dit pas ce qu'il fait : diriger d'autres agents |
 | `cycle` | étape | oui | « Étape 4 sur 10 » | cycle de quoi ? |
 | `contexte` | *(gardé)* | oui, courte, à sa première apparition (ex. une jauge) | « Contexte : 30 % » (la mémoire de travail de la discussion) | mot officiel de Claude Code (`/context`) |
@@ -69,6 +70,7 @@ L'outil lit ce tableau. 1re colonne : les formes à remplacer, entre accents gra
 |---|---|
 | Référence de départ (lexique tranché, textes d'origine) | 583 |
 | Après la page des réglages et le guide | 389 |
+| Après la page Orchestrateur | 269 |
 
 ## Ce que l'outil ne voit pas
 - Un mot seul, en minuscules et sans accent (`"quota"` d'une jauge) : il le prend pour une clé.

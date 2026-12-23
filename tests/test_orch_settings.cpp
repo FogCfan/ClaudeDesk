@@ -40,7 +40,7 @@ TEST_CASE("réglages : tout est au défaut") {
         CHECK(page::summary(s, llm, g) == "tout est au défaut");
     CHECK(page::summary(s, llm, page::Sub::Git) == "tout est au défaut");
     // « Autorisations » montre toujours son état.
-    CHECK(page::summary(s, llm, page::Sub::Approvals).find("chef de projet") != std::string::npos);
+    CHECK(page::summary(s, llm, page::Sub::Approvals).find("orchestrateur") != std::string::npos);
 }
 
 TEST_CASE("réglages : le résumé ne dit que les écarts") {
