@@ -99,3 +99,12 @@ Le script annonce 9 tâches et non 8 : il compte une ligne « mesure » citée e
 | Diagnostic sans cause limité à 25 appels | non jugée : aucun cas chiffré |
 | Documents communs mis à jour une fois | indécise : aucun conflit lu, mais journal effacé |
 | Préparations de worktree en échec, seuil de relance | non jugées : pas de données |
+
+### Analyse et décisions (2026-12-23)
+
+1. **Clics jamais essayés** (12 comptes rendus sur 16) : gêne la plus coûteuse. La proposition 3 (liste de gestes pour l'utilisateur) est remplacée par le traitement de la cause : un banc de clics internes à l'application, lancé en instance isolée. Hypothèse : de vrais clics révèlent des défauts que les tests ne voient pas. Réfutée si les trois premiers parcours n'en trouvent aucun.
+2. **Avertissement « code modifié ailleurs »** : faux quand chaque agent a sa copie de travail, puisqu'il ne voit pas le travail non intégré des autres ; il cite aussi des fichiers temporaires. À supprimer dans ce cas.
+3. **Comptes rendus coupés** : un texte d'environ 2 700 caractères a été coupé, puis le fichier de 6 116 octets relu en entier, consigne comprise. Hypothèse : couper pour un faible dépassement coûte plus que cela n'économise. À mesurer sur les comptes rendus existants avant de changer la règle.
+4. **Contexte des agents** (M, contexte final divisé par le nombre d'appels) : sonnet 5 600, 5 600 et 5 200 jetons (124 000 pour 22 appels, 89 000 pour 16, 93 000 pour 18) ; 6 100 en moyenne sur les cinq tâches de l'audit (141 000 pour 23). Hypothèse : le contexte suit le nombre d'appels, non le nombre de points de la consigne. La proposition 4 devient : viser 25 à 30 appels par tâche sonnet. Réfutée si, sur les 10 prochaines tâches sonnet, une tâche de 25 appels au plus dépasse 150 000. Échantillon petit.
+5. **Propositions retenues** : proposition 1 (faire connaître les interdits du projet au cerveau) : retenue. Proposition 2 : la lecture de la mesure en tête est faite ; le total par objectif reste à faire.
+6. **À enregistrer** : les outils et commandes refusés aux agents, absents du journal des frictions.

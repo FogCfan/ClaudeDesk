@@ -57,3 +57,8 @@ Vaut pour tout projet travaillé avec l'orchestration, pas seulement celui-ci : 
 - ce qui est mesuré et ce qui est supposé. Ni donnée personnelle ni nom de projet privé si le dépôt est public.
 
 **Juger la fois d'avant** : reprendre chaque proposition et son test. *Confirmée* : la mesure annoncée est atteinte. *Réfutée* : le test échoue ; annuler et noter pourquoi. *Indécise* : pas assez de cas ; garder, en disant combien il en manque. Une proposition non appliquée reste « pas faite », elle n'est ni l'une ni l'autre.
+
+**Répartition des rôles** (décidée par l'utilisateur, 2026-12-23) :
+- Un modèle économique (sonnet) relève les chiffres et les preuves : mesures, comptes, citations des sources.
+- L'analyse (causes, hypothèses, priorités) est faite par l'agent qui coordonne, ou par un agent opus, à partir des sources et non du seul résumé.
+- Le coordinateur ajoute les gênes vécues pendant la coordination des tâches (attentes, relances, consignes perdues).
