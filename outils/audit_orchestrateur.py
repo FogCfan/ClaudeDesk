@@ -4,11 +4,15 @@
   python3 outils/audit_orchestrateur.py                 projet ClaudeDesk dont le dossier de travail est ce dépôt
   python3 outils/audit_orchestrateur.py <_orchestrateur.json | dossier du projet>
   options : --noter (garde la mesure, pour la comparer la fois suivante)   --json
+            --comptes=<dossier>  (par défaut : .claudedesk/comptes-rendus du dépôt)
 
 Lecture seule sur les données de ClaudeDesk. Les mesures notées vont dans _captures/amelioration/mesures.jsonl.
+Chaque compte rendu porte une ligne « <!-- mesure {...} --> » : tableau par étape, totaux par modèle. Un compte rendu
+sans cette ligne (antérieur à la mesure) est compté, pas chiffré.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -33,6 +37,54 @@ def find():
     best = [f for f in root.glob("*/_orchestrateur.json")
             if os.path.normcase(os.path.realpath(load(f.parent / "_dossier.json").get("cwd") or "/")) == os.path.normcase(str(REPO))]
     return max(best, key=lambda f: f.stat().st_mtime) if best else None
+
+
+MESURE = re.compile(r"<!-- mesure (\{.*\}) -->")
+TITRE = re.compile(r"^# (.+?) — cycle (\d+)", re.M)
+
+
+def comptes(dossier):
+    """Un dict par compte rendu (.md) : sa mesure, ou None si le fichier n'en porte pas (antérieur à la mesure)."""
+    out = []
+    for f in sorted(Path(dossier).glob("*.md")):
+        txt = f.read_text(encoding="utf-8", errors="replace")
+        titre, mes = TITRE.search(txt), MESURE.search(txt)
+        try:
+            mes = json.loads(mes[1]) if mes else None
+        except ValueError:
+            mes = None
+        out.append({"fichier": f.name, "agent": titre[1] if titre else "?", "etape": int(titre[2]) if titre else 0, "mesure": mes})
+    return out
+
+
+def tableau_taches(rs):
+    """Tableau par tâche terminée (comptes rendus mesurés), puis totaux et moyennes par modèle. Valeur absente = « — »."""
+    mes = [r for r in rs if r["mesure"]]
+    v = lambda m, k: "—" if m.get(k) in (None, "") else m[k]
+    lignes = ["| Étape | Agent | Modèle | Effort | Coût ($) | Appels | Contexte final | Durée (s) | État |",
+              "|---|---|---|---|---|---|---|---|---|"]
+    for r in sorted(mes, key=lambda r: (r["etape"], r["fichier"])):
+        m = r["mesure"]
+        lignes.append(f"| {r['etape']} | {r['agent']} | {v(m, 'modele')} | {v(m, 'effort')} | {v(m, 'cout')} | {v(m, 'appels')} | "
+                      f"{v(m, 'contexte')} | {v(m, 'duree_s')} | {v(m, 'etat')} |")
+    par = defaultdict(list)
+    for r in mes:
+        par[r["mesure"].get("modele", "?")].append(r["mesure"])
+    tot = ["| Modèle | Tâches | Coût total ($) | Coût moyen ($) | Appels moyens | Contexte final moyen | Durée moyenne (s) |",
+           "|---|---|---|---|---|---|---|"]
+    moy = lambda xs, d=2: ("—" if not xs else round(sum(xs) / len(xs), d) if d else round(sum(xs) / len(xs)))
+    for modele, ms in sorted(par.items()):
+        couts = [m["cout"] for m in ms if "cout" in m]
+        apps = [m["appels"] for m in ms if "appels" in m]
+        ctx = [m["contexte"] for m in ms if "contexte" in m]
+        durees = [m["duree_s"] for m in ms if "duree_s" in m]
+        tot.append(f"| {modele} | {len(ms)} | {round(sum(couts), 4) if couts else '—'} | {moy(couts)} | {moy(apps, 0)} | "
+                   f"{moy(ctx, 0)} | {moy(durees, 0)} |")
+    sans = len(rs) - len(mes)
+    pied = f"\n{len(mes)} compte(s) rendu(s) mesuré(s)." + (
+        f" {sans} antérieur(s) à la mesure : compté(s), non chiffré(s)." if sans else "") + \
+        " « — » = valeur inconnue (absente de la mesure, jamais 0)."
+    return "\n".join(lignes) + "\n\n" + "\n".join(tot) + "\n" + pied
 
 
 def measure(o):
@@ -60,7 +112,8 @@ def measure(o):
         "gardeFous": sum(1 for t in done if t.get("guardNote")),
         "corrections": sum(num(t, "fixRounds") for t in done), "relancesVides": sum(num(t, "retries") for t in done),
         "coutAgents": round(cost, 3), "coutCerveau": round(brain, 3),
-        "partCerveau": round(brain / (brain + cost), 3) if brain + cost else 0,
+        # Coût des agents absent de l'état (étapes passées non conservées) : la part serait un faux « 100 % ».
+        "partCerveau": ("non mesurable" if brain and not cost else round(brain / (brain + cost), 3) if brain + cost else 0),
         "coutPerdu": round(sum(num(t, "cost") for t in lost), 3),
         "coutParTache": round(cost / len(paid), 3) if paid else 0,
         "relectureParAppel": int(read / max(1, sum(num(t, "calls") for t in paid))),
@@ -83,7 +136,7 @@ def leads(m, s):
     p = []
     if m["taches"] < 5:
         p.append("Moins de 5 tâches terminées : chiffres trop fragiles pour conclure.")
-    if m["partCerveau"] > 0.25:
+    if isinstance(m["partCerveau"], float) and m["partCerveau"] > 0.25:
         p.append(f"Le cerveau pèse {m['partCerveau']:.0%} du coût : modèle plus léger entre deux jalons (@@CERVEAU), comptes rendus plus courts.")
     if m["coutPerdu"] > 0.1 * max(0.01, m["coutAgents"]):
         p.append(f"{m['coutPerdu']:.2f} $ dans des tâches échouées ou coupées : les découper, préciser la consigne.")
@@ -132,6 +185,13 @@ def main():
     print("\n## Par agent et modèle\n\n| Agent | Modèle | Tâches | Coût | Appels | Contexte max | Échecs |\n|---|---|---|---|---|---|---|")
     for g in sorted(m["_groupes"], key=lambda g: -g["cout"]):
         print(f"| {g['agent']} | {g['modele']} | {g['taches']} | {g['cout']} | {g['appels']} | {g['contexteMax']} | {g['echecs']} |")
+    dossier = REPO / ".claudedesk" / "comptes-rendus"
+    for a in sys.argv[1:]:
+        if a.startswith("--comptes="):
+            dossier = Path(a.split("=", 1)[1])
+    rs = comptes(dossier) if dossier.is_dir() else []
+    print(f"\n## Tâches terminées (comptes rendus de {dossier})\n")
+    print(tableau_taches(rs) if rs else "Aucun compte rendu.")
     print("\n## Tâches les plus chères\n")
     for t in m["_cheres"]:
         print(f"- {t['cout']} $ · {t['agent']} · {t['appels']} appels · contexte {t['contexte']} : {t['tache']}")

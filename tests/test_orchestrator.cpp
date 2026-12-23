@@ -5,6 +5,8 @@
 #include <map>
 #include <thread>
 
+#include <nlohmann/json.hpp>
+
 #include "claude/Orchestrator.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -3523,6 +3525,44 @@ TEST_CASE("orchestrateur : compte rendu long enregistré en entier, extrait tran
     CHECK(util::readFile(dir / util::pathFromUtf8(o.tasks[0].reportFile), saved));
     CHECK(saved.find(longReport) != std::string::npos);
     CHECK(fs::exists(dir / ".claudedesk" / "comptes-rendus" / ".gitignore"));
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("compte rendu : ligne de mesure en tête, valeurs inconnues omises") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / "claudedesk_test_mesure";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    FakeHost h;
+    h.projDir = util::pathToUtf8(dir);
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "Fait : modifié Orchestrator.cpp.");
+    o.tick(h);
+    REQUIRE(!o.tasks.empty());
+    REQUIRE(!o.tasks[0].reportFile.empty());
+    std::string txt;
+    REQUIRE(util::readFile(dir / util::pathFromUtf8(o.tasks[0].reportFile), txt));
+    const std::string debut = "<!-- mesure ";
+    const auto p = txt.find(debut);
+    REQUIRE(p != std::string::npos);
+    CHECK(txt.find("**Tâche :**") > p);  // en tête, sous le titre
+    const auto q = txt.find(" -->", p);
+    REQUIRE(q != std::string::npos);
+    const auto j = nlohmann::json::parse(txt.substr(p + debut.size(), q - p - debut.size()));
+    const OrchTask& t = o.tasks[0];
+    CHECK(j.value("etat", "") == "reussie");
+    // Une valeur inconnue (nulle ou vide) est absente, jamais à 0.
+    CHECK(j.contains("cout") == (t.cost > 0));
+    CHECK(j.contains("appels") == (t.calls > 0));
+    CHECK(j.contains("contexte") == (t.contextEnd > 0));
+    CHECK(j.contains("modele") == !t.model.empty());
+    CHECK(j.contains("effort") == !t.effort.empty());
+    CHECK(j.contains("duree_s") == (t.sentAt > 0 && t.doneAt >= t.sentAt));
     fs::remove_all(dir, ec);
 }
 

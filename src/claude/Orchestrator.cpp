@@ -12,6 +12,8 @@
 #include <limits>
 #include <regex>
 
+#include <nlohmann/json.hpp>
+
 #include "claude/ProjectKind.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -5370,6 +5372,22 @@ std::string Orchestrator::contextFilesNote(OrchestratorHost& h) {
            "journal dans ces fichiers.";
 }
 
+// Ligne de mesure en tête du compte rendu, relue par outils/audit_orchestrateur.py. Même valeurs que la ligne « Coût » ;
+// une valeur inconnue (nulle ou vide) est omise, jamais mise à 0.
+static std::string reportMeasureLine(const OrchTask& t) {
+    nlohmann::ordered_json m = nlohmann::ordered_json::object();
+    if (!t.model.empty()) m["modele"] = t.model;
+    if (!t.effort.empty()) m["effort"] = t.effort;
+    if (t.cost > 0) m["cout"] = std::round(t.cost * 10000) / 10000;
+    if (t.calls > 0) m["appels"] = t.calls;
+    if (t.contextEnd > 0) m["contexte"] = t.contextEnd;
+    if (t.sentAt > 0 && t.doneAt >= t.sentAt) m["duree_s"] = t.doneAt - t.sentAt;
+    // Même priorité que le libellé envoyé au cerveau (progressSection).
+    const char* etat = !t.stopNote.empty() ? "interrompue" : t.failed ? "echec" : !t.guardNote.empty() ? "interrompue" : "reussie";
+    m["etat"] = etat;
+    return "<!-- mesure " + m.dump() + " -->";
+}
+
 void Orchestrator::saveFullReport(OrchestratorHost& h, OrchTask& t) {
     const std::string root = h.projectDir();
     if (root.empty() || util::trim(t.report).empty()) return;
@@ -5378,7 +5396,8 @@ void Orchestrator::saveFullReport(OrchestratorHost& h, OrchTask& t) {
     if (!ensureIgnoredDir(dir)) return;
     std::string name = "c" + std::to_string(t.cycle) + "-" + fileSlug(t.agent) + "-" +
                        std::to_string(t.doneAt > 0 ? t.doneAt : h.now()) + ".md";
-    std::string body = "# " + t.agent + " — cycle " + std::to_string(t.cycle) + "\n\n**Tâche :**\n\n" + t.task +
+    std::string body = "# " + t.agent + " — cycle " + std::to_string(t.cycle) + "\n\n" + reportMeasureLine(t) +
+                       "\n\n**Tâche :**\n\n" + t.task +
                        "\n\n---\n\n" + t.report + "\n";
     if (util::writeFileAtomic(dir / name, body)) t.reportFile = rel + "/" + name;
 }
