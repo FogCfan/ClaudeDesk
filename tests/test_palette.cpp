@@ -87,3 +87,16 @@ TEST_CASE("palette : la sélection boucle") {
     CHECK(step(2, 1, 3) == 0);
     CHECK(step(0, 1, 0) == 0);
 }
+
+TEST_CASE("palette : les anciens mots mènent toujours à la commande renommée") {
+    auto make = [](const char* label, const char* keywords) {
+        Item it;
+        it.label = label;
+        it.keywords = keywords;
+        return it;
+    };
+    CHECK(score(make("Réflexion : Élevé", "changer effort"), "effort") >= 0);
+    CHECK(score(make("Usage", "quota limites consommation"), "quota") >= 0);
+    CHECK(score(make("Générer le résumé", "récap récapitulatif"), "récap") >= 0);
+    CHECK(score(make("Configuration : Mode", "permissions autorisations plan"), "permission") >= 0);
+}

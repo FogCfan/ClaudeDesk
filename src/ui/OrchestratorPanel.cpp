@@ -2658,7 +2658,7 @@ void App::drawOrchestratorSettings() {
             if (sub) {
                 if (!five && query.empty() && ImGui::SmallButton("Mesurer maintenant")) refreshUsage();
                 if (show("share")) {
-                    ImGui::TextUnformatted("Part du restant sur 5 h");
+                    ImGui::TextUnformatted("Part de ce qui reste (limite de 5 h)");
                     int share = (int)std::lround(o.settings.sessionShare * 100);
                     ImGui::SetNextItemWidth(-1);
                     if (ImGui::SliderInt("##share", &share, 0, 100, share == 0 ? "sans limite" : "%d %% du restant")) {

@@ -752,7 +752,7 @@ const std::vector<GuideSection>& guideSections() {
          "d'état affichent ❓, et la page présente une **carte de "
          "réponse** apparaît, avec une section par question : cliquez une option (la recommandée est présélectionnée), "
          "une réponse suggérée, écrivez la vôtre, ou "
-         "*Laisse-le décider*. *Ctrl+Entrée* envoie. L'historique des questions reste consultable.\n\n"
+         "*Laissez-le décider*. *Ctrl+Entrée* envoie. L'historique des questions reste consultable.\n\n"
          "### Les autres garde-fous\n"
          "- **nombre d'étapes** maximum : atteint, l'orchestration se met en pause (augmentez-le puis *Reprendre*) ;\n"
          "- mode **Auto** conseillé pour les agents : ce que Claude ne juge pas sûr reste une demande d'autorisation "

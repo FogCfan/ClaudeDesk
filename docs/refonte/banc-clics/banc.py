@@ -46,7 +46,7 @@ def scenario_a():
              shot(b, "a-palette") + [{"touche": "Enter"}, {"voir": "Modes extrêmes"}] + shot(b, "a-page") +
              # Puis à la souris : rouvrir, cliquer la ligne du tableau de bord.
              [{"touche": "Ctrl+K"}, {"saisir": "tableau de bord"}, dict({"cliquer": "Tableau de bord"}, **q),
-              {"voir": "Déléguer"}] + shot(b, "a-clic"))
+              {"voir": "Confier"}] + shot(b, "a-clic"))
     return b, "%d étapes" % n
 
 

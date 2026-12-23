@@ -755,7 +755,7 @@ void App::drawDesignerPage() {
             if (ui::segmented("##teamsize", &d.req.teamSize, kTeamSizes, 4)) designerDirty_ = true;
             ImGui::TextUnformatted("Budget de l'orchestration");
             ImGui::SameLine();
-            ui::helpMarker("Le niveau de budget de l'orchestrateur (modèles autorisés, part du quota, agents en\n"
+            ui::helpMarker("Le niveau de budget de l'orchestrateur (modèles autorisés, part du forfait, agents en\n"
                            "parallèle). Le designer en tient compte pour dimensionner l'équipe ; modifiable ensuite.");
             {
                 const char* lbls[4];
@@ -785,7 +785,7 @@ void App::drawDesignerPage() {
                                         "des choix raisonnables et les signale dans le résumé."));
             ImGui::TreePop();
         }
-        std::string effortLbl = d.effort.empty() ? "effort par défaut" : "effort " + d.effort;
+        std::string effortLbl = d.effort.empty() ? "réflexion par défaut" : "réflexion " + d.effort;
         std::string head = "Réglages du designer — " + d.model + " · mode " + d.permissionMode + " · " + effortLbl + "###dsgsettings";
         if (ImGui::CollapsingHeader(head.c_str())) {
             float w = std::min(fs * 20, ImGui::GetContentRegionAvail().x * 0.6f);
@@ -796,7 +796,7 @@ void App::drawDesignerPage() {
                 for (auto& c : ch)
                     if (d.effort == c.value) cur = c.label;
                 ImGui::SetNextItemWidth(w);
-                if (ImGui::BeginCombo("Effort##dsg", cur)) {
+                if (ImGui::BeginCombo("Réflexion##dsg", cur)) {
                     for (auto& c : ch)
                         if (ImGui::Selectable(c.label, d.effort == c.value)) d.effort = c.value, designerDirty_ = true;
                     ImGui::EndCombo();
@@ -841,7 +841,7 @@ void App::drawDesignerPage() {
             designerRun(false);
         }
         dimWrapped("Compter 1 à 3 minutes avec Opus (davantage en analysant un gros dossier). La conception consomme du "
-                   "quota comme une conversation ; rien n'est créé avant l'étape 4.");
+                   "forfait comme une conversation ; rien n'est créé avant l'étape 4.");
         ImGui::EndChild();
 
         if (wide) {
@@ -990,7 +990,7 @@ void App::drawDesignerPage() {
                 else
                     ImGui::TextDisabled("Dernière génération : %s (équivalent API)", util::formatUsd(d.lastCostUsd).c_str());
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Coût en équivalent API, réflexion comprise. L'effort « max » coûte nettement plus que "
+                    ImGui::SetTooltip("Coût en équivalent API, réflexion comprise. La réflexion « max » coûte nettement plus que "
                                       "« élevé » pour une conception ; « élevé » suffit en général.");
             }
         }
@@ -1172,7 +1172,7 @@ void App::drawDesignerPage() {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Modèle conseillé pour ses tâches");
                 ImGui::SameLine();
                 dirtyIf(optCombo("##ef", a.effort, kAgentEfforts, std::size(kAgentEfforts), cw));
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Effort conseillé");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Réflexion conseillée");
                 ui::sameLineIfFits(ImGui::CalcTextSize("Navigateur").x + ImGui::GetFrameHeight() * 1.5f);
                 dirtyIf(ImGui::Checkbox("Navigateur", &a.browser));
                 // Super agent : les agents qu'il dirige (popup de cases à cocher).
@@ -1184,15 +1184,15 @@ void App::drawDesignerPage() {
                         if (k != i)
                             for (auto& m : ds.agents[k].leads)
                                 if (util::toLower(m) == util::toLower(a.name)) ledByOther = true;
-                    std::string label = a.leads.empty() ? std::string(ledByOther ? "" : "Super agent…")
-                                                        : "Super agent · dirige " + leads;
+                    std::string label = a.leads.empty() ? std::string(ledByOther ? "" : "Chef d'équipe…")
+                                                        : "Chef d'équipe · dirige " + leads;
                     if (!label.empty()) {
                         ui::sameLineIfFits(std::min(ImGui::CalcTextSize(label.c_str()).x + fs, fs * 14));
                         std::string shown = util::truncateUtf8(label, 48) + "##lead";
                         const ImVec4* col = a.leads.empty() ? nullptr : &pal.accent;
                         if (ui::chip(shown.c_str(), col)) ImGui::OpenPopup("##leads");
                         if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Super agent : il reçoit des missions de l'orchestrateur et les fait réaliser\n"
+                            ImGui::SetTooltip("Chef d'équipe : il reçoit des missions de l'orchestrateur et les fait réaliser\n"
                                               "par les agents cochés (sa sous-équipe), sans rien modifier lui-même.\n"
                                               "Utile pour une grande équipe dont un domaine enchaîne beaucoup\n"
                                               "d'allers-retours ; inutile pour une petite équipe.");
@@ -1205,8 +1205,8 @@ void App::drawDesignerPage() {
                             auto it = std::find_if(a.leads.begin(), a.leads.end(),
                                                    [&](const std::string& m) { return util::toLower(m) == util::toLower(b.name); });
                             bool on = it != a.leads.end();
-                            std::string other;  // déjà dirigé par un autre super agent, ou super agent lui-même
-                            if (!b.leads.empty()) other = "super agent";
+                            std::string other;  // déjà dirigé par un autre chef d'équipe, ou chef d'équipe lui-même
+                            if (!b.leads.empty()) other = "chef d'équipe";
                             for (size_t q = 0; q < ds.agents.size() && other.empty(); ++q)
                                 if (q != i && q != k)
                                     for (auto& m : ds.agents[q].leads)
@@ -1318,7 +1318,7 @@ void App::drawDesignerPage() {
                 std::string team;
                 for (auto& m : a.leads) team += (team.empty() ? "" : ", ") + m;
                 ImGui::Bullet();
-                ImGui::TextWrapped("Super agent « %s » : dirige %s.", a.name.c_str(), team.c_str());
+                ImGui::TextWrapped("Chef d'équipe « %s » : dirige %s.", a.name.c_str(), team.c_str());
             }
             ImGui::Spacing();
             ImGui::TextUnformatted(ccode ? "Fichiers de départ dans le dépôt" : "Fichiers de départ dans le dossier");

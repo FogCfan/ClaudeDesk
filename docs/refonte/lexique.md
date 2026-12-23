@@ -71,6 +71,8 @@ L'outil lit ce tableau. 1re colonne : les formes à remplacer, entre accents gra
 | Référence de départ (lexique tranché, textes d'origine) | 583 |
 | Après la page des réglages et le guide | 389 |
 | Après la page Orchestrateur | 269 |
+| Avant les autres panneaux (relevé refait) | 278 |
+| Après les autres panneaux (restent : moteur et fournisseurs, mots de recherche, textes envoyés aux modèles) | 113 |
 
 ## Ce que l'outil ne voit pas
 - Un mot seul, en minuscules et sans accent (`"quota"` d'une jauge) : il le prend pour une clé.

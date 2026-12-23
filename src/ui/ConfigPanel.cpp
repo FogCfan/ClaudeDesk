@@ -217,7 +217,7 @@ void App::drawModelCards(std::string& model, claude::ClaudeSession* s) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
-    ImGui::TextWrapped("Le modèle fait le travail : plus il est capable, plus il consomme de quota. Votre compte : %s.",
+    ImGui::TextWrapped("Le modèle fait le travail : plus il est capable, plus il consomme de forfait. Votre compte : %s.",
                        planDisplay(plan).c_str());
     ImGui::PopStyleColor();
 
@@ -233,7 +233,7 @@ void App::drawModelCards(std::string& model, claude::ClaudeSession* s) {
         if (showAccess) c.badge = accessShort(access), c.badgeColor = accessColor(access);
         if (power > 0) {
             c.meters[0] = {"capacité", power, pal.link};
-            c.meters[1] = {"quota", cost, pal.warn};
+            c.meters[1] = {"forfait", cost, pal.warn};
         }
         return drawSelectCard(c, w, fontBold, fontUi);
     };
@@ -274,7 +274,7 @@ void App::drawModelCards(std::string& model, claude::ClaudeSession* s) {
             ImGui::TextColored(accessColor(a), "%s (%s)%s", claude::modelAccessLabel(a), planDisplay(plan).c_str(),
                                settings_.modelAccess.observed(f.alias, plan) ? " — vérifié" : "");
             if (a == claude::ModelAccess::NeedsCredits)
-                ImGui::TextDisabled("Il ne puise pas dans le quota de l'abonnement mais dans des crédits achetés à part\n"
+                ImGui::TextDisabled("Il ne puise pas dans le forfait de l'abonnement mais dans des crédits achetés à part\n"
                                     "(claude.ai › Réglages › Usage). Sans crédits, Claude Code refuse le message.");
             if (a == claude::ModelAccess::Unknown)
                 ImGui::TextDisabled("ClaudeDesk le saura au premier message : un refus est retenu, et ce modèle n'est\n"
@@ -334,8 +334,8 @@ void App::drawEffortSelector(std::string& effort, claude::ClaudeSession* s) {
     const auto& choices = claude::effortChoices();
     (void)s;
     ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
-    ImGui::TextWrapped("Combien Claude réfléchit avant de répondre. Plus d'effort : réponses plus soignées, mais plus "
-                       "lentes et plus gourmandes en quota.");
+    ImGui::TextWrapped("Combien Claude réfléchit avant de répondre. Plus de réflexion : réponses plus soignées, mais plus "
+                       "lentes et plus gourmandes en forfait.");
     ImGui::PopStyleColor();
     const claude::Choice* cur = &choices[0];
     for (auto& c : choices) {
@@ -371,7 +371,7 @@ void App::drawPermissionCards(std::string& mode) {
     };
     const ModeCard extra[] = {
         {"dontAsk", "Ne rien demander", "Tout ce qui demanderait votre accord est refusé : Claude continue sans.", 0, pal.warn},
-        {"bypassPermissions", "Sans permissions", "Tout est autorisé, sans aucune confirmation. À réserver aux dossiers jetables.", 0, pal.err},
+        {"bypassPermissions", "Tout autoriser", "Tout est autorisé, sans aucune confirmation. À réserver aux dossiers jetables.", 0, pal.err},
     };
     ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
     ImGui::TextWrapped("Ce que Claude peut faire sans vous demander. S'applique tout de suite, même pendant qu'il travaille.");
@@ -506,7 +506,7 @@ struct ConfigSection {
     const char* hint;  // une ligne, dans le sélecteur
 };
 const ConfigSection kSections[] = {
-    {"Modèle", "modèle, effort de réflexion, style"},
+    {"Modèle", "modèle, niveau de réflexion, style"},
     {"Mode", "ce que Claude peut faire sans demander"},
     {"Outils", "outils disponibles et autorisations"},
     {"Instructions", "consignes permanentes pour Claude"},
@@ -603,7 +603,7 @@ void App::drawConfigWindow() {
     switch (section) {
         case 0:
             drawModelCards(editConfig_.model, s);
-            ImGui::SeparatorText("Effort de réflexion");
+            ImGui::SeparatorText("Réflexion");
             drawEffortSelector(editConfig_.effort, s);
             ImGui::SeparatorText("Style de réponse");
             {
@@ -879,7 +879,7 @@ void App::drawConfigInstructions(OpenConversation* oc) {
             ImGui::TreePop();
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-            ImGui::SetTooltip("Notes, synthèses et récaps du dossier, donnés à Claude au début de la conversation.");
+            ImGui::SetTooltip("Notes, synthèses et résumés du dossier, donnés à Claude au début de la conversation.");
     }
 }
 
@@ -916,7 +916,7 @@ void App::drawConfigAdvanced(claude::ClaudeSession* s) {
     if (ui::smallButton("Choisir un dossier…"))
         openFolderDialog([this](const std::string& p) { editConfig_.addDirs.push_back(p); });
 
-    ImGui::SeparatorText("Budget maximal");
+    ImGui::SeparatorText("Limite de dépense");
     ImGui::SetNextItemWidth(fs * 7);
     ImGui::InputDouble("##budget", &editConfig_.maxBudgetUsd, 0, 0, "%.2f $");
     if (editConfig_.maxBudgetUsd <= 0) {
@@ -924,7 +924,7 @@ void App::drawConfigAdvanced(claude::ClaudeSession* s) {
         ImGui::TextDisabled("illimité");
     }
     ui::helpMarker("Coût maximal de la conversation, en dollars (tarif API) ; 0 = illimité. Avec un abonnement,\n"
-                   "c'est le quota qui compte : ce plafond sert surtout avec une clé d'API.");
+                   "c'est le forfait qui compte : cette limite sert surtout avec une clé d'API.");
 
     ImGui::SeparatorText("Ligne de commande");
     ImGui::SetNextItemWidth(-1);
@@ -972,7 +972,7 @@ void App::drawConfigGeneral() {
     ImGui::SeparatorText("Clé API");
     drawApiKeyEditor();
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("Abonnement ou clé API : se choisit dans la barre du cockpit ; crédit et plafonds dans le panneau Usage.");
+    ImGui::TextDisabled("Abonnement ou clé API : se choisit dans la barre du cockpit ; crédit et limites dans le panneau Usage.");
     ImGui::PopTextWrapPos();
 
     ImGui::SeparatorText("Projets");
@@ -997,15 +997,15 @@ void App::drawConfigGeneral() {
     ImGui::SameLine();
     if (ImGui::Button("Parcourir…##cwd")) openFolderDialog([this](const std::string& p) { settings_.defaultCwd = p; });
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pour les conversations hors projet.");
-    ui::checkboxWrapped("Donner à Claude la mémoire du projet (notes, synthèses, récaps)", &settings_.injectContext,
+    ui::checkboxWrapped("Donner à Claude la mémoire du projet (notes, synthèses, résumés)", &settings_.injectContext,
                         "Au début de chaque nouvelle conversation d'un dossier, Claude reçoit son contexte.");
-    ui::checkboxWrapped("Récap automatique en fermant une conversation", &settings_.autoRecap,
+    ui::checkboxWrapped("Résumé automatique en fermant une conversation", &settings_.autoRecap,
                         "Un court résumé, pour que les prochaines conversations s'en souviennent.");
     {
         const char* recapIds[] = {"haiku", "sonnet"};
         const char* recapNames[] = {"Haiku (économe)", "Sonnet"};
         int r = settings_.recapModel == "sonnet" ? 1 : 0;
-        ImGui::TextUnformatted("Modèle des récaps");
+        ImGui::TextUnformatted("Modèle des résumés");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 9));
         if (ImGui::Combo("##recapmodel", &r, recapNames, 2)) settings_.recapModel = recapIds[r];
@@ -1017,8 +1017,8 @@ void App::drawConfigGeneral() {
     ui::checkboxWrapped("Faire clignoter la barre des tâches quand Claude a fini", &settings_.notifyOnFinish);
     ui::checkboxWrapped("Mesurer l'usage automatiquement", &settings_.autoRefreshUsage,
                         "Au lancement, puis quand la mesure a plus de 5 min. La commande /usage est gratuite :\n"
-                        "elle ne consomme aucun quota.");
-    ui::checkboxWrapped("Demander confirmation pour le mode « Sans permissions »", &settings_.confirmBypass);
+                        "elle ne consomme rien du forfait.");
+    ui::checkboxWrapped("Demander confirmation pour le mode « Tout autoriser »", &settings_.confirmBypass);
     {
         ImGui::TextUnformatted("Sauvegarde des conversations");
         ImGui::SameLine();

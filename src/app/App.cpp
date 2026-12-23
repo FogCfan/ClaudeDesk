@@ -1931,7 +1931,7 @@ void App::attachFile(OpenConversation& oc, const std::string& path) {
 
 void App::exportMarkdown(OpenConversation& oc) {
     std::string md = "# " + oc.session->title + "\n\n";
-    if (!oc.meta.recap.empty()) md += "## Récapitulatif\n\n" + oc.meta.recap + "\n\n---\n\n";
+    if (!oc.meta.recap.empty()) md += "## Résumé\n\n" + oc.meta.recap + "\n\n---\n\n";
     md += claude::transcriptToMarkdown(oc.session->entries, 2000);
     fs::path out = oc.meta.file.empty() ? util::documentsDir() / (util::sanitizeFileName(oc.session->title) + ".md")
                                         : fs::path(oc.meta.file).replace_extension("").replace_extension(".md");
@@ -1957,7 +1957,7 @@ void App::requestRecap(const std::string& convId, bool onClaude) {
     onClaude = onClaude || isOrchBrain(convId);
     for (auto& j : jobs_)
         if (j->target == convId) {  // déjà en cours (récaps de fin de phase…) : sur Claude s'il est attendu
-            if (onClaude) moveOneShotToClaude(*j, "récap attendu par l'orchestrateur");
+            if (onClaude) moveOneShotToClaude(*j, "résumé attendu par l'orchestrateur");
             return;
         }
     std::vector<claude::Entry> entries;
@@ -1989,17 +1989,17 @@ void App::requestRecap(const std::string& convId, bool onClaude) {
         confidential = folderConfidential(folder);
     }
     if (entries.size() < 2) {
-        toast("Conversation trop courte pour un récap.");
+        toast("Conversation trop courte pour un résumé.");
         return;
     }
     std::error_code ec;
     if (cwd.empty() || !fs::is_directory(util::pathFromUtf8(cwd), ec)) cwd = util::pathToUtf8(util::homeDir());
     auto job = std::make_unique<claude::OneShot>();
-    job->label = "Récap : " + util::truncateUtf8(title, 40);
+    job->label = "Résumé : " + util::truncateUtf8(title, 40);
     job->target = convId;
     job->onDone = [this, convId](claude::OneShot& j) {
         if (!j.ok()) {
-            toast("Échec du récap : " + util::truncateUtf8(j.error(), 300), true);
+            toast("Échec du résumé : " + util::truncateUtf8(j.error(), 300), true);
             return;
         }
         auto [folder, meta] = workspace_.findConversation(convId);
@@ -2014,7 +2014,7 @@ void App::requestRecap(const std::string& convId, bool onClaude) {
                 m.title = oc->session->title;
             }
         workspace_.updateConversationMeta(m);
-        toast("Récap prêt : " + util::truncateUtf8(m.title, 50));
+        toast("Résumé prêt : " + util::truncateUtf8(m.title, 50));
     };
     std::string prompt = claude::conversationRecapPrompt(title, folderPath, claude::transcriptToMarkdown(entries, 300));
     if (!onClaude) {
@@ -2102,18 +2102,18 @@ void App::restartFromRecap(const std::string& convId) {
     if (!oc) return;
     auto& s = *oc->session;
     if (s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting || s.queuedMessages > 0) {
-        toast("Claude travaille encore dans cette conversation : attendez la fin du tour pour repartir du récap.", true);
+        toast("Claude travaille encore dans cette conversation : attendez la fin du tour pour repartir du résumé.", true);
         return;
     }
     if (!folderOf(*oc)) {
-        toast("Conversation non classée : rangez-la dans un dossier pour repartir de son récap.", true);
+        toast("Conversation non classée : rangez-la dans un dossier pour repartir de son résumé.", true);
         return;
     }
     saveConversation(*oc);
     if (needsRecap(oc->meta)) {
         restarting_[convId] = oc->meta.recapTime;
         requestRecap(convId);
-        toast("Récap en cours… la conversation repartira à neuf dès qu'il sera prêt.");
+        toast("Résumé en cours… la conversation repartira à neuf dès qu'il sera prêt.");
     } else {
         restarting_[convId] = -1;  // récap à jour (ou rien à résumer) : départ immédiat
     }
@@ -2136,13 +2136,13 @@ void App::pumpRestarts() {
             if (o->session->localId == id) oc = o.get();
         if (!oc) continue;
         if (before >= 0 && oc->meta.recapTime == before) {
-            toast("Récap indisponible : la conversation n'a pas été remise à zéro.", true);
+            toast("Résumé indisponible : la conversation n'a pas été remise à zéro.", true);
             continue;
         }
         std::string title = oc->session->title;
         ws::Folder* f = folderOf(*oc);
         if (replaceConversation(id, f, title))
-            toast("Nouvelle conversation « " + util::truncateUtf8(title, 40) + " » : elle repart du récap.");
+            toast("Nouvelle conversation « " + util::truncateUtf8(title, 40) + " » : elle repart du résumé.");
     }
 }
 
@@ -2171,7 +2171,7 @@ void App::requestFolderRecap(ws::Folder* f) {
     }
     s.total = (int)s.toStart.size();
     toast("Synthèse de « " + f->name + " » : " + std::to_string(s.total) +
-          " récap(s) de conversation à (re)générer d'abord.");
+          " résumé(s) de conversation à (re)générer d'abord.");
     syntheses_.push_back(std::move(s));
 }
 

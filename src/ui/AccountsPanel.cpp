@@ -389,7 +389,7 @@ void App::drawAccountMenu(OpenConversation& oc) {
                           it != sessionRoutes_.end() ? "\n" : "", it != sessionRoutes_.end() ? it->second.reason.c_str() : "");
     }
     if (open) {
-        if (ImGui::Selectable("Automatique (politique de routage)", s.config.account.empty())) setConversationAccount(oc, "");
+        if (ImGui::Selectable("Automatique (politique de répartition)", s.config.account.empty())) setConversationAccount(oc, "");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", prov::routingModeSummary(hub_.book().policy.mode));
         if (ImGui::Selectable("Claude (compte par défaut)", s.config.account == prov::kDefaultClaudeAccount))
@@ -468,9 +468,9 @@ void App::drawAccountsPage() {
     ImGui::TextColored(pal.accent, "Comptes d'IA");
     ImGui::PopFont();
     ImGui::SameLine();
-    ImGui::TextColored(pal.dim, "— budgets, abonnements et routage automatique");
+    ImGui::TextColored(pal.dim, "— budgets, abonnements et répartition automatique");
     ImGui::Spacing();
-    static const char* tabs[] = {"Vue d'ensemble", "Comptes", "Abonnements", "Routage", "Journal"};
+    static const char* tabs[] = {"Vue d'ensemble", "Comptes", "Abonnements", "Répartition", "Journal"};
     ui::segmented("##acctabs", &accountsTab_, tabs, 5);
     ImGui::Separator();
     ImGui::BeginChild("##accbody", ImVec2(0, 0), ImGuiChildFlags_None);
@@ -509,7 +509,7 @@ void App::drawAccountsOverview(float width) {
             {"Dépensé ce mois", money(spent), spent > 0 ? pal.warn : pal.dim, "Clés API et comptes à l'usage (hors abonnements)."},
             {"Économisé ce mois", money(saved), saved > 0 ? pal.ok : pal.dim,
              "Ce qu'aurait coûté sur Claude, au tarif public, le travail fait par les comptes gratuits, locaux et bon marché."},
-            {"Routage", prov::routingModeLabel(book.policy.mode),
+            {"Répartition", prov::routingModeLabel(book.policy.mode),
              book.policy.mode == prov::RoutingMode::Off ? pal.dim : pal.ok, prov::routingModeSummary(book.policy.mode)},
         };
         const int n = 4;
@@ -534,7 +534,7 @@ void App::drawAccountsOverview(float width) {
     ImGui::SeparatorText("Disponibilité");
     if (book.accounts.empty()) {
         dimWrapped("Seul votre compte Claude est configuré. Ajoutez des comptes gratuits (NVIDIA NIM, Groq, Gemini…) ou un "
-                   "modèle local : ClaudeDesk leur confiera les récaps et les tâches simples, et gardera votre forfait Claude "
+                   "modèle local : ClaudeDesk leur confiera les résumés et les tâches simples, et gardera votre forfait Claude "
                    "pour ce qui en a besoin.");
         ImGui::Spacing();
         if (ImGui::Button("Ajouter un compte")) {
@@ -611,7 +611,7 @@ void App::drawAccountsOverview(float width) {
         }
         double mx = 1, total = 0;
         for (double v : perDay) mx = std::max(mx, v), total += v;
-        if (total <= 0) ImGui::TextDisabled("Rien pour l'instant : les récaps et tâches confiés aux autres comptes apparaîtront ici.");
+        if (total <= 0) ImGui::TextDisabled("Rien pour l'instant : les résumés et tâches confiés aux autres comptes apparaîtront ici.");
         else {
         const float h = fs * 3.2f, bw = std::min(fs * 1.6f, (width - fs) / 14.0f);
         ImVec2 p = ImGui::GetCursorScreenPos();
@@ -664,9 +664,9 @@ void App::drawClaudeDefaultCard(float width) {
     ImGui::TextColored(pal.dim, "%s%s", who.c_str(), usage_.subscription.empty() ? "" : (" · " + usage_.subscription).c_str());
     if (const claude::RateWindow* five = usage_.find("five_hour")) {
         double f = five->current(t);
-        ui::usageBar((float)f, ("session de 5 h : " + pct(f)).c_str(), 0, width * 0.55f, "##cdef5");
+        ui::usageBar((float)f, ("limite de 5 h : " + pct(f)).c_str(), 0, width * 0.55f, "##cdef5");
     }
-    dimWrapped("Toujours disponible ; il sert tout ce que la politique de routage ne confie pas ailleurs. Facturation : "
+    dimWrapped("Toujours disponible ; il sert tout ce que la politique de répartition ne confie pas ailleurs. Facturation : "
                "Configuration › Général (abonnement ou clé API).");
     c.end(&pal.accent);
 }
@@ -708,7 +708,7 @@ void App::drawAccountCard(prov::Account& a, float width) {
     if (a.isClaude()) {
         const claude::UsageTracker* u = hub_.claudeUsage(a.id);
         const claude::RateWindow* w = u ? u->find("five_hour") : nullptr;
-        if (w) ui::usageBar((float)w->current(t), ("session de 5 h : " + pct(w->current(t))).c_str(), 0, width * 0.55f);
+        if (w) ui::usageBar((float)w->current(t), ("limite de 5 h : " + pct(w->current(t))).c_str(), 0, width * 0.55f);
     } else {
         prov::DayTotals day = hub_.ledger().day(a.id, t), month = hub_.ledger().month(a.id, t);
         prov::Availability av = hub_.ledger().check(a, t, 0);
@@ -755,7 +755,7 @@ void App::drawAccountsList(float width) {
     ImGui::Spacing();
     if (ImGui::Button(accountAdding_ ? "Fermer" : "+ Ajouter un compte")) accountAdding_ = !accountAdding_;
     ImGui::SameLine();
-    ImGui::TextColored(pal.dim, "Plusieurs comptes d'un même fournisseur sont possibles (quotas cumulés).");
+    ImGui::TextColored(pal.dim, "Plusieurs comptes d'un même fournisseur sont possibles (forfaits cumulés).");
     if (accountAdding_) drawAddAccount();
     ImGui::Spacing();
     drawClaudeDefaultCard(width);
@@ -828,7 +828,7 @@ void App::drawAccountEditor() {
 
     // Clé / jeton
     if (!d || d->needsKey || a.isClaude()) {
-        std::string what = a.provider == "claude_sub" ? "Jeton (claude setup-token)" : "Clé API";
+        std::string what = a.provider == "claude_sub" ? "Code de connexion (claude setup-token)" : "Clé API";
         if (hub_.hasKey(a.id)) {
             ImGui::TextUnformatted((what + " : " + hub_.maskedKey(a.id)).c_str());
             ImGui::SameLine();
@@ -857,8 +857,8 @@ void App::drawAccountEditor() {
         }
         if (a.provider == "claude_sub")
             dimWrapped("Pour un second abonnement Claude : dans un terminal, `claude setup-token` connecté à ce compte, puis "
-                       "collez le jeton ici. ClaudeDesk le chiffre et ne l'utilise que pour les conversations de ce compte.");
-        ImGui::TextColored(pal.dim, "Chiffrée sur ce PC (DPAPI) ; jamais transmise à Claude Code, seulement au fournisseur.");
+                       "collez le code de connexion ici. ClaudeDesk le chiffre et ne l'utilise que pour les conversations de ce compte.");
+        ImGui::TextColored(pal.dim, "Enregistrement chiffré sur ce PC (DPAPI) ; jamais transmis à Claude Code, seulement au fournisseur.");
     }
 
     // Adresse (personnalisé ou surcharge)
@@ -887,7 +887,7 @@ void App::drawAccountEditor() {
         }
         if (a.plan == prov::PlanKind::PayAsYouGo) {
             ImGui::SetNextItemWidth(fs * 7);
-            if (ImGui::InputDouble("Budget mensuel ($)", &a.monthlyBudget, 1, 5, "%.2f")) {
+            if (ImGui::InputDouble("Limite par mois ($)", &a.monthlyBudget, 1, 5, "%.2f")) {
                 a.monthlyBudget = std::max(0.0, a.monthlyBudget);
                 changed = true;
             }
@@ -1015,7 +1015,7 @@ void App::drawAccountEditor() {
         intField("k contexte", ctxK, "Contexte maximal en milliers de jetons : une conversation plus longue part ailleurs");
         l.maxContext = ctxK * 1000;
         ImGui::SameLine();
-        intField("sortie max", l.maxOutput, "Plafond de max_tokens envoyé (0 = 16 k en OpenAI)");
+        intField("sortie max", l.maxOutput, "Limite de max_tokens envoyée (0 = 16 k en OpenAI)");
         if (lc) {
             a.limits = l;
             a.limitsCustom = true;
@@ -1198,7 +1198,7 @@ void App::drawRoutingSettings(float width) {
     auto& p = hub_.book().policy;
     bool changed = false;
     ImGui::Spacing();
-    dimWrapped("Le routage décide, pour chaque récap, chaque tâche d'agent et (si vous le voulez) chaque conversation, quel "
+    dimWrapped("La répartition décide, pour chaque résumé, chaque tâche d'agent et (si vous le voulez) chaque conversation, quel "
                "compte répond : le moins coûteux qui sait faire et qui a de la marge. Les forfaits payants, Claude en tête, "
                "restent pour ce qui en a besoin.");
     ImGui::Spacing();
@@ -1232,24 +1232,24 @@ void App::drawRoutingSettings(float width) {
     ImGui::Spacing();
     ImGui::SeparatorText("Ce qui peut partir ailleurs");
     ImGui::BeginDisabled(p.mode == prov::RoutingMode::Off);
-    changed |= ui::checkboxWrapped("Récaps et synthèses sur les comptes gratuits", &p.recapsOnFree,
-                                   "Les récaps (niveau Haiku) sont les tâches les plus faciles à déporter.");
+    changed |= ui::checkboxWrapped("Résumés et synthèses sur les comptes gratuits", &p.recapsOnFree,
+                                   "Les résumés (niveau Haiku) sont les tâches les plus faciles à déporter.");
     changed |= ui::checkboxWrapped("Conversations « Automatique » sur les comptes gratuits", &p.chatOnFree,
                                    "Sinon, vos conversations restent sur Claude, sauf si vous choisissez un compte (puce sous le fil).");
-    changed |= ui::checkboxWrapped("Le cerveau de l'orchestrateur reste sur Claude (recommandé)", &p.brainOnClaude);
+    changed |= ui::checkboxWrapped("L'orchestrateur reste sur Claude (recommandé)", &p.brainOnClaude);
     ImGui::SeparatorText("Disponibilité");
     changed |= ui::checkboxWrapped("Si aucun compte gratuit ne répond, basculer sur Claude", &p.fallbackToClaude,
                                    "Sinon la tâche attend qu'un compte gratuit se libère.");
     changed |= ui::checkboxWrapped("Plusieurs comptes Claude : le moins entamé d'abord", &p.balanceClaude);
     float reserve = (float)p.reserve * 100, ceil = (float)p.claudeCeiling * 100;
     ImGui::SetNextItemWidth(fs * 10);
-    if (ImGui::SliderFloat("Réserve sur les quotas du jour", &reserve, 0, 50, "%.0f %%")) {
+    if (ImGui::SliderFloat("Réserve sur les forfaits du jour", &reserve, 0, 50, "%.0f %%")) {
         p.reserve = reserve / 100.0;
         changed = true;
     }
-    ui::sideNote("On s'arrête avant le bout du quota d'un compte gratuit.");
+    ui::sideNote("On s'arrête avant le bout du forfait d'un compte gratuit.");
     ImGui::SetNextItemWidth(fs * 10);
-    if (ImGui::SliderFloat("Plafond d'un compte Claude (session de 5 h)", &ceil, 30, 100, "%.0f %%")) {
+    if (ImGui::SliderFloat("Usage max d'un compte Claude (limite de 5 h)", &ceil, 30, 100, "%.0f %%")) {
         p.claudeCeiling = ceil / 100.0;
         changed = true;
     }
@@ -1262,11 +1262,11 @@ void App::drawRoutingSettings(float width) {
     struct Ex {
         const char* label;
         prov::RouteRequest r;
-    } ex[] = {{"un récap", {prov::Role::Recap, "haiku"}},
+    } ex[] = {{"un résumé", {prov::Role::Recap, "haiku"}},
               {"une tâche d'agent Haiku", {prov::Role::Agent, "haiku", "medium"}},
               {"une tâche d'agent Sonnet", {prov::Role::Agent, "sonnet", "medium"}},
               {"une tâche d'agent Opus", {prov::Role::Agent, "opus", "high"}},
-              {"le cerveau de l'orchestrateur", {prov::Role::Brain, "opus", "high"}},
+              {"l'orchestrateur", {prov::Role::Brain, "opus", "high"}},
               {"une conversation", {prov::Role::Chat, "sonnet"}}};
     for (auto& e : ex) {
         prov::RouteDecision d = hub_.route(e.r, t);
@@ -1278,7 +1278,7 @@ void App::drawRoutingSettings(float width) {
     ImGui::Spacing();
     ImGui::SeparatorText("Passerelle locale");
     if (hub_.gateway().running())
-        ImGui::TextColored(pal.dim, "En service sur %s (127.0.0.1 seulement, jeton secret). %d requête(s) en cours.",
+        ImGui::TextColored(pal.dim, "En service sur %s (127.0.0.1 seulement, avec code secret). %d requête(s) en cours.",
                            hub_.gateway().baseUrl().c_str(), hub_.gateway().activeRequests());
     else
         ImGui::TextColored(pal.dim, "Arrêtée : elle démarre dès qu'un compte non-Claude est actif.");
@@ -1295,7 +1295,7 @@ void App::drawAccountsJournal(float width) {
     const float fs = ImGui::GetFontSize();
     (void)width;
     ImGui::Spacing();
-    ImGui::SeparatorText("Décisions de routage");
+    ImGui::SeparatorText("Décisions de répartition");
     if (hub_.decisions().empty()) ImGui::TextDisabled("Aucune décision depuis le lancement.");
     int n = 0;
     for (const prov::DecisionLog& d : hub_.decisions()) {

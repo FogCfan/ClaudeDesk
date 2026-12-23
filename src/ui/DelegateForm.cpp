@@ -18,7 +18,7 @@ namespace app {
 
 namespace {
 
-const char* const kPopup = "Déléguer un travail###deleguer";
+const char* const kPopup = "Confier un travail###deleguer";
 
 ws::Folder* projectOf(ws::Folder* f) {
     while (f && !f->isProject) f = f->parent;

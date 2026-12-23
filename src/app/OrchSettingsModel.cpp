@@ -22,8 +22,8 @@ const std::vector<Entry>& entries() {
         {"budgetMode", Group::Goal, Sub::None, "Type de budget",
          "Abonnement : part du forfait. API : dollars.",
          ""},
-        {"share", Group::Goal, Sub::None, "Part du restant sur 5 h",
-         "Forfait, sans limite, repères, relancer le budget.",
+        {"share", Group::Goal, Sub::None, "Part de ce qui reste (limite de 5 h)",
+         "Part du restant, forfait, sans limite, repères, relancer le budget.",
          ""},
         {"usagePause", Group::Goal, Sub::None, "Pause sur la limite de 5 h",
          "Au-delà, l'orchestration se met en pause et reprend seule à la réinitialisation\n"

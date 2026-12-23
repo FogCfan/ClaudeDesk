@@ -168,13 +168,13 @@ void App::drawUsagePanel() {
     bool quotaOpen = true;
     if (apiNow) {
         ImGui::Spacing();
-        quotaOpen = ImGui::TreeNodeEx("Quota de l'abonnement (inactif)", ImGuiTreeNodeFlags_SpanAvailWidth);
+        quotaOpen = ImGui::TreeNodeEx("Forfait de l'abonnement (inactif)", ImGuiTreeNodeFlags_SpanAvailWidth);
     }
     if (quotaOpen) {
         if (!apiNow)
-            ImGui::SeparatorText(usage_.subscription.empty() ? "Quota" : ("Quota · " + usage_.subscription).c_str());
+            ImGui::SeparatorText(usage_.subscription.empty() ? "Forfait" : ("Forfait · " + usage_.subscription).c_str());
         if (usage_.windows.empty()) {
-            dimWrapped("Pas encore de mesure. L'actualisation lance /usage, qui ne consomme aucun quota.");
+            dimWrapped("Pas encore de mesure. L'actualisation lance /usage, qui ne consomme rien du forfait.");
             ImGui::BeginDisabled(refreshing);
             if (ImGui::Button(refreshing ? "Mesure…" : "Mesurer maintenant")) refreshUsage();
             ImGui::EndDisabled();
@@ -205,7 +205,7 @@ void App::drawUsagePanel() {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
                 ImGui::BeginTooltip();
                 ImGui::PushTextWrapPos(fs * 22);
-                ImGui::TextUnformatted("Part du quota de la session en cours. Une session dure 5 h à partir de votre premier "
+                ImGui::TextUnformatted("Part de la limite de 5 h déjà utilisée. La période dure 5 h à partir de votre premier "
                                        "message ; à son terme, le compteur repart de 0 %.");
                 if (!expired && five->resetsAt > 0) ImGui::TextDisabled("Réinitialisation : %s", util::humanWhen(five->resetsAt).c_str());
                 ImGui::PopTextWrapPos();
@@ -216,7 +216,7 @@ void App::drawUsagePanel() {
                 ImGui::BeginGroup();
                 ImGui::Dummy(ImVec2(0, d * 0.5f - ImGui::GetTextLineHeightWithSpacing() * 1.2f));
                 ImGui::PushFont(fontBold, 0.0f);
-                ImGui::TextUnformatted("Session de 5 h");
+                ImGui::TextUnformatted("Limite de 5 h");
                 ImGui::PopFont();
                 ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextColored(pal.dim, "%s", resetText(*five, expired).c_str());
@@ -224,7 +224,7 @@ void App::drawUsagePanel() {
                 statusBadge(*five, expired);
                 ImGui::EndGroup();
             } else {
-                std::string t = "Session de 5 h · " + resetText(*five, expired);
+                std::string t = "Limite de 5 h · " + resetText(*five, expired);
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(t.c_str()).x) * 0.5f));
                 ImGui::TextColored(pal.dim, "%s", t.c_str());
                 statusBadge(*five, expired);
@@ -252,7 +252,7 @@ void App::drawUsagePanel() {
             ImGui::PopStyleColor();
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort))
-                ImGui::SetTooltip("Actualiser (commande /usage : gratuite, sans quota consommé)");
+                ImGui::SetTooltip("Actualiser (commande /usage : gratuite, sans rien consommer du forfait)");
         }
         if (!usage_.history.empty() && ImGui::TreeNodeEx("Historique sur 24 h", ImGuiTreeNodeFlags_SpanAvailWidth)) {
             drawFiveHourHistory(usage_, nowT);
@@ -295,7 +295,7 @@ void App::drawUsagePanel() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", apiNow ? "Coût cumulé de la conversation au tarif API : les tours faits avec la clé\n"
                                              "sont réellement facturés (voir Crédits API ci-dessus)."
-                                           : "Le coût est l'équivalent au tarif API : avec un abonnement, c'est le quota\n"
+                                           : "Le coût est l'équivalent au tarif API : avec un abonnement, c'est le forfait\n"
                                              "ci-dessus qui est consommé, pas de l'argent.");
 
         // Liste de tâches de Claude (TodoWrite) : utile, gardée visible

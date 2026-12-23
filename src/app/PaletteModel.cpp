@@ -130,7 +130,7 @@ std::vector<Item> fallbacks(std::string_view query) {
     Item work;
     work.id = kDelegateId;
     work.label = "Confier ce travail";
-    work.detail = "formulaire « Déléguer » prérempli, non lancé";
+    work.detail = "formulaire « Confier un travail » prérempli, non lancé";
     return {ask, work};
 }
 

@@ -94,7 +94,7 @@ void App::drawQuickBar(OpenConversation& oc) {
         const bool danger = s.config.permissionMode == "bypassPermissions";
         const bool usable = modelUsable(s.config.model);
         std::string label = model;
-        if (!s.config.effort.empty()) label += " · effort " + effort;
+        if (!s.config.effort.empty()) label += " · réflexion " + effort;
         if (danger) label += " · ⚠ " + util::toLower(mode);
         else if (!s.config.permissionMode.empty() && s.config.permissionMode != "default") label += " · mode " + util::toLower(mode);
         const bool accounts = !hub_.book().accounts.empty();
@@ -109,7 +109,7 @@ void App::drawQuickBar(OpenConversation& oc) {
             ImGui::OpenPopup("##qsettingspop");
         if (optPanel_ == "puce" && ImGui::GetFrameCount() == 30) ImGui::OpenPopup("##qsettingspop");  // capture de test
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s\nModèle, effort de réflexion et mode de permission%s", label.c_str(),
+            ImGui::SetTooltip("%s\nModèle, niveau de réflexion et mode d'autorisation%s", label.c_str(),
                               usable ? "" : "\nCe modèle n'est pas inclus dans votre abonnement");
         if (ImGui::BeginPopup("##qsettingspop")) {
             if (ImGui::BeginMenu(("Modèle : " + (s.config.model.empty() ? std::string("par défaut") : model) + "###qmodel").c_str())) {
@@ -117,7 +117,7 @@ void App::drawQuickBar(OpenConversation& oc) {
                 if (drawModelPickerItems(&s, s.config.model, chosen)) s.setModel(chosen);
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu(("Effort : " + effort + "###qeffort").c_str())) {
+            if (ImGui::BeginMenu(("Réflexion : " + effort + "###qeffort").c_str())) {
                 for (auto& c : claude::effortChoices()) {
                     if (ImGui::Selectable(c.label, c.value == s.config.effort)) {
                         claude::SessionConfig cfg = s.config;
@@ -170,10 +170,10 @@ void App::drawQuickBar(OpenConversation& oc) {
         }
     }
     if (pendingBypass == s.localId) {
-        ImGui::OpenPopup("Confirmer le mode sans permissions");
+        ImGui::OpenPopup("Confirmer le mode « Tout autoriser »");
         pendingBypass.clear();
     }
-    if (ImGui::BeginPopupModal("Confirmer le mode sans permissions", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::BeginPopupModal("Confirmer le mode « Tout autoriser »", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextColored(pal.err, "Claude pourra exécuter n'importe quelle commande et modifier n'importe quel fichier");
         ImGui::TextColored(pal.err, "sans vous demander. À réserver aux environnements jetables.");
         if (ImGui::Button("Activer quand même")) {
@@ -202,7 +202,7 @@ void App::drawQuickBar(OpenConversation& oc) {
         if (ui::chip(label, oc.injectContext ? &pal.accent : &pal.dim)) oc.injectContext = !oc.injectContext;
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
-            ImGui::TextUnformatted("Mémoire du projet : notes, synthèses et récaps du dossier donnés à Claude au début\n"
+            ImGui::TextUnformatted("Mémoire du projet : notes, synthèses et résumés du dossier donnés à Claude au début\n"
                                    "de la conversation. Clic : activer / désactiver.");
             if (s.processRunning() || !s.claudeSessionId.empty())
                 ImGui::TextColored(pal.warn, "Session déjà démarrée : s'appliquera à une nouvelle session.");

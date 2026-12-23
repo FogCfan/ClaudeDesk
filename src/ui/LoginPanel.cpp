@@ -493,7 +493,7 @@ void App::drawLoginWindow() {
                  "barre du cockpit.", true);
             ImGui::Spacing();
             para("Tâches sans surveillance (orchestrations de nuit…) : dans un terminal, « claude setup-token » crée un "
-                 "jeton valable un an ; placez-le dans la variable d'environnement CLAUDE_CODE_OAUTH_TOKEN puis "
+                 "code de connexion valable un an ; placez-le dans la variable d'environnement CLAUDE_CODE_OAUTH_TOKEN puis "
                  "relancez ClaudeDesk.", true);
             ImGui::TreePop();
         }

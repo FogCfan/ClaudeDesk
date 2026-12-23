@@ -109,24 +109,24 @@ const std::vector<Choice>& modelChoices() {
 
 const std::vector<Choice>& effortChoices() {
     static const std::vector<Choice> v = {
-        {"", "Par défaut", "Effort choisi par Claude Code."},
+        {"", "Par défaut", "Réflexion choisie par Claude Code."},
         {"low", "Faible", "Réponses rapides, peu de réflexion. Pour les questions simples."},
         {"medium", "Moyen", "Équilibré."},
         {"high", "Élevé", "Plus de réflexion avant d'agir."},
         {"xhigh", "Très élevé", "Réflexion approfondie, plus lent et plus coûteux."},
-        {"max", "Maximum", "Effort maximal. Consomme beaucoup de quota."},
+        {"max", "Maximum", "Réflexion maximale. Consomme une grande part du forfait."},
     };
     return v;
 }
 
 const std::vector<Choice>& permissionModeChoices() {
     static const std::vector<Choice> v = {
-        {"default", "Normal", "Demande la permission avant chaque action sensible."},
+        {"default", "Normal", "Demande votre autorisation avant chaque action sensible."},
         {"acceptEdits", "Accepter les modifs", "Les modifications de fichiers sont acceptées sans demander."},
         {"auto", "Auto", "Claude décide seul de ce qui est sûr ; demande pour le reste."},
         {"plan", "Plan", "Lecture seule : Claude explore et propose un plan sans rien modifier."},
-        {"dontAsk", "Ne pas demander", "Tout ce qui demanderait une permission est refusé automatiquement."},
-        {"bypassPermissions", "Sans permissions", "DANGEREUX : tout est autorisé sans confirmation."},
+        {"dontAsk", "Ne pas demander", "Tout ce qui demanderait une autorisation est refusé automatiquement."},
+        {"bypassPermissions", "Tout autoriser", "DANGEREUX : tout est autorisé sans confirmation."},
     };
     return v;
 }

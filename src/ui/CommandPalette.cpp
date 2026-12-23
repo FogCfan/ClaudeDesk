@@ -194,8 +194,8 @@ void App::buildPaletteItems() {
              newConversation(nullptr);
              page_ = 0;
          }), "Ctrl+N", "discussion question chat", 90);
-    with(add(Kind::Action, "delegate", "Déléguer un travail", [this] { paletteDelegate({}); }), "",
-         "confier objectif agents lancer orchestration", 89);
+    with(add(Kind::Action, "delegate", "Confier un travail", [this] { paletteDelegate({}); }), "",
+         "déléguer délégation objectif agents lancer orchestration", 89);
     with(add(Kind::Action, "newProject", "Nouveau projet…", [this] { openNewProject_ = true; }), "", "créer dossier");
     with(add(Kind::Action, "import", "Importer…", [this] { openImport(); }), "", "reprendre claude.ai terminal archive zip");
     with(add(Kind::Action, "saveAll", "Tout enregistrer", [this] {
@@ -222,11 +222,11 @@ void App::buildPaletteItems() {
                [](OpenConversation& c) { c.session->interrupt(); });
     convAction("restart", "Redémarrer la session", "", "relancer", none,
                [](OpenConversation& c) { c.session->restart(); });
-    convAction("compact", "Compacter le contexte (/compact)", "", "résumer mémoire", none, [this](OpenConversation& c) {
+    convAction("compact", "Résumer le début de la discussion (/compact)", "", "compacter contexte mémoire", none, [this](OpenConversation& c) {
         c.draft = "/compact";
         sendDraft(c);
     });
-    convAction("recap", "Générer le récap", "Ctrl+Maj+R", "résumé", none,
+    convAction("recap", "Générer le résumé", "Ctrl+Maj+R", "récap récapitulatif", none,
                [this](OpenConversation& c) { requestRecap(c.session->localId); });
     convAction("copyLast", "Copier la dernière réponse", "Ctrl+Maj+C", "presse-papiers", none, [this](OpenConversation& c) {
         for (auto it = c.session->entries.rbegin(); it != c.session->entries.rend(); ++it)
@@ -251,13 +251,13 @@ void App::buildPaletteItems() {
     }
     for (const auto& ch : claude::effortChoices()) {
         const std::string value = ch.value;
-        Item& it = add(Kind::Action, "effort:" + value, std::string("Effort : ") + ch.label,
+        Item& it = add(Kind::Action, "effort:" + value, std::string("Réflexion : ") + ch.label,
                        onConv([value](OpenConversation& c) {
                            claude::SessionConfig cfg = c.session->config;
                            cfg.effort = value;
                            c.session->applyConfig(cfg);
                        }));
-        it.keywords = "changer réflexion";
+        it.keywords = "changer effort";
         it.blocked = none;
     }
     static const char* themes[] = {"sombre", "clair", "crépuscule"};
@@ -272,7 +272,7 @@ void App::buildPaletteItems() {
 
     // Sections de la Configuration (mêmes rangs que ConfigPanel.cpp)
     static const std::pair<const char*, const char*> sections[] = {
-        {"Modèle", "effort de réflexion style"},
+        {"Modèle", "réflexion effort style"},
         {"Mode", "permissions autorisations plan"},
         {"Outils", "autorisations mcp"},
         {"Instructions", "consignes permanentes prompt système"},

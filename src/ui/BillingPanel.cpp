@@ -53,7 +53,7 @@ void App::recordApiSpend(double usd) {
     apiLevelNotified_ = st.level;
     // L'orchestrateur s'arrête avant d'envoyer de nouvelles tâches (les tours en cours se terminent).
     if (blocking && orchRuns_.pauseAll(claude::AutoPause::Api,
-                                       "plafond de dépenses API atteint (" + st.reason + ") : voir le panneau Usage"))
+                                       "limite de dépenses API atteinte (" + st.reason + ") : voir le panneau Usage"))
         saveOrchestrations();
 }
 
@@ -64,7 +64,7 @@ bool App::apiSendAllowed(OpenConversation& oc, const std::string& text, const st
     if (st.level != claude::ApiLimitLevel::Reached) return true;
     if (!remember) {
         // Envoi automatique (orchestrateur) : pause, et la fenêtre explique pourquoi.
-        if (orchRuns_.pauseAll(claude::AutoPause::Api, "plafond de dépenses API atteint (" + st.reason + ")"))
+        if (orchRuns_.pauseAll(claude::AutoPause::Api, "limite de dépenses API atteinte (" + st.reason + ")"))
             saveOrchestrations();
     } else {
         apiPendingConv_ = oc.session->localId;
@@ -99,11 +99,11 @@ void App::drawBillingSwitch() {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", tip);
     };
     std::string subTip = "Abonnement Claude" + (auth_.planLabel().empty() ? std::string() : " (" + auth_.planLabel() + ")") +
-                         " : inclus dans le prix, limité par le quota de 5 h et hebdomadaire.\n"
+                         " : inclus dans le prix, avec une limite de 5 h et une limite par semaine.\n"
                          "La clé API de votre environnement est alors ignorée par ClaudeDesk.";
     std::string key = effectiveApiKey();
     std::string apiTip = "Clé API" + (key.empty() ? std::string(" (aucune enregistrée)") : " " + claude::maskApiKey(key)) +
-                         " : facturation à l'usage, sans quota de 5 h.\nCrédit et plafonds : panneau Usage.";
+                         " : facturation à l'usage, sans limite de 5 h.\nCrédit et limites : panneau Usage.";
     option("Abonnement", !api && !checking, claude::AuthMode::Subscription, subTip.c_str());
     ImGui::SameLine();
     option("Clé API", api && !checking, claude::AuthMode::ApiKey, apiTip.c_str());
@@ -211,7 +211,7 @@ void App::drawApiCreditSection() {
         } else {
             ImGui::TextUnformatted(label);
             ImGui::SameLine();
-            ImGui::TextDisabled("%s · aucun plafond", money(spent).c_str());
+            ImGui::TextDisabled("%s · aucune limite", money(spent).c_str());
         }
     };
     row("Aujourd'hui", L.spentToday(now), lim.daily, "##apiday");
@@ -219,13 +219,13 @@ void App::drawApiCreditSection() {
     if (st.level != claude::ApiLimitLevel::Ok)
         ui::badge(st.reason.c_str(), st.level == claude::ApiLimitLevel::Reached ? pal.err : pal.warn);
     if (apiOverrideActive()) {
-        ImGui::TextColored(pal.warn, "Plafonds ignorés jusqu'à minuit.");
+        ImGui::TextColored(pal.warn, "Limites ignorées jusqu'à minuit.");
         ImGui::SameLine();
         if (ui::chip("Les réactiver")) apiOverrideDay_ = 0;
     }
 
     // Réglages
-    if (ImGui::TreeNodeEx("Crédit et plafonds", ImGuiTreeNodeFlags_SpanAvailWidth |
+    if (ImGui::TreeNodeEx("Crédit et limites", ImGuiTreeNodeFlags_SpanAvailWidth |
                                                     (L.creditAmount <= 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0))) {
         ImGui::TextUnformatted("Solde du compte API");
         ImGui::SameLine();
@@ -259,13 +259,13 @@ void App::drawApiCreditSection() {
             ImGui::InputDouble(id, v, 0, 0, *v > 0 ? "%.2f $" : "aucun");
             *v = std::max(0.0, *v);
         };
-        capInput("Plafond par jour", "##capday", &lim.daily);
-        capInput("Plafond par mois", "##capmonth", &lim.monthly);
+        capInput("Limite par jour", "##capday", &lim.daily);
+        capInput("Limite par mois", "##capmonth", &lim.monthly);
         ImGui::TextUnformatted("Avertir à");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 8));
         ImGui::SliderInt("##alertpct", &lim.alertPct, 50, 100, "%d %%");
-        ui::checkboxWrapped("Au plafond, demander confirmation avant chaque envoi", &lim.block,
+        ui::checkboxWrapped("Limite atteinte : demander confirmation avant chaque envoi", &lim.block,
                             "Le message attend votre choix (envoyer quand même, passer à l'abonnement…) et\n"
                             "l'orchestrateur se met en pause. Décoché : simple avertissement.");
         ImGui::PushTextWrapPos(0.0f);
@@ -304,7 +304,7 @@ void App::drawApiLimitWindow() {
     ImGui::TextColored(pal.warn, "Limite de dépenses atteinte");
     ImGui::PopFont();
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + em * 32);
-    ImGui::TextUnformatted(st.reason.empty() ? "Plafond de dépenses API atteint." : st.reason.c_str());
+    ImGui::TextUnformatted(st.reason.empty() ? "Limite de dépenses API atteinte." : st.reason.c_str());
     ImGui::TextColored(pal.dim, "Avec une clé API, chaque message est facturé. Vous avez fixé cette limite pour ne pas la "
                                 "dépasser sans le savoir.");
     if (!apiPendingText_.empty())
@@ -336,7 +336,7 @@ void App::drawApiLimitWindow() {
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
     bool toSub = ImGui::Button("Passer à l'abonnement", ImVec2(0, em * 2));
     ImGui::PopStyleColor(2);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Utilise votre abonnement Claude (quota de 5 h) au lieu de la clé API.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Utilise votre abonnement Claude (limite de 5 h) au lieu de la clé API.");
     if (toSub) {
         setAuthMode(claude::AuthMode::Subscription);
         // Le processus de la conversation tourne encore avec la clé : il repart (--resume) avec l'abonnement.
@@ -353,8 +353,8 @@ void App::drawApiLimitWindow() {
         resumeOrch();
         open = false;
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ignore les plafonds jusqu'à minuit (le crédit continue d'être suivi).");
-    if (ui::chip("Modifier les plafonds…")) {
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ignore les limites jusqu'à minuit (le crédit continue d'être suivi).");
+    if (ui::chip("Modifier les limites…")) {
         showUsage_ = true;
         ImGui::SetWindowFocus("Usage");
     }

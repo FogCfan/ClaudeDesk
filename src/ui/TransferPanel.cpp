@@ -508,7 +508,7 @@ void App::drawTransferWindow() {
                               plural(p.projectCount, "fichier", "fichiers") + " · " + humanBytes(p.projectBytes));
             if (p.workCount) row("Travail", plural(p.workCount, "fichier", "fichiers") + " · " + humanBytes(p.workBytes));
             if (p.agentCount) {
-                row("Agents", plural(p.agentCount, "fichier", "fichiers") + " dans leurs worktrees");
+                row("Agents", plural(p.agentCount, "fichier", "fichiers") + " dans leurs copies de travail");
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Fichiers modifiés dans <dossier>.agents/<agent> (isolation des agents), peut-être pas "
                                       "encore intégrés.");

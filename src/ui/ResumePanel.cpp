@@ -865,7 +865,7 @@ void App::drawResumeSources() {
                 if (p->name != "Divers") rec(p.get());
             ImGui::EndCombo();
         }
-        dim(nChat ? "Les discussions de cet ordinateur se reprennent telles quelles ; celles de claude.ai, par « Repartir du récap »."
+        dim(nChat ? "Les discussions de cet ordinateur se reprennent telles quelles ; celles de claude.ai, par « Repartir du résumé »."
                   : "Votre prochain message reprend la discussion exactement là où elle s'était arrêtée.");
     }
     ImGui::EndDisabled();
@@ -935,7 +935,7 @@ void App::drawResumeHistory() {
     } else if (r.prepared) {
         const size_t readable = r.transcripts.size();
         if (readable)
-            ImGui::TextWrapped("À prévoir : %s et la rédaction finale, soit environ %s jetons lus, pris sur votre quota Claude.",
+            ImGui::TextWrapped("À prévoir : %s et la rédaction finale, soit environ %s jetons lus, pris sur votre forfait Claude.",
                                count(readable, "discussion à résumer", "discussions à résumer").c_str(),
                                util::humanTokens((int64_t)((double)r.chars / 3.3) + (int64_t)readable * 700 + 20000).c_str());
         else

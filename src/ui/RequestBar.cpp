@@ -385,8 +385,8 @@ void App::drawRunQuestion(const std::string& id) {
         submit = true;
     ui::sameLineIfFits(ImGui::CalcTextSize(util::shortcutText("Ctrl+Entrée").c_str()).x);
     ImGui::TextDisabled("%s", util::shortcutText("Ctrl+Entrée").c_str());
-    ui::sameLineIfFits(ui::buttonWidth("Laisse-le décider"));
-    if (ImGui::Button("Laisse-le décider"))
+    ui::sameLineIfFits(ui::buttonWidth("Laissez-le décider"));
+    if (ImGui::Button("Laissez-le décider"))
         send("Je te laisse décider : choisis l'option la plus prudente (ou celle que tu recommandes), justifie-la en "
              "une phrase, et continue.");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("L'orchestrateur tranche lui-même et continue.");

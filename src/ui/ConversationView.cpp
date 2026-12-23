@@ -205,7 +205,7 @@ void App::drawConversationArea() {
             }
             bool closeOthers = false;
             if (ImGui::BeginPopupContextItem(("##tabctx" + s.localId).c_str())) {
-                if (ImGui::MenuItem("Générer le récap")) requestRecap(s.localId);
+                if (ImGui::MenuItem("Générer le résumé")) requestRecap(s.localId);
                 if (ImGui::MenuItem("Exporter en Markdown")) exportMarkdown(oc);
                 if (ImGui::MenuItem("Redémarrer la session")) s.restart();
                 ImGui::Separator();
@@ -390,7 +390,7 @@ void App::drawConversation(OpenConversation& oc) {
         bool restarting = restartPending(s.localId);
         bool busy = s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
         const char* searchLabel = oc.showSearch ? "Rechercher ×###search" : "Rechercher###search";
-        const char* moreLabel = recapRunning ? "Récap…###convmore" : restarting ? "↻ Repart…###convmore" : "…###convmore";
+        const char* moreLabel = recapRunning ? "Résumé…###convmore" : restarting ? "↻ Repart…###convmore" : "…###convmore";
         const int results = settings_.artifactPreviews ? (int)conversationArtifacts(oc).size() : 0;
         const std::string resultsLabel = "Résultats (" + std::to_string(results) + ")###results";
         float sp = ImGui::GetStyle().ItemSpacing.x * 0.5f;
@@ -423,20 +423,20 @@ void App::drawConversation(OpenConversation& oc) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Filtrer les messages de la conversation");
         ImGui::SameLine();
         if (ui::chip(moreLabel, &pal2.dim)) ImGui::OpenPopup("##convmorepop");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Récap, repartir du récap, exporter");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Résumé, repartir du résumé, exporter");
         ImGui::PopStyleVar();
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImGui::GetStyle().ItemSpacing);
         if (ImGui::BeginPopup("##convmorepop")) {
-            if (ImGui::MenuItem(recapRunning ? "Récap en cours…" : "Générer le récap", util::shortcutText("Ctrl+Maj+R").c_str(), false, !recapRunning))
+            if (ImGui::MenuItem(recapRunning ? "Résumé en cours…" : "Générer le résumé", util::shortcutText("Ctrl+Maj+R").c_str(), false, !recapRunning))
                 requestRecap(s.localId);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Résume cette conversation : le récap est gardé et donné aux NOUVELLES conversations du\n"
+                ImGui::SetTooltip("Résume cette conversation : le résumé est gardé et donné aux NOUVELLES conversations du\n"
                                   "même dossier. Celle-ci continue telle quelle.%s",
-                                  oc.meta.recapTime > 0 ? ("\nDernier récap : " + util::humanDate(oc.meta.recapTime)).c_str() : "");
-            if (ImGui::MenuItem("↻ Repartir du récap", nullptr, false, !restarting && !busy)) restartFromRecap(s.localId);
+                                  oc.meta.recapTime > 0 ? ("\nDernier résumé : " + util::humanDate(oc.meta.recapTime)).c_str() : "");
+            if (ImGui::MenuItem("↻ Repartir du résumé", nullptr, false, !restarting && !busy)) restartFromRecap(s.localId);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Remet le contexte à zéro. Une conversation neuve reçoit le récap de celle-ci (mêmes\n"
-                                  "modèle, effort et mode) ; celle-ci devient une session précédente.%s",
+                ImGui::SetTooltip("Remet le contexte à zéro. Une conversation neuve reçoit le résumé de celle-ci (mêmes\n"
+                                  "modèle, réflexion et mode) ; celle-ci devient une session précédente.%s",
                                   busy ? "\n\nDisponible à la fin du tour en cours." : "");
             if (ImGui::MenuItem("Exporter en Markdown")) exportMarkdown(oc);
             ImGui::EndPopup();
@@ -682,7 +682,7 @@ void App::drawConversation(OpenConversation& oc) {
             ImGui::TextDisabled("Rangée dans : %s", f->displayPath().c_str());
             if (oc.injectContext) {
                 std::string ctx = workspace_.buildContext(f, s.localId);
-                ImGui::TextDisabled("Mémoire du projet injectée : %s caractères (notes, synthèses et récaps du dossier).",
+                ImGui::TextDisabled("Mémoire du projet injectée : %s caractères (notes, synthèses et résumés du dossier).",
                                     util::humanTokens((int64_t)ctx.size()).c_str());
             }
         }
@@ -1077,7 +1077,7 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
             std::string params;
             if (!d.delegations.empty() && (!d.delegations[0].model.empty() || !d.delegations[0].effort.empty()))
                 params = (d.delegations[0].model.empty() ? std::string("modèle par défaut") : d.delegations[0].model) +
-                         (d.delegations[0].effort.empty() ? "" : " · effort " + d.delegations[0].effort);
+                         (d.delegations[0].effort.empty() ? "" : " · réflexion " + d.delegations[0].effort);
             ImGui::Dummy(ImVec2(0, 2));
             Card card(width - 8, pal.cardBg, true, pal.link);
             ImGui::TextColored(pal.link, "→ Tâche confiée à");
@@ -1162,7 +1162,7 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
             ImGui::Dummy(ImVec2(0, 2));
             Card card(width - 8, ImVec4(pal.link.x, pal.link.y, pal.link.z, 0.06f), true, pal.link);
             ImGui::PushFont(fontBold, 0.0f);
-            ImGui::TextColored(pal.link, "⏸ Pause jusqu'à la prochaine session de 5 h");
+            ImGui::TextColored(pal.link, "⏸ Pause jusqu'à la réinitialisation de la limite de 5 h");
             ImGui::PopFont();
             ImGui::SameLine();
             ImGui::TextDisabled("— reprise automatique");

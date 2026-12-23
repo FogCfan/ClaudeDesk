@@ -52,7 +52,7 @@ bool reviewerCombo(const char* label, std::string& reviewer) {
 std::string escalationText(const std::vector<claude::EscalationStep>& chain) {
     std::string s;
     for (auto& e : chain) {
-        std::string step = e.isReplan() ? "redécoupage par le cerveau"
+        std::string step = e.isReplan() ? "redécoupage par l'orchestrateur"
                                         : (e.isLocal() ? std::string("local") : e.model) + " ×" + std::to_string(e.attempts);
         s += (s.empty() ? "" : " → ") + step;
     }
@@ -165,7 +165,7 @@ void App::drawPilotageBody(int64_t nowT) {
             ImGui::SameLine();
             ImGui::TextColored(pal.err, "│");
             ImGui::SameLine(0, 2);
-            ImGui::TextDisabled("plafond %s (tâches %s)", pts(d.ceiling).c_str(), pts(d.workerCeiling).c_str());
+            ImGui::TextDisabled("limite %s (tâches %s)", pts(d.ceiling).c_str(), pts(d.workerCeiling).c_str());
             if (d.horizonEnd > nowT) {
                 ImGui::SameLine();
                 ImGui::TextDisabled("· fin de l'horizon dans %s", util::humanDuration(d.horizonEnd - nowT).c_str());
@@ -230,7 +230,7 @@ void App::drawPilotageBody(int64_t nowT) {
             st = t.failed ? "✗ échec" : "✓ réussie";
             col = t.failed ? pal.err : pal.ok;
         } else if (t.waitingQuota) {
-            st = "⏸ attend le quota";
+            st = "⏸ attend le forfait";
             col = pal.warn;
         } else if (t.viaLocal && localRt_ && localRt_->lane->has(t.localId)) {
             st = (t.verifying ? "vérification de " + t.model + " : " : std::string()) + localRt_->lane->status(t.localId);
@@ -246,10 +246,10 @@ void App::drawPilotageBody(int64_t nowT) {
         ImGui::SameLine();
         ImGui::TextColored(col, "%s", st.c_str());
         if (ImGui::IsItemHovered() && !t.localRouting.empty())
-            ImGui::SetTooltip("Routage : %s%s%s", t.localRouting.c_str(), t.lastFailure.empty() ? "" : "\n\nDernier échec :\n",
+            ImGui::SetTooltip("Répartition : %s%s%s", t.localRouting.c_str(), t.lastFailure.empty() ? "" : "\n\nDernier échec :\n",
                               util::truncateUtf8(t.lastFailure, 800).c_str());
     }
-    if (!any) ImGui::TextDisabled("Aucune tâche typée pour l'instant : le cerveau les émet avec @@TACHE_LOCALE.");
+    if (!any) ImGui::TextDisabled("Aucune tâche typée pour l'instant : l'orchestrateur les émet avec @@TACHE_LOCALE.");
 
     if (o.state == claude::OrchState::Finished) {
         ImGui::Spacing();
@@ -291,7 +291,7 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
         ImGui::SetNextItemWidth(w);
         ImGui::SliderInt("Réflexion par requête", &llm.thinkingBudget, 0, 16000, llm.thinkingBudget == 0 ? "désactivée" : "%d jetons");
         ImGui::SameLine();
-        ui::helpMarker("Sans plafond, Qwen remplit son contexte de réflexion (mesuré dans le benchmark) : 8 000 jetons\n"
+        ui::helpMarker("Sans limite, Qwen remplit son contexte de réflexion (mesuré dans le benchmark) : 8 000 jetons\n"
                        "laissent la place d'écrire le code.");
     }
 
@@ -368,7 +368,7 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
         if (show("target")) {
             int target = (int)std::lround(p.targetUsagePct);
             ImGui::SetNextItemWidth(w);
-            if (ImGui::SliderInt("Plafond visé", &target, 20, 100, "%d %% de la fenêtre de 5 h")) {
+            if (ImGui::SliderInt("Usage visé", &target, 20, 100, "%d %% de la limite de 5 h")) {
                 p.targetUsagePct = target;
                 o.changed = true;
             }
@@ -396,7 +396,7 @@ void App::drawLocalModesSettings(const std::function<bool(const char*)>& show) {
             o.changed = true;
         }
         ImGui::SetNextItemWidth(w);
-        if (show("reserve") && ImGui::SliderFloat("Réserve du cerveau", &reserve, 0, 20, "%.0f points")) {
+        if (show("reserve") && ImGui::SliderFloat("Réserve de l'orchestrateur", &reserve, 0, 20, "%.0f points")) {
             p.orchestratorReservePct = reserve;
             o.changed = true;
         }

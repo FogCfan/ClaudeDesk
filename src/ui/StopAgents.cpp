@@ -222,7 +222,7 @@ void App::drawStopAgentsItems(bool shownOnly) {
     if (ImGui::MenuItem("Laisser finir, puis s'arrêter", nullptr, false, w.any() || w.orchRunning))
         stopAgents(AgentStop::Finish, false, shownOnly);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Chaque agent termine sa tâche en cours (comptes rendus et intégration relevés) ;\n"
+        ImGui::SetTooltip("Chaque agent termine sa tâche en cours (comptes rendus et fusion relevés) ;\n"
                           "aucune nouvelle tâche ne part. L'orchestration reste en pause : « Reprendre » continue.");
     if (ImGui::MenuItem("Suspendre (reprendre plus tard)", nullptr, false, w.any() || w.orchRunning))
         stopAgents(AgentStop::Save, false, shownOnly);
@@ -425,7 +425,7 @@ void App::drawQuitDialog() {
         chosen = AgentStop::Interrupt, pick = true;
     if (choice("##fond", "Fermer et laisser les agents finir en arrière-plan",
                "La fenêtre se ferme, ClaudeDesk reste actif sans fenêtre : chaque agent termine sa tâche en cours "
-               "(compte rendu, intégration), rien de nouveau ne part, puis ClaudeDesk se ferme. Le relancer rouvre la "
+               "(compte rendu, fusion), rien de nouveau ne part, puis ClaudeDesk se ferme. Le relancer rouvre la "
                "fenêtre.",
                pal.ok))
         chosen = AgentStop::Finish, pick = true;

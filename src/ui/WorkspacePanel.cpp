@@ -214,7 +214,7 @@ void App::drawProjectsBody() {
         ImGui::EndTooltip();
     }
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##filter", "Filtrer (titre, récap, fichier)…", &treeFilter_);
+    ImGui::InputTextWithHint("##filter", "Filtrer (titre, résumé, fichier)…", &treeFilter_);
 
     // « Reprendre » et « Détails » sous l'arbre quand quelque chose est sélectionné et que l'Inspecteur est fermé
     const bool footer = !showInspector_ && !(selectedConv_.empty() && selectedFolder_.empty() && selectedFile_.empty());
@@ -331,7 +331,7 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
             ImGui::TextUnformatted(util::truncateUtf8(m.recap, 600).c_str());
             ImGui::PopTextWrapPos();
         } else {
-            ImGui::TextDisabled("Pas encore de récap (clic droit › Générer le récap).");
+            ImGui::TextDisabled("Pas encore de résumé (clic droit › Générer le résumé).");
         }
         ImGui::EndTooltip();
     }
@@ -368,7 +368,7 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
             renameIsFolder_ = false;
             renameBuffer_ = m.title;
         }
-        if (ImGui::MenuItem("Générer le récap")) requestRecap(m.id);
+        if (ImGui::MenuItem("Générer le résumé")) requestRecap(m.id);
         if (ImGui::BeginMenu("Statut")) {
             for (const char* st : {"", "idea", "active", "blocked", "done"}) {
                 if (ImGui::MenuItem(*st ? ws::statusLabel(st) : "Aucun", nullptr, m.status == st)) {
@@ -864,7 +864,7 @@ void App::drawFolderNode(ws::Folder* f) {
             workspace_.saveFolderMeta(f);
             sessionRoutes_.clear();  // décisions de routage à refaire au prochain démarrage des conversations
             toast(f->confidential ? "Projet confidentiel : seulement Claude, les comptes locaux et ceux de confiance."
-                                  : "Projet ouvert à tous les comptes d'IA selon la politique de routage.");
+                                  : "Projet ouvert à tous les comptes d'IA selon la politique de répartition.");
         }
         if (f->isProject && ImGui::IsItemHovered())
             ImGui::SetTooltip("Ses conversations et agents ne partent jamais vers une offre gratuite qui peut entraîner ses "
@@ -892,7 +892,7 @@ void App::drawFolderNode(ws::Folder* f) {
             renameBuffer_ = f->name;
         }
         if (ImGui::MenuItem("Générer la synthèse du dossier")) requestFolderRecap(f);
-        if (ImGui::MenuItem("Récaps manquants des conversations")) {
+        if (ImGui::MenuItem("Résumés manquants des conversations")) {
             std::function<void(ws::Folder*)> rec = [&](ws::Folder* x) {
                 for (auto& c : x->conversations)
                     if (c.recap.empty() || c.recapTime < c.updated - 60) requestRecap(c.id);
@@ -1051,7 +1051,7 @@ void App::drawSelectionBar() {
         }
     }
     if (ui::chip("Détails ▸", &pal.dim)) showInspector_ = true;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspecteur : notes, mémoire, récap ou contenu de la sélection");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspecteur : notes, mémoire, résumé ou contenu de la sélection");
 }
 
 void App::drawInspector() {
@@ -1130,27 +1130,27 @@ void App::drawInspector() {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Rouvre la conversation : votre prochain message reprend la session Claude Code\n"
                                   "avec tout son historique.");
-            ui::sameLineIfFits(ui::buttonWidth("↻ Repartir du récap"));
+            ui::sameLineIfFits(ui::buttonWidth("↻ Repartir du résumé"));
             ImGui::BeginDisabled(restartPending(m->id));
-            if (ui::chip("↻ Repartir du récap", &pal.dim)) {
+            if (ui::chip("↻ Repartir du résumé", &pal.dim)) {
                 std::string id = m->id;  // `m` peut être invalidé par l'ouverture
                 if (openConversation(id, false)) restartFromRecap(id);
             }
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Remet le contexte à zéro : une conversation neuve reçoit le récap de celle-ci, avec les\n"
+                ImGui::SetTooltip("Remet le contexte à zéro : une conversation neuve reçoit le résumé de celle-ci, avec les\n"
                                   "mêmes réglages. Plus léger que tout l'historique.");
-            ImGui::SeparatorText("Récap");
+            ImGui::SeparatorText("Résumé");
             bool generating = false;
             for (auto& j : jobs_)
                 if (j->target == m->id) generating = true;
             if (generating) {
                 ui::spinner((float)now_, pal.accent);
                 ImGui::SameLine();
-                ImGui::TextDisabled("Génération du récap…");
+                ImGui::TextDisabled("Génération du résumé…");
             } else if (m->recap.empty()) {
-                ImGui::TextDisabled("Pas encore de récap.");
-                if (ui::chip("Générer le récap", &pal.link)) requestRecap(m->id);
+                ImGui::TextDisabled("Pas encore de résumé.");
+                if (ui::chip("Générer le résumé", &pal.link)) requestRecap(m->id);
             } else {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextDisabled("%s", util::humanDate(m->recapTime).c_str());
@@ -1168,7 +1168,7 @@ void App::drawInspector() {
         ws::Folder* f = workspace_.findFolderByPath(util::pathFromUtf8(selectedFolder_));
         if (!f) {
             ImGui::TextWrapped("Sélectionnez un projet, un thème, une conversation ou un fichier dans le panneau Projets "
-                               "pour voir ses notes, sa synthèse, son récap ou son contenu.");
+                               "pour voir ses notes, sa synthèse, son résumé ou son contenu.");
             ImGui::End();
             return;
         }
@@ -1192,14 +1192,14 @@ void App::drawInspector() {
         if (ui::chip("Synthèse du dossier", &pal.dim)) requestFolderRecap(f);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Génère d'abord le récap des conversations qui n'en ont pas (ou dont le récap est\n"
-                              "dépassé), puis synthétise tous les récaps du dossier (et sous-dossiers).\n"
+            ImGui::SetTooltip("Génère d'abord le résumé des conversations qui n'en ont pas (ou dont le résumé est\n"
+                              "dépassé), puis synthétise tous les résumés du dossier (et sous-dossiers).\n"
                               "La synthèse est injectée dans le contexte des nouvelles conversations.");
         if (synRunning) {
             ui::spinner((float)now_, ui::palette().accent);
             ImGui::SameLine();
             if (syn)
-                ImGui::TextDisabled("Synthèse en préparation : récaps %d / %d…",
+                ImGui::TextDisabled("Synthèse en préparation : résumés %d / %d…",
                                     syn->total - (int)syn->toStart.size() - (int)syn->running.size(), syn->total);
             else
                 ImGui::TextDisabled("Synthèse en cours…");
@@ -1212,7 +1212,7 @@ void App::drawInspector() {
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Chaque thème du projet devient un agent ; une conversation « Orchestrateur »\n"
-                                  "leur délègue le travail et vérifie, jusqu'à atteindre l'objectif.");
+                                  "leur confie le travail et vérifie, jusqu'à atteindre l'objectif.");
         }
         if (f->isProject && f->name != "Divers") {
             ImGui::SeparatorText("Type de projet");

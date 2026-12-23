@@ -95,7 +95,7 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Interrompre", "Échap", false, busy)) s->interrupt();
         if (ImGui::MenuItem("Redémarrer la session")) s->restart();
         ImGui::Separator();
-        if (ImGui::MenuItem("Compacter le contexte (/compact)")) {
+        if (ImGui::MenuItem("Résumer le début de la discussion (/compact)")) {
             oc->draft = "/compact";
             sendDraft(*oc);
         }
@@ -103,7 +103,7 @@ void App::drawMenuBar() {
             oc->draft = "/context";
             sendDraft(*oc);
         }
-        if (ImGui::MenuItem("Générer le récap", util::shortcutText("Ctrl+Maj+R").c_str())) requestRecap(s->localId);
+        if (ImGui::MenuItem("Générer le résumé", util::shortcutText("Ctrl+Maj+R").c_str())) requestRecap(s->localId);
         if (ImGui::MenuItem("Copier la dernière réponse", util::shortcutText("Ctrl+Maj+C").c_str())) {
             for (auto it = s->entries.rbegin(); it != s->entries.rend(); ++it)
                 if (it->kind == claude::EntryKind::Assistant && it->parentToolUseId.empty()) {
@@ -228,7 +228,7 @@ void App::drawMenuBar() {
         }
         ImGui::EndGroup();
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Session de 5 h : %s utilisés%s\nClic : panneau Usage", buf,
+            ImGui::SetTooltip("Limite de 5 h : %s utilisés%s\nClic : panneau Usage", buf,
                               w->resetsAt > util::nowUnix()
                                   ? (" · repart à 0 dans " + util::humanDuration(w->resetsAt - util::nowUnix())).c_str()
                                   : "");
@@ -544,7 +544,7 @@ void App::drawStatusBar() {
                 std::string model = claude::modelDisplayName(!s.activeModel.empty() ? s.activeModel : s.config.model);
                 ImGui::TextUnformatted(model.c_str());
                 for (auto& c : claude::effortChoices())
-                    if (!s.config.effort.empty() && c.value == s.config.effort) ImGui::TextDisabled("effort %s", util::toLower(c.label).c_str());
+                    if (!s.config.effort.empty() && c.value == s.config.effort) ImGui::TextDisabled("réflexion %s", util::toLower(c.label).c_str());
                 for (auto& c : claude::permissionModeChoices())
                     if (c.value == s.config.permissionMode) ImGui::TextDisabled("mode %s", util::toLower(c.label).c_str());
                 ImGui::Separator();
@@ -584,8 +584,8 @@ void App::drawStatusBar() {
                     label = "❓ L'orchestrateur vous pose une question";
                 else
                     label = std::string("Orchestrateur : ") +
-                            (e->brainPaused() ? "en pause jusqu'à la prochaine session" : claude::orchStateLabel(e->state)) +
-                            " · cycle " + std::to_string(e->cycle);
+                            (e->brainPaused() ? "en pause jusqu'à la réinitialisation" : claude::orchStateLabel(e->state)) +
+                            " · étape " + std::to_string(e->cycle);
                 ImGui::PushStyleColor(ImGuiCol_Text, c);
                 if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_None, ImGui::CalcTextSize(label.c_str()))) {
                     if (s && question) orchShow(s->id, false);
@@ -671,7 +671,7 @@ void App::drawShortcutTables() {
                               {"Ctrl+L", "Aller à l'éditeur"},
                               {"Ctrl+Maj+M", "Dicter dans le champ actif"},
                               {"Ctrl+Maj+C", "Copier la dernière réponse"},
-                              {"Ctrl+Maj+R", "Générer le récap"},
+                              {"Ctrl+Maj+R", "Générer le résumé"},
                               {"Alt+A / Alt+T / Alt+R", "Autoriser / toujours / refuser"}});
     section("Pages", {{"Ctrl+1", "Cockpit (page principale)"},
                       {"Ctrl+2", "Tableau de bord des conversations"},

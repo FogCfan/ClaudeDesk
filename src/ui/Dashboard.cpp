@@ -156,7 +156,7 @@ void App::drawPageSwitch() {
         if (question) ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) {
             const std::string count = active > 1 ? "\n" + std::to_string(active) + " orchestrations actives" : "";
-            ImGui::SetTooltip("Le chef de projet automatique et son équipe d'agents (%s)\n"
+            ImGui::SetTooltip("L'orchestrateur et son équipe d'agents (%s)\n"
                               "● = l'orchestration avance   ❓ = elle attend votre réponse%s",
                               util::shortcutText("Ctrl+3").c_str(), count.c_str());
         }
@@ -181,7 +181,7 @@ void App::drawPageSwitch() {
         al += "###accountspage";
         if (pageButton(al.c_str(), page_ == 4, "page4")) page_ = 4;
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Comptes d'IA (Claude, gratuits, locaux, payants), budgets, abonnements et routage "
+            ImGui::SetTooltip("Comptes d'IA (Claude, gratuits, locaux, payants), budgets, abonnements et répartition "
                               "automatique des tâches (%s)%s",
                               util::shortcutText("Ctrl+5").c_str(), down ? "\n◌ = comptes en pause ou à compléter" : "");
     }
@@ -440,7 +440,7 @@ void App::drawDashboard(bool detached) {
         const std::string line = sinceLabel(dashSince_, util::nowUnix()) + " : " + news;
         dimWrapped(line);
         // Boutons à la suite du texte s'il tient sur la ligne avec eux.
-        const float buttons = ui::buttonWidth("Voir") + ui::buttonWidth("Masquer") + ui::buttonWidth("Déléguer") + fs * 2;
+        const float buttons = ui::buttonWidth("Voir") + ui::buttonWidth("Masquer") + ui::buttonWidth("Confier") + fs * 2;
         if (ImGui::CalcTextSize(line.c_str()).x + buttons < ImGui::GetContentRegionAvail().x) ImGui::SameLine(0, fs);
         if (ui::chip(dashFeed_ ? "Fermer l'activité" : "Voir", &pal.link)) dashFeed_ = !dashFeed_;
         ImGui::SameLine();
@@ -450,10 +450,10 @@ void App::drawDashboard(bool detached) {
         }
     } else if (ui::chip(dashFeed_ ? "Fermer l'activité" : "Activité", &pal.dim))
         dashFeed_ = !dashFeed_;
-    ui::sameLineIfFits(ui::buttonWidth("Déléguer"));
+    ui::sameLineIfFits(ui::buttonWidth("Confier"));
     const bool mainAction = !dashQueue_.has(dashQueue_.selected());  // un seul bouton plein à la fois
     if (mainAction) ui::pushAccentButton();
-    if (ImGui::Button("Déléguer")) {
+    if (ImGui::Button("Confier")) {
         openDelegateForm(detached, works);
     }
     if (mainAction) ui::popAccentButton();
