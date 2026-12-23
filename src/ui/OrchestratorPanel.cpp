@@ -504,16 +504,29 @@ void App::showOrchestrator(const std::string& project) {
 
 bool App::loadOrchestrator(ws::Folder* project) {
     if (!project || !project->isProject) return false;
-    if (orch_ && orch_->running()) return false;
     const std::string path = util::pathToUtf8(project->path);
-    bool pausedForAuth = false;  // gardé quand le même projet est relu : il reprendra après la reconnexion
-    if (orch_) {  // relue du disque, même pour le même projet
+    claude::OrchRun* old = orchRuns_.find(path);
+    if (orch_ && orch_->running()) return false;
+    if (old && path != orchProject_ && old->active()) {  // chargée et au travail : la mémoire fait foi
+        showOrchestrator(path);
+        return true;
+    }
+    if (claude::OrchRun* shown = shownRun()) {
         saveOrchestrator();
-        if (const claude::OrchRun* old = shownRun(); old && old->project == path) pausedForAuth = old->pausedForAuth;
-        orchRuns_.requestRemove(orchProject_);
+        if (!shown->retained()) orchRuns_.requestRemove(shown->project);
+    }
+    // Relue du disque, même pour le même projet ; ce que l'application sait d'elle est gardé.
+    claude::OrchRun keep;
+    if ((old = orchRuns_.find(path))) {
+        keep.pausedForAuth = old->pausedForAuth, keep.pausedForApi = old->pausedForApi;
+        keep.resumeWanted = old->resumeWanted, keep.engaged = old->engaged, keep.prevState = old->prevState;
+        keep.autoReason = old->autoReason, keep.resumeNote = old->resumeNote;
+        orchRuns_.requestRemove(path);
     }
     claude::OrchRun& run = orchRuns_.add(path);
-    run.pausedForAuth = pausedForAuth;
+    run.pausedForAuth = keep.pausedForAuth, run.pausedForApi = keep.pausedForApi;
+    run.resumeWanted = keep.resumeWanted, run.engaged = keep.engaged, run.prevState = keep.prevState;
+    run.autoReason = keep.autoReason, run.resumeNote = keep.resumeNote;
     showOrchestrator(path);
     std::string txt;
     if (util::readFile(project->path / kOrchFile, txt)) {
@@ -588,24 +601,61 @@ void App::saveOrchestrator(claude::OrchRun& run) {
     run.lastSave = now_;
 }
 
+void App::saveOrchestrations() {
+    saveOrchestrator();
+    for (claude::OrchRun* run : orchRuns_.all())
+        if (run->project != orchProject_ && run->engine.changed) saveOrchestrator(*run);
+}
+
+void App::syncOpenOrchestrations() {
+    if (!orchRestored_) return;  // une image peut être dessinée avant le rechargement : la liste serait effacée
+    std::vector<std::string> open = orchRuns_.openList();
+    if (open == settings_.openOrchestrations) return;
+    settings_.openOrchestrations = std::move(open);
+    settings_.save(settingsPath_);
+}
+
 bool App::orchestratorStart() {
     if (!orch_) return false;
-    AppOrchHost h(*this, *shownRun());
+    claude::OrchRun& run = *shownRun();
+    if (const claude::OrchRun* busy = orchRuns_.otherRunning(run.project)) {
+        const ws::Folder* f = orchFolder(*busy);
+        toast("Une orchestration travaille déjà : " + (f ? f->name : busy->project) + ".", true);
+        return false;
+    }
+    AppOrchHost h(*this, run);
     bool ok = orch_->start(h);
+    if (ok) run.cancelAuto(), run.engaged = true;
     saveOrchestrator();
+    syncOpenOrchestrations();
     return ok;
 }
 
 void App::orchestratorResume() {
-    if (!orch_) return;
-    AppOrchHost h(*this, *shownRun());
-    orch_->resume(h);
-    saveOrchestrator();
+    if (claude::OrchRun* run = shownRun()) orchestratorResume(*run);
 }
 
-void App::autoApproveAgents(OpenConversation* only) {
+// Une seule au travail à la fois : la reprise est refusée tant qu'une autre travaille, et celle qui repart est affichée.
+void App::orchestratorResume(claude::OrchRun& run) {
+    if (const claude::OrchRun* busy = orchRuns_.otherRunning(run.project)) {
+        const ws::Folder* f = orchFolder(*busy);
+        toast("Une orchestration travaille déjà : " + (f ? f->name : busy->project) + ".", true);
+        return;
+    }
+    AppOrchHost h(*this, run);
+    run.cancelAuto();
+    run.engine.resume(h);
+    if (run.engine.running()) {
+        run.engaged = true;
+        showOrchestrator(run.project);
+    }
+    saveOrchestrator(run);
+    syncOpenOrchestrations();
+}
+
+void App::autoApproveAgents(OpenConversation* only, claude::OrchRun* run) {
     // Une demande reste rattachée à l'orchestration de l'agent qui la pose.
-    claude::OrchRun* run = only ? orchRunOf(only->session->localId) : nullptr;
+    if (only) run = orchRunOf(only->session->localId);
     if (!run) run = shownRun();  // discussion avec un agent, hors de toute tâche
     if (!run) return;
     claude::Orchestrator& o = run->engine;
@@ -715,15 +765,23 @@ void App::orchestratorInterruptAgent(const std::string& project, const std::stri
     saveOrchestrator(*run);
 }
 
-void App::orchestratorStopAgents(AgentStop mode, bool closing) {
-    if (!orch_) return;
-    AppOrchHost h(*this, *shownRun());
-    switch (mode) {
-        case AgentStop::Interrupt: orch_->interruptAll(h); break;
-        case AgentStop::Finish: orch_->finishThenPause(h); break;
-        case AgentStop::Save: orch_->suspend(h, closing); break;
+void App::orchestratorStopAgents(AgentStop mode, bool closing, bool shownOnly) {
+    std::vector<claude::OrchRun*> targets = orchRuns_.stopTargets();
+    if (shownOnly) {
+        targets.clear();
+        if (claude::OrchRun* run = shownRun()) targets.push_back(run);
     }
-    saveOrchestrator();
+    for (claude::OrchRun* run : targets) {
+        AppOrchHost h(*this, *run);
+        run->cancelAuto();  // l'humain décide : plus de reprise d'office
+        switch (mode) {
+            case AgentStop::Interrupt: run->engine.interruptAll(h); break;
+            case AgentStop::Finish: run->engine.finishThenPause(h); break;
+            case AgentStop::Save: run->engine.suspend(h, closing); break;
+        }
+        saveOrchestrator(*run);
+    }
+    syncOpenOrchestrations();
 }
 
 void App::orchestratorLimitReached(claude::OrchRun& run, const std::string& win) {
@@ -847,17 +905,28 @@ claude::LocalLane* App::localLane(const claude::OrchRun& run) {
     return localRt_->lane.get();
 }
 
+void App::tickOrchestration(claude::OrchRun& run) {
+    claude::Orchestrator& o = run.engine;
+    if (!orchFolder(run)) {
+        if (o.running()) o.pause("le projet n'existe plus dans vos projets");
+        return;
+    }
+    AppOrchHost h(*this, run);
+    o.blockedModels = settings_.modelAccess.blocked(accountPlan());  // ex. Fable hors abonnement Pro
+    autoApproveAgents(nullptr, &run);  // avant le tick : une demande réglée d'office ne passe pas pour une attente de l'humain
+    o.tick(h);
+    if (o.running()) run.engaged = true;  // travaille : reste chargée et sera rechargée au lancement
+    // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
+    if (o.state == claude::OrchState::WaitingHuman && o.questionSeq != run.seenQuestion) {
+        run.seenQuestion = o.questionSeq;
+        if (!windowFocused_) SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
+    }
+    if (o.changed && (now_ - run.lastSave > 2.0 || !o.running())) saveOrchestrator(run);
+}
+
 void App::tickOrchestrator() {
     orchRuns_.sweep();
     orchRuns_.arbiter.beginFrame();
-    if (!orch_) return;
-    if (!orchProjectFolder()) {
-        if (orch_->running()) orch_->pause("le projet n'existe plus dans vos projets");
-        return;
-    }
-    claude::OrchRun& run = *shownRun();
-    AppOrchHost h(*this, run);
-    orch_->blockedModels = settings_.modelAccess.blocked(accountPlan());  // ex. Fable hors abonnement Pro
     // Option cliquée dans le fil : réponse à la question en attente, sinon simple message au cerveau (orchestration
     // en pause ou arrêtée : ses directives seront appliquées à la reprise).
     if (!orchQuickAnswer_.empty()) {
@@ -871,26 +940,32 @@ void App::tickOrchestrator() {
         }
     }
     // Clé API au plafond (sans « Envoyer quand même ») : pause avant toute nouvelle tâche.
-    if (orch_->running() && apiBilling() && settings_.apiLimits.block && !apiOverrideActive()) {
+    if (orchRuns_.anyRunning() && apiBilling() && settings_.apiLimits.block && !apiOverrideActive()) {
         claude::ApiLimitState api = apiLimitState();
         if (api.level == claude::ApiLimitLevel::Reached) {
-            orch_->pause("plafond de dépenses API atteint (" + api.reason + ") : voir le panneau Usage");
-            orchPausedForApi_ = true;
-            saveOrchestrator();
+            orchRuns_.pauseAll(claude::AutoPause::Api, "plafond de dépenses API atteint (" + api.reason + ") : voir le panneau Usage");
+            saveOrchestrations();
         }
     }
     if (localRt_) localRt_->tick(util::nowUnix());
-    autoApproveAgents();  // avant le tick : une demande réglée d'office ne passe pas pour une attente de l'humain
-    orch_->tick(h);
+    // Reprises dues (connexion retrouvée, plafond levé, lancement) : une à la fois.
+    if (claude::OrchRun* run = orchRuns_.nextResume(orchProject_, [this](const std::string& project) {
+            const claude::OrchRun* r = orchRuns_.find(project);
+            const ws::Folder* f = r ? orchFolder(*r) : nullptr;
+            return f ? f->name : project;
+        })) {
+        const std::string note = run->resumeNote;
+        orchestratorResume(*run);
+        const ws::Folder* f = orchFolder(*run);
+        const std::string who = orchRuns_.size() > 1 && f ? f->name + " : " : std::string();
+        if (run->engine.running()) toast(who + note);
+        else toast(who + "reprise refusée — " + run->engine.pauseReason, true);
+    }
+    for (claude::OrchRun* run : orchRuns_.all()) tickOrchestration(*run);
     // Messages directs retenus le temps du récap d'un cerveau (y compris d'un projet déchargé depuis).
     for (auto& [project, ui] : orchUi_)
-        if (!ui.heldChat.empty()) flushHeldBrainChat(project);
-    // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
-    if (orch_->state == claude::OrchState::WaitingHuman && orch_->questionSeq != run.seenQuestion) {
-        run.seenQuestion = orch_->questionSeq;
-        if (!windowFocused_) SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
-    }
-    if (orch_->changed && (now_ - run.lastSave > 2.0 || !orch_->running())) saveOrchestrator();
+        if (!ui.heldChat.empty() && shownRun()) flushHeldBrainChat(project);
+    syncOpenOrchestrations();
 }
 
 // ---------------------------------------------------------------------------
@@ -916,7 +991,10 @@ void App::openOrchestratorPage(bool discussion) {
 }
 
 void App::autoLoadOrchestrator() {
-    if (orch_) return;
+    if (orch_) {
+        orchRestored_ = true;
+        return;
+    }
     ws::Folder* best = nullptr;
     fs::file_time_type bestT{};
     for (auto& p : workspace_.projects()) {
@@ -926,7 +1004,37 @@ void App::autoLoadOrchestrator() {
         auto t = fs::last_write_time(f, ec);
         if (!best || t > bestT) best = p.get(), bestT = t;
     }
-    if (best) loadOrchestrator(best);
+    // La plus récente, comme toujours, puis celles qui étaient en cours à la fermeture (ou au plantage).
+    const claude::RestorePlan plan = claude::planRestore(
+        best ? util::pathToUtf8(best->path) : std::string(), settings_.openOrchestrations, [this](const std::string& path) {
+            ws::Folder* p = workspace_.findFolderByPath(util::pathFromUtf8(path));
+            std::error_code ec;
+            return p && p->isProject && fs::exists(p->path / kOrchFile, ec);
+        });
+    const std::vector<std::string> listed = settings_.openOrchestrations;
+    std::string shown, working;
+    for (auto& path : plan.load) {
+        showOrchestrator("");  // chacune reste chargée : la précédente n'est ni quittée ni déchargée
+        if (!loadOrchestrator(workspace_.findFolderByPath(util::pathFromUtf8(path)))) continue;
+        claude::OrchRun& run = *shownRun();
+        if (std::find(listed.begin(), listed.end(), path) != listed.end()) run.engaged = true;
+        if (shown.empty()) shown = path;
+        if (!run.engine.running()) continue;
+        if (working.empty()) {
+            working = path;
+        } else {  // relue avec une question en attente alors qu'une autre travaille déjà : elle attend son tour
+            run.autoReason = "en attente : une autre orchestration travaille";
+            run.engine.pause(run.autoReason);
+            run.resumeWanted = true;
+            saveOrchestrator(run);
+        }
+    }
+    showOrchestrator(working.empty() ? shown : working);
+    for (auto& path : plan.missing)
+        toast("Orchestration non rechargée, projet introuvable : " + util::pathToUtf8(util::pathFromUtf8(path).filename()) + ".",
+              true);
+    orchRestored_ = true;
+    syncOpenOrchestrations();
 }
 
 // État + budget + commandes.
@@ -1580,7 +1688,7 @@ void App::drawOrchestratorControls() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Interrompre maintenant, laisser finir la tâche en cours, ou suspendre pour reprendre plus tard.");
         if (ImGui::BeginPopup("##stopagents")) {
-            drawStopAgentsItems();
+            drawStopAgentsItems(true);
             ImGui::EndPopup();
         }
     }

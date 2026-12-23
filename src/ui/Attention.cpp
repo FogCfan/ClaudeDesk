@@ -68,27 +68,31 @@ void App::tickAttention() {
     // qui clignote, jamais l'onglet de l'agent.
     std::set<std::string> orchIds;
     size_t orchPending = 0;
-    for (auto& [oc, who] : orchestrationConversations()) {
-        orchIds.insert(oc->session->localId);
-        orchPending += oc->session->permissions.size();
-    }
+    for (claude::OrchRun* run : orchRuns_.all())
+        for (auto& [oc, who] : orchestrationConversations(*run))
+            if (orchIds.insert(oc->session->localId).second) orchPending += oc->session->permissions.size();
     if (orchPending > prevOrchPending_ && page_ != 2) flash("page2", pal.warn, true);
     prevOrchPending_ = orchPending;
-    int st = orch_ ? (int)orch_->state : -1;
-    if (attnInit_ && st != prevOrchState_ && orch_ && page_ != 2) {
-        using claude::OrchState;
-        switch (orch_->state) {
-            case OrchState::WaitingHuman: flash("page2", pal.warn, true); break;      // question pour vous
-            case OrchState::Finished: flash("page2", pal.ok, true); break;            // bilan prêt
-            case OrchState::UsagePause:
-            case OrchState::Paused: flash("page2", pal.warn, orch_->cyclesExhausted()); break;  // arrêt ; plus de cycle = décision
-            default: break;
+    bool waitingHuman = false;  // une question ou un plus-de-cycle reste à traiter, quelle que soit l'orchestration
+    for (claude::OrchRun* run : orchRuns_.all()) {
+        const claude::Orchestrator& o = run->engine;
+        const int st = (int)o.state;
+        if (attnInit_ && st != run->prevState && page_ != 2) {
+            using claude::OrchState;
+            switch (o.state) {
+                case OrchState::WaitingHuman: flash("page2", pal.warn, true); break;  // question pour vous
+                case OrchState::Finished: flash("page2", pal.ok, true); break;        // bilan prêt
+                case OrchState::UsagePause:
+                case OrchState::Paused: flash("page2", pal.warn, o.cyclesExhausted()); break;  // arrêt ; plus de cycle = décision
+                default: break;
+            }
         }
+        run->prevState = st;
+        waitingHuman = waitingHuman || o.state == claude::OrchState::WaitingHuman || o.cyclesExhausted();
     }
-    if (orch_ && !orchPending && orch_->state != claude::OrchState::WaitingHuman && !orch_->cyclesExhausted() && flashes_.count("page2") &&
+    if (!orchRuns_.all().empty() && !orchPending && !waitingHuman && flashes_.count("page2") &&
         flashes_["page2"].color.x == pal.warn.x && flashes_["page2"].sticky)
         clearFlash("page2");  // question répondue ailleurs (carte du tableau de bord…)
-    prevOrchState_ = st;
 
     // --- Designer : conception terminée ---
     bool dBusy = designerBusy();

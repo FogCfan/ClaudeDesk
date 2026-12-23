@@ -52,11 +52,9 @@ void App::recordApiSpend(double usd) {
               st.level == claude::ApiLimitLevel::Reached);
     apiLevelNotified_ = st.level;
     // L'orchestrateur s'arrête avant d'envoyer de nouvelles tâches (les tours en cours se terminent).
-    if (blocking && orch_ && orch_->running()) {
-        orch_->pause("plafond de dépenses API atteint (" + st.reason + ") : voir le panneau Usage");
-        orchPausedForApi_ = true;
-        saveOrchestrator();
-    }
+    if (blocking && orchRuns_.pauseAll(claude::AutoPause::Api,
+                                       "plafond de dépenses API atteint (" + st.reason + ") : voir le panneau Usage"))
+        saveOrchestrations();
 }
 
 bool App::apiSendAllowed(OpenConversation& oc, const std::string& text, const std::vector<claude::ImageAttachment>& images,
@@ -66,11 +64,8 @@ bool App::apiSendAllowed(OpenConversation& oc, const std::string& text, const st
     if (st.level != claude::ApiLimitLevel::Reached) return true;
     if (!remember) {
         // Envoi automatique (orchestrateur) : pause, et la fenêtre explique pourquoi.
-        if (orch_ && orch_->running()) {
-            orch_->pause("plafond de dépenses API atteint (" + st.reason + ")");
-            orchPausedForApi_ = true;
-            saveOrchestrator();
-        }
+        if (orchRuns_.pauseAll(claude::AutoPause::Api, "plafond de dépenses API atteint (" + st.reason + ")"))
+            saveOrchestrations();
     } else {
         apiPendingConv_ = oc.session->localId;
         apiPendingText_ = text;
@@ -314,7 +309,8 @@ void App::drawApiLimitWindow() {
                                 "dépasser sans le savoir.");
     if (!apiPendingText_.empty())
         ImGui::TextColored(pal.dim, "Votre message n'est pas perdu : il attend votre choix.");
-    if (orchPausedForApi_) ImGui::TextColored(pal.dim, "L'orchestrateur est en pause.");
+    const std::vector<claude::OrchRun*> runs = orchRuns_.all();
+    if (std::any_of(runs.begin(), runs.end(), [](const claude::OrchRun* r) { return r->pausedForApi; })) ImGui::TextColored(pal.dim, "L'orchestrateur est en pause.");
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
 
@@ -333,8 +329,7 @@ void App::drawApiLimitWindow() {
         apiPendingImages_.clear();
     };
     auto resumeOrch = [&] {
-        if (orchPausedForApi_ && orch_ && orch_->state == claude::OrchState::Paused) orchestratorResume();
-        orchPausedForApi_ = false;
+        orchRuns_.release(claude::AutoPause::Api, "L'orchestrateur reprend son travail.");
     };
 
     ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);

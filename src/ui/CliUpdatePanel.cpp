@@ -26,7 +26,10 @@ std::string App::cliUpdatePolicy() const {
 
 // Rien ne travaille : ni conversation, ni orchestrateur, ni récap (Windows verrouille claude.exe quand il tourne).
 bool App::nothingRunning() const {
-    if (!jobs_.empty() || (orch_ && orch_->running()) || (localRt_ && !localRt_->idle())) return false;
+    const std::vector<claude::OrchRun*> runs = orchRuns_.all();
+    if (!jobs_.empty() || (localRt_ && !localRt_->idle()) ||
+        std::any_of(runs.begin(), runs.end(), [](const claude::OrchRun* r) { return r->engine.running() || r->engine.draining(); }))
+        return false;
     for (auto& oc : open_)
         if (oc->session->state == claude::SessionState::Busy || oc->session->state == claude::SessionState::Starting)
             return false;

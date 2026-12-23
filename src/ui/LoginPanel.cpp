@@ -226,12 +226,10 @@ void App::onAuthError(claude::ClaudeSession& s) {
             break;
         }
     authProblem_ = true;
-    // L'orchestrateur s'arrête net : sinon chaque agent échouerait à son tour. Il reprendra après la connexion.
-    if (orch_ && orch_->running()) {
-        orch_->pause("connexion à Claude expirée ou refusée : reconnectez-vous (fenêtre « Connexion à Claude »)");
-        shownRun()->pausedForAuth = true;
-        saveOrchestrator();
-    }
+    // Les orchestrations s'arrêtent net : sinon chaque agent échouerait à son tour. Elles reprendront après la connexion.
+    if (orchRuns_.pauseAll(claude::AutoPause::Auth,
+                           "connexion à Claude expirée ou refusée : reconnectez-vous (fenêtre « Connexion à Claude »)"))
+        saveOrchestrations();
     if (loginStartedAt_ < 0) openLogin(reason);
 }
 
@@ -245,12 +243,7 @@ void App::onLoggedIn() {
     // au prochain message.
     for (auto& oc : open_)
         if (oc->session->state == claude::SessionState::Idle) oc->session->stop(false);
-    claude::OrchRun* run = shownRun();
-    if (run && run->pausedForAuth && orch_->state == claude::OrchState::Paused) {
-        orchestratorResume();
-        toast("L'orchestrateur reprend son travail.");
-    }
-    if (run) run->pausedForAuth = false;
+    orchRuns_.release(claude::AutoPause::Auth, "L'orchestrateur reprend son travail.");  // reprise au prochain tick
 }
 
 void App::tickAuth() {
@@ -391,7 +384,7 @@ void App::drawLoginWindow() {
             }
             ImGui::SameLine();
         }
-        if (orch_ && orch_->running()) para("L'orchestrateur a repris là où il s'était arrêté.", true);
+        if (orchRuns_.anyRunning()) para("L'orchestrateur a repris là où il s'était arrêté.", true);
         if (ImGui::Button("Fermer", ImVec2(0, em * 2.0f))) showLogin_ = false;
     } else if (loginStartedAt_ >= 0) {
         // --- Connexion en cours : on accompagne pas à pas ---
@@ -477,7 +470,8 @@ void App::drawLoginWindow() {
         ImGui::Spacing();
         para("Rien n'est perdu : vos conversations sont intactes, et les messages refusés pourront être renvoyés en "
              "un clic une fois connecté.", true);
-        if (const claude::OrchRun* run = shownRun(); run && run->pausedForAuth) para("L'orchestrateur est en pause ; il reprendra tout seul après la connexion.", true);
+        const std::vector<claude::OrchRun*> runs = orchRuns_.all();
+        if (std::any_of(runs.begin(), runs.end(), [](const claude::OrchRun* r) { return r->pausedForAuth; })) para("L'orchestrateur est en pause ; il reprendra tout seul après la connexion.", true);
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();

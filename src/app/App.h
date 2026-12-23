@@ -454,7 +454,6 @@ private:
     std::map<std::string, AttnConv> attnConvs_;
     bool attnInit_ = false;
     size_t prevOrchPending_ = 0;
-    int prevOrchState_ = -1;
     bool prevDesignerBusy_ = false;
     void flash(const std::string& key, const ImVec4& color, bool sticky);
     void clearFlash(const std::string& key);
@@ -559,15 +558,21 @@ private:
         bool brainBusy = false;  // l'orchestrateur réfléchit
         int convs = 0;           // autres conversations en train de répondre
         bool orchRunning = false, draining = false;
+        struct Project {  // une entrée par orchestration qui travaille
+            std::string name;
+            int tasks = 0;
+            bool brainBusy = false;
+        };
+        std::vector<Project> projects;
         bool any() const { return orchTasks > 0 || brainBusy || convs > 0; }
     };
     WorkSummary workSummary() const;
     bool isOrchConversation(const std::string& id) const;
     void requestQuit();
-    void stopAgents(AgentStop mode, bool closing);
-    void orchestratorStopAgents(AgentStop mode, bool closing);
+    void stopAgents(AgentStop mode, bool closing, bool shownOnly = false);  // shownOnly : orchestration affichée
+    void orchestratorStopAgents(AgentStop mode, bool closing, bool shownOnly = false);
     void drawQuitDialog();
-    void drawStopAgentsItems();
+    void drawStopAgentsItems(bool shownOnly = false);
     // Interrompre UN agent (bouton « Arrêter » de sa carte, menu du panneau Projets, Fichier › Arrêter les agents) :
     // confirmation + raison facultative, transmise à l'orchestrateur avec le compte rendu (Orchestrator::interruptAgent).
     void requestAgentStop(const std::string& agent, const std::string& project = {});  // "" : celle affichée
@@ -575,7 +580,7 @@ private:
     void orchestratorInterruptAgent(const std::string& project, const std::string& agent, const std::string& reason);
     // Demandes d'autorisation des agents au travail : réponse d'office selon OrchestratorSettings::agentApprovals.
     // `only` : la conversation qui vient de recevoir une demande (réglée avant tout signal d'attente).
-    void autoApproveAgents(OpenConversation* only = nullptr);
+    void autoApproveAgents(OpenConversation* only = nullptr, claude::OrchRun* run = nullptr);
     // Participants de l'orchestration affichée (cerveau, agents), avec le nom à montrer.
     std::vector<std::pair<OpenConversation*, std::string>> orchestrationConversations();  // de celle affichée
     std::vector<std::pair<OpenConversation*, std::string>> orchestrationConversations(const claude::OrchRun& run);
@@ -600,6 +605,10 @@ private:
     ws::Folder* orchFolder(const claude::OrchRun& run);
     bool orchestratorStart();
     void orchestratorResume();
+    void orchestratorResume(claude::OrchRun& run);
+    void saveOrchestrations();       // l'affichée et celles qui ont changé
+    void syncOpenOrchestrations();   // settings.json : réécrit quand la liste change
+    void tickOrchestration(claude::OrchRun& run);
     // Répond à la question en attente (WaitingHuman) ; run nul : celle affichée.
     bool orchestratorAnswer(const std::string& answer, claude::OrchRun* run = nullptr);
     void orchestratorRefreshBrain(claude::OrchRun& run);  // prompt et outils du cerveau à jour avant un message direct de l'humain
@@ -718,7 +727,6 @@ private:
     std::string apiPendingConv_, apiPendingText_;
     std::vector<claude::ImageAttachment> apiPendingImages_;
     bool apiPendingRemember_ = true;
-    bool orchPausedForApi_ = false;
     double creditDraft_ = 0;
     std::string apiKey_, apiKeyPath_;         // clé enregistrée (api_key.bin, chiffrée)
     std::string apiKeyDraft_, apiKeyError_;
@@ -920,10 +928,11 @@ private:
     std::shared_ptr<ResumeUi> resume_;      // fenêtre « Reprendre un projet Claude » (ResumePanel.cpp), créée à la demande
     std::shared_ptr<TransferUi> transfer_;  // fenêtre de transfert de projet (TransferPanel.cpp), créée à la demande
 
-    // Orchestrateur : une seule orchestration à la fois. orchRuns_ la possède ; orch_ (non propriétaire) et
-    // orchProject_ désignent celle qui est affichée et ne changent que par showOrchestrator.
+    // Orchestrateur : une seule orchestration au travail à la fois. orchRuns_ possède celles chargées ; orch_ (non
+    // propriétaire) et orchProject_ désignent celle qui est affichée et ne changent que par showOrchestrator.
     claude::OrchRuns orchRuns_;
     claude::Orchestrator* orch_ = nullptr;
+    bool orchRestored_ = false;  // liste enregistrée relue : elle peut être réécrite
     std::unique_ptr<claude::LocalRuntime> localRt_;
     // Isolation des agents (worktrees) : commandes git et de vérification, avec la chaîne de build dans le PATH.
     std::unique_ptr<claude::ProcessRunner> gitRunner_;

@@ -859,7 +859,8 @@ void App::shutdown() {
     bool detached = dash_ != nullptr;
     closeDashboardWindow();
     settings_.dashDetached = detached;
-    if (orch_) saveOrchestrator();
+    saveOrchestrations();
+    syncOpenOrchestrations();
     if (designerDirty_) saveDesigner();
     saveAll();
     // Les processus se terminent en parallèle (fils d'arrière-plan), puis on les attend tous.
@@ -1057,7 +1058,8 @@ void App::frame() {
             if ((oc->session->state == claude::SessionState::Busy || oc->session->state == claude::SessionState::Starting) &&
                 oc->session->permissions.empty())
                 waiting = true;
-        if (orch_ && orch_->running() && orch_->state != claude::OrchState::UsagePause) waiting = true;
+        for (claude::OrchRun* run : orchRuns_.all())
+            if (run->engine.running() && run->engine.state != claude::OrchState::UsagePause) waiting = true;
         if (!syntheses_.empty() || ((optPanel_ == "synthesis" || optPanel_ == "usage:mesure") && !jobs_.empty())) waiting = true;
         if (designerBusy() || resumeBusy()) waiting = true;
         // Une seconde après la fin du travail : les cartes à hauteur automatique ont pris leur taille.
@@ -1418,7 +1420,7 @@ void App::onModelRefused(claude::ClaudeSession& s) {
     if (const claude::ModelFamily* f = claude::findModelFamily(s.modelRefusedName)) {
         settings_.modelAccess.record(f->alias, plan.empty() ? "?" : plan, s.modelRefused, util::nowUnix());
         settings_.save(settingsPath_);
-        if (orch_) orch_->blockedModels = settings_.modelAccess.blocked(plan);
+        for (claude::OrchRun* run : orchRuns_.all()) run->engine.blockedModels = settings_.modelAccess.blocked(plan);
     }
     std::string name = claude::modelDisplayName(s.modelRefusedName);
     for (auto& oc : open_)
@@ -1457,13 +1459,24 @@ void App::onUsageLimit(claude::ClaudeSession& s) {
     const bool week = s.usageLimited == "seven_day";
     for (auto& oc : open_)
         if (oc->session.get() == &s) pushActivity(*oc, ActivityKind::Error, week ? "limite hebdomadaire atteinte" : "limite de 5 h atteinte");
-    if (claude::OrchRun* run = orchRunOf(s.localId); run && orchManages(s.localId)) {
+    // Compte Claude par défaut : la limite vaut pour toutes les orchestrations sous abonnement. Autre compte : pour la
+    // seule propriétaire de la conversation refusée.
+    claude::OrchRun* owner = orchManages(s.localId) ? orchRunOf(s.localId) : nullptr;
+    std::vector<claude::OrchRun*> hit;
+    if (s.accountLabel.empty() && !apiBilling()) {
+        for (claude::OrchRun* run : orchRuns_.all())
+            if (run == owner || run->engine.running()) hit.push_back(run);
+    } else if (owner) {
+        hit.push_back(owner);
+    }
+    bool paused = false;
+    for (claude::OrchRun* run : hit) {
         bool wasPaused = run->engine.state == claude::OrchState::UsagePause;
         orchestratorLimitReached(*run, s.usageLimited);
-        if (!wasPaused && run->engine.state == claude::OrchState::UsagePause)
-            toast("Limite d'usage atteinte : l'orchestrateur reprendra seul à la réinitialisation.", true);
-        return;
+        paused = paused || (!wasPaused && run->engine.state == claude::OrchState::UsagePause);
     }
+    if (paused) toast("Limite d'usage atteinte : l'orchestrateur reprendra seul à la réinitialisation.", true);
+    if (owner) return;
     toast(week ? "Limite hebdomadaire atteinte : message non traité." : "Limite de 5 h atteinte : message non traité.", true);
 }
 

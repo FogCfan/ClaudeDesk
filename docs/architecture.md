@@ -31,7 +31,7 @@ expose les coûts — donc ClaudeDesk compte lui-même `ClaudeSession::lastTurnC
 `App::apiBilling()` (auth status = api_key). `ApiLedger` dans usage.json (crédit saisi + base → « 20 % de 50 $ »),
 `ApiLimits` dans settings.json (jour, mois, alerte %, blocage). Au plafond : `apiSendAllowed` retient le message
 (fenêtre « Limite de dépenses API » : abonnement / envoyer quand même jusqu'à minuit / plafonds) et l'orchestrateur
-se met en pause (`orchPausedForApi_`). Panneau Usage : `drawApiCreditSection`).
+se met en pause (`OrchRun::pausedForApi`). Panneau Usage : `drawApiCreditSection`).
 
 ### History, Transcript, UsageTracker — usage et `/usage`
 
@@ -99,7 +99,7 @@ pas de commit) + `brainPush` (défaut oui) : le cerveau décide du push par `@@P
 chemin UTF-8), à des adresses stables ; `ownerOf` retrouve celle d'une conversation (cerveau, agent ou tâche). Le retrait
 est différé (`requestRemove`, appliqué par `sweep()` au début de `tickOrchestrator`). `App::orch_` est un pointeur **non
 propriétaire** vers l'orchestration affichée et `orchProject_` son projet : seul `showOrchestrator(project)` les modifie.
-L'application n'en charge encore qu'une à la fois.
+Une seule **travaille** à la fois ; plusieurs peuvent rester chargées (voir « Événements communs »).
 
 - **Hôte** : `AppOrchHost(App&, OrchRun&)` — dossier, voie locale, journal et cerveau viennent de son orchestration, jamais de
   celle affichée ; la notification nomme le projet dès que deux sont chargées.
@@ -108,7 +108,19 @@ L'application n'en charge encore qu'une à la fois.
   suffit pas à désigner une tâche : toujours le couple (projet, agent).
 - **Saisie** : le formulaire de réponse est dans `OrchRun::form` (`questionSeq` repart de zéro dans chaque projet) ; messages
   retenus et bandeau de rotation dans `App::OrchUiState`, rangé par projet.
-- Restent globaux : `orchPausedForApi_` (`BillingPanel.cpp`) et `prevOrchState_` (`Attention.cpp`).
+
+#### Événements communs, fermeture et reprise (2026-12-23)
+
+- **Reste chargée** (`OrchRun::retained`) : engagée (a travaillé dans cette session ou figure dans la liste), active, ou en
+  attente d'une reprise. Toutes avancent à chaque image (`tickOrchestration`).
+- **Compte** : connexion perdue et plafond API passent par `pauseAll` / `release` ; ne repart que celle dont le motif de
+  pause est resté celui posé par l'événement. Limite d'usage : toutes celles qui travaillent si le compte par défaut a
+  refusé, sinon la seule propriétaire.
+- **Une seule au travail** : `nextResume` en relance une à la fois et l'affiche ; les autres disent ce qu'elles attendent.
+  Une reprise refusée par l'arbitre reste en pause, avec sa raison, sans nouvel essai.
+- **Lancement** : la plus récente puis `Settings::openOrchestrations` (`planRestore`) ; `resumeOnLaunch` n'est lu que pour
+  celles-là. La liste n'est réécrite qu'après ce rechargement (`orchRestored_`).
+- **Fermeture** : `stopTargets` — seule chargée, elle ; à plusieurs, les actives et les pauses posées par un événement.
 
 ### Arbitre entre orchestrations (`OrchArbiter`)
 

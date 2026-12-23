@@ -163,3 +163,114 @@ TEST_CASE("orchestrations chargées : formulaires distincts à numéro de questi
     CHECK(a.form.sel == std::vector<int>{1, 1});
     CHECK(a.form.extra.empty());
 }
+
+namespace {
+OrchRun& working(OrchRuns& runs, const char* project) {
+    OrchRun& r = runs.add(project);
+    r.engine.state = claude::OrchState::Working;
+    return r;
+}
+std::string plain(const std::string& p) { return p; }
+}  // namespace
+
+TEST_CASE("reprise au lancement : la plus récente, la liste, les disparus ; un vieux resumeOnLaunch hors liste ignoré") {
+    auto exists = [](const std::string& p) { return p != "/p/disparu"; };
+    auto plan = claude::planRestore("/p/recent", {"/p/a", "/p/disparu", "/p/recent", "/p/a"}, exists);
+    CHECK(plan.load == std::vector<std::string>{"/p/recent", "/p/a"});  // « /p/vieux », hors liste, n'est pas lu
+    CHECK(plan.missing == std::vector<std::string>{"/p/disparu"});
+    // Sans liste (settings.json d'avant) : la plus récente seule.
+    CHECK(claude::planRestore("/p/recent", {}, exists).load == std::vector<std::string>{"/p/recent"});
+    CHECK(claude::planRestore("", {}, exists).load.empty());
+}
+
+TEST_CASE("reprise au lancement : seules les orchestrations marquées, une à la fois") {
+    OrchRuns runs;
+    OrchRun& a = runs.add("/p/a");
+    OrchRun& b = runs.add("/p/b");
+    OrchRun& c = runs.add("/p/c");
+    for (OrchRun* r : {&a, &b, &c}) r->engine.state = claude::OrchState::Paused;
+    a.engine.resumeOnLaunch = b.engine.resumeOnLaunch = true;
+    runs.queueLaunchResumes("repris");
+    CHECK_FALSE(c.resumeWanted);
+    CHECK(runs.nextResume("/p/b", plain) == &b);
+    b.engine.state = claude::OrchState::Working;
+    CHECK(runs.nextResume("/p/b", plain) == nullptr);
+    CHECK(a.resumeWanted);
+    CHECK(a.engine.pauseReason.find("/p/b") != std::string::npos);  // la raison de l'attente est visible
+    b.engine.state = claude::OrchState::Finished;
+    CHECK(runs.nextResume("/p/b", plain) == &a);
+    CHECK_FALSE(a.resumeWanted);
+}
+
+TEST_CASE("connexion : seules les orchestrations qu'elle a mises en pause repartent") {
+    OrchRuns runs;
+    OrchRun& a = working(runs, "/p/a");
+    OrchRun& human = runs.add("/p/b");
+    human.engine.state = claude::OrchState::Paused;
+    human.engine.pauseReason = "à votre demande";
+    CHECK(runs.pauseAll(claude::AutoPause::Auth, "connexion expirée") == 1);
+    CHECK(a.engine.state == claude::OrchState::Paused);
+    CHECK(a.pausedForAuth);
+    CHECK_FALSE(human.pausedForAuth);
+    CHECK(a.retained());  // l'humain change de projet : elle reste chargée
+    CHECK_FALSE(human.retained());
+    runs.release(claude::AutoPause::Api, "");  // un autre événement ne la relève pas
+    CHECK_FALSE(a.resumeWanted);
+    runs.release(claude::AutoPause::Auth, "repris");
+    CHECK(runs.nextResume("/p/b", plain) == &a);  // bien que « b » soit affichée
+    CHECK(runs.nextResume("/p/b", plain) == nullptr);
+    CHECK(human.engine.pauseReason == "à votre demande");
+}
+
+TEST_CASE("connexion : une pause reprise puis voulue par l'humain reste une pause") {
+    OrchRuns runs;
+    OrchRun& a = working(runs, "/p/a");
+    runs.pauseAll(claude::AutoPause::Auth, "connexion expirée");
+    a.engine.state = claude::OrchState::Working;
+    a.engine.pause("à votre demande");
+    runs.release(claude::AutoPause::Auth, "repris");
+    CHECK(runs.nextResume("/p/a", plain) == nullptr);
+    CHECK_FALSE(a.autoPaused());
+}
+
+TEST_CASE("connexion : nouvelle déconnexion avant la reprise") {
+    OrchRuns runs;
+    OrchRun& a = working(runs, "/p/a");
+    runs.pauseAll(claude::AutoPause::Auth, "connexion expirée");
+    runs.release(claude::AutoPause::Auth, "repris");
+    runs.pauseAll(claude::AutoPause::Auth, "connexion expirée");
+    CHECK(runs.nextResume("/p/a", plain) == nullptr);
+    CHECK(a.pausedForAuth);
+}
+
+TEST_CASE("liste à enregistrer, travail par projet et cibles de la fermeture") {
+    OrchRuns runs;
+    OrchRun& a = working(runs, "/p/a");
+    OrchRun& b = runs.add("/p/b");
+    b.engine.state = claude::OrchState::Paused;
+    CHECK(runs.stopTargets() == std::vector<OrchRun*>{&a});  // la pause humaine de « b » ne bouge pas
+    a.engaged = b.engaged = true;
+    CHECK(runs.openList() == std::vector<std::string>{"/p/a", "/p/b"});
+    b.engine.state = claude::OrchState::Idle;
+    CHECK(runs.openList() == std::vector<std::string>{"/p/a"});
+    // « Laisser finir » : tant que la dernière a une tâche en cours, il reste du travail.
+    for (OrchRun* r : {&a, &b}) {
+        claude::OrchTask t;
+        t.sent = true;
+        r->engine.tasks.push_back(t);
+    }
+    auto total = [&] {
+        int n = 0;
+        for (auto& w : runs.work()) n += w.tasks;
+        return n;
+    };
+    CHECK(total() == 2);
+    a.engine.tasks[0].done = true;
+    CHECK(total() == 1);
+    b.engine.tasks[0].done = true;
+    CHECK(total() == 0);
+    OrchRuns alone;  // une seule chargée : visée quel que soit son état, comme avant
+    OrchRun& solo = alone.add("/p/s");
+    solo.engine.state = claude::OrchState::Paused;
+    CHECK(alone.stopTargets() == std::vector<OrchRun*>{&solo});
+}

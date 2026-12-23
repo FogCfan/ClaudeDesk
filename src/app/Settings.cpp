@@ -111,6 +111,7 @@ void Settings::load(const std::string& path) {
     autosaveSeconds = j.value("autosaveSeconds", autosaveSeconds);
     recentCwds = j.value("recentCwds", recentCwds);
     promptHistory = j.value("promptHistory", promptHistory);
+    openOrchestrations = j.value("openOrchestrations", openOrchestrations);
     openTabs = j.value("openTabs", openTabs);
     resumeConversations = j.value("resumeConversations", resumeConversations);
     activeTab = j.value("activeTab", activeTab);
@@ -130,7 +131,7 @@ std::string Settings::dump() const {
               {"notifyOnFinish", notifyOnFinish}, {"autoRefreshUsage", autoRefreshUsage}, {"confirmBypass", confirmBypass},
               {"injectContext", injectContext}, {"autoRecap", autoRecap},       {"recapModel", recapModel},
               {"autosaveSeconds", autosaveSeconds}, {"recentCwds", recentCwds}, {"promptHistory", promptHistory},
-              {"openTabs", openTabs}, {"resumeConversations", resumeConversations}, {"activeTab", activeTab}, {"tutorialSeen", tutorialSeen}, {"launchCount", launchCount},
+              {"openOrchestrations", openOrchestrations}, {"openTabs", openTabs}, {"resumeConversations", resumeConversations}, {"activeTab", activeTab}, {"tutorialSeen", tutorialSeen}, {"launchCount", launchCount},
               {"dashDetached", dashDetached}, {"dashShowIdle", dashShowIdle},
               {"fpsMode", fpsMode}, {"fpsCap", fpsCap}, {"ecoIdle", ecoIdle}, {"ecoBackground", ecoBackground},
               {"showFps", showFps}, {"animations", animations}, {"animSpeed", animSpeed}, {"smoothScroll", smoothScroll},

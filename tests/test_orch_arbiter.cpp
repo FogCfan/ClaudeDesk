@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "app/Settings.h"
+#include "claude/OrchRuns.h"
 #include "claude/OrchArbiter.h"
 #include "claude/Orchestrator.h"
 #include "util/Paths.h"
@@ -624,4 +625,23 @@ TEST_CASE("réglages : plafond d'usage commun relu sans perte") {
     CHECK(back.orchUsageCeiling == 0.8);
     CHECK(back.orchMaxAgents == 2);
     CHECK(back.uiScale == s.uiScale);
+}
+
+TEST_CASE("fermeture : « sauvegarder » avec une active et une en pause ne marque que l'active") {
+    Side a("a", 2), b("b", 2);
+    OrchRuns runs;
+    OrchRun& active = runs.add("a");
+    OrchRun& paused = runs.add("b");
+    launch(a);
+    launch(b);
+    b.o.pause("à votre demande");
+    active.engine.fromJson(a.o.toJson());
+    active.engine.state = a.o.state;
+    paused.engine.fromJson(b.o.toJson());
+    const auto targets = runs.stopTargets();
+    REQUIRE(targets == std::vector<OrchRun*>{&active});
+    for (OrchRun* r : targets) r->engine.suspend(a.h, true);
+    CHECK(active.engine.resumeOnLaunch);
+    CHECK_FALSE(paused.engine.resumeOnLaunch);
+    CHECK(paused.engine.pauseReason == "à votre demande");
 }

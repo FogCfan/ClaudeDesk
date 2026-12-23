@@ -7,6 +7,7 @@
 // une nouvelle instance qui le trouve frais dépose <données>/arriere-plan.reveil et se ferme : l'instance cachée
 // rouvre sa fenêtre. Le tout est lié au dossier de données : une instance de test (--data-dir) n'atteint jamais une
 // autre instance.
+#include <set>
 #include <SDL3/SDL.h>
 #include <imgui.h>
 
@@ -48,16 +49,21 @@ bool App::isOrchConversation(const std::string& id) const {
 
 App::WorkSummary App::workSummary() const {
     WorkSummary w;
-    if (orch_) {
-        w.orchTasks = orch_->tasksWorking();
-        w.orchRunning = orch_->running();
-        w.draining = orch_->draining();
-    }
+    std::set<std::string> busyBrains;  // projets dont le cerveau répond
     for (auto& oc : open_) {
         const auto& s = *oc->session;
         if (!sessionWorking(s)) continue;
-        if (isOrchBrain(s.localId)) w.brainBusy = true;
+        if (isOrchBrain(s.localId)) w.brainBusy = true, busyBrains.insert(orchRunOf(s.localId)->project);
         else if (!isOrchConversation(s.localId)) ++w.convs;
+    }
+    for (const claude::RunWork& r : orchRuns_.work()) {
+        w.orchTasks += r.tasks;
+        w.orchRunning = w.orchRunning || r.running;
+        w.draining = w.draining || r.draining;
+        const bool brain = busyBrains.count(r.project) > 0;
+        if (!r.tasks && !brain) continue;
+        const ws::Folder* f = const_cast<ws::Workspace&>(workspace_).findFolderByPath(util::pathFromUtf8(r.project));
+        w.projects.push_back({f ? f->name : r.project, r.tasks, brain});
     }
     return w;
 }
@@ -78,8 +84,8 @@ void App::requestQuit() {
     SDL_RaiseWindow(window_);
 }
 
-void App::stopAgents(AgentStop mode, bool closing) {
-    orchestratorStopAgents(mode, closing);
+void App::stopAgents(AgentStop mode, bool closing, bool shownOnly) {
+    orchestratorStopAgents(mode, closing, shownOnly);
     int n = 0;
     for (auto& oc : open_) {
         auto& s = *oc->session;
@@ -121,7 +127,7 @@ void App::enterBackground() {
     showQuitDialog_ = false;
     saveAll();
     settings_.save(settingsPath_);
-    if (orch_) saveOrchestrator();
+    saveOrchestrations();
     if (dash_) SDL_HideWindow(dash_->window);
     SDL_HideWindow(window_);
     lastBackgroundBeat_ = -1e9;
@@ -155,6 +161,9 @@ void App::tickBackground() {
     // Un agent attend une autorisation ou une réponse : sans fenêtre, il attendrait indéfiniment.
     for (auto& oc : open_)
         if (!oc->session->permissions.empty()) {
+            // Son projet est affiché, sauf si une autre orchestration travaille.
+            if (claude::OrchRun* run = orchRunOf(oc->session->localId); run && !orchRuns_.otherRunning(run->project))
+                showOrchestrator(run->project);
             leaveBackground("Un agent attend votre autorisation : fenêtre rouverte.");
             return;
         }
@@ -175,10 +184,8 @@ bool App::wakeBackgroundInstance(const std::string& dataDir) {
 void App::tickLaunchResume() {
     if (launchResumeDone_ || now_ < 2.0) return;
     launchResumeDone_ = true;
-    if (orch_ && orch_->resumeOnLaunch && orch_->state == claude::OrchState::Paused) {
-        orchestratorResume();
-        toast("Orchestration reprise là où elle avait été sauvegardée.");
-    }
+    // Les seules chargées : la plus récente et la liste enregistrée. La reprise a lieu au prochain tick.
+    orchRuns_.queueLaunchResumes("Orchestration reprise là où elle avait été sauvegardée.");
     if (settings_.resumeConversations.empty()) return;
     auto ids = settings_.resumeConversations;
     settings_.resumeConversations.clear();
@@ -195,18 +202,18 @@ void App::tickLaunchResume() {
 }
 
 // Trois choix, communs au menu, à la commande de l'orchestrateur et à la fenêtre de fermeture.
-void App::drawStopAgentsItems() {
+void App::drawStopAgentsItems(bool shownOnly) {
     WorkSummary w = workSummary();
-    if (ImGui::MenuItem("Interrompre maintenant", nullptr, false, w.any() || w.orchRunning)) stopAgents(AgentStop::Interrupt, false);
+    if (ImGui::MenuItem("Interrompre maintenant", nullptr, false, w.any() || w.orchRunning)) stopAgents(AgentStop::Interrupt, false, shownOnly);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Les réponses en cours sont coupées ; l'orchestration est arrêtée.");
     if (ImGui::MenuItem("Laisser finir, puis s'arrêter", nullptr, false, w.any() || w.orchRunning))
-        stopAgents(AgentStop::Finish, false);
+        stopAgents(AgentStop::Finish, false, shownOnly);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Chaque agent termine sa tâche en cours (comptes rendus et intégration relevés) ;\n"
                           "aucune nouvelle tâche ne part. L'orchestration reste en pause : « Reprendre » continue.");
     if (ImGui::MenuItem("Suspendre (reprendre plus tard)", nullptr, false, w.any() || w.orchRunning))
-        stopAgents(AgentStop::Save, false);
+        stopAgents(AgentStop::Save, false, shownOnly);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Les réponses en cours sont coupées et l'état est gardé : « Reprendre » relance\n"
                           "chaque tâche interrompue là où elle en était.");
@@ -340,12 +347,16 @@ void App::drawQuitDialog() {
     ImGui::PopFont();
     // Ce qui tourne
     std::vector<std::string> lines;
-    if (w.orchTasks > 0 || w.brainBusy) {
-        std::string l = "Orchestration : ";
-        if (w.orchTasks > 0) l += std::to_string(w.orchTasks) + (w.orchTasks > 1 ? " agents au travail" : " agent au travail");
-        if (w.brainBusy) l += std::string(w.orchTasks > 0 ? " · " : "") + "l'orchestrateur réfléchit";
-        lines.push_back(l);
-    }
+    // Détail par projet dès que plusieurs orchestrations sont chargées.
+    auto orchLine = [](std::string head, int tasks, bool brain) {
+        if (tasks > 0) head += std::to_string(tasks) + (tasks > 1 ? " agents au travail" : " agent au travail");
+        if (brain) head += std::string(tasks > 0 ? " · " : "") + "l'orchestrateur réfléchit";
+        return head;
+    };
+    if (orchRuns_.size() > 1)
+        for (auto& p : w.projects) lines.push_back(orchLine(p.name + " : ", p.tasks, p.brainBusy));
+    else if (w.orchTasks > 0 || w.brainBusy)
+        lines.push_back(orchLine("Orchestration : ", w.orchTasks, w.brainBusy));
     if (w.convs > 0)
         lines.push_back("Conversations : " + std::to_string(w.convs) + (w.convs > 1 ? " réponses en cours" : " réponse en cours"));
     if (lines.empty()) lines.push_back("Plus rien ne tourne.");
