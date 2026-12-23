@@ -144,10 +144,35 @@ std::vector<std::string> buildDirsIn(const std::vector<std::string>& paths) {
 // Chemins
 // ---------------------------------------------------------------------------------------------------------------
 
+namespace {
+
+// Première ligne d'un message de commit : 72 caractères (pas octets) au plus, coupée entre deux mots, « … » compris.
+std::string commitSubject(const std::string& line) {
+    constexpr size_t kMax = 72;
+    size_t chars = 0, cut = 0;  // `cut` : octets des kMax - 1 premiers caractères
+    for (size_t i = 0; i < line.size(); ++i) {
+        if (((unsigned char)line[i] & 0xC0) == 0x80) continue;
+        if (chars == kMax - 1) cut = i;
+        ++chars;
+    }
+    if (chars <= kMax) return line;
+    const size_t space = line.rfind(' ', cut);
+    if (space != std::string::npos && space > 0) cut = space;  // un mot démesuré est coupé entre deux caractères
+    std::string s = line.substr(0, cut);
+    while (!s.empty() && std::string(" ,;:.(-").find(s.back()) != std::string::npos) s.pop_back();
+    return s + "…";
+}
+
+}  // namespace
+
 std::string Integrator::commitMessage(const std::string& agent, const std::string& title) const {
-    std::string t = util::firstLine(title, 72);
-    if (settings.neutralCommits) return t.empty() ? std::string("chore: intégration") : t;
-    return agent + " : " + t;
+    std::string full;
+    for (const std::string& l : util::splitLines(title))
+        if (full = util::trim(l); !full.empty()) break;
+    if (!settings.neutralCommits) full = agent + " : " + full;
+    else if (full.empty()) return "chore: intégration";
+    const std::string subject = commitSubject(full);
+    return subject == full ? subject : subject + "\n\n" + full;  // titre coupé : entier dans le corps
 }
 
 std::string Integrator::worktreeRoot() const {

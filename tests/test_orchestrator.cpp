@@ -2799,6 +2799,34 @@ TEST_CASE("isolation : titre du commit tiré du compte rendu") {
           "module dates et 4 tests");
     CHECK(commitTitle("**Fait**\n- `dates.cpp` écrit", "t") == "dates.cpp écrit");
     CHECK(commitTitle("rien", "Contexte : projet C++\n\nImplémente le module dates.") == "Implémente le module dates.");
+
+    // « Commit proposé : » avec le deux-points dans le gras, au lieu de la consigne.
+    const std::string docs = "docs(refonte): mise à jour des essais, du vocabulaire et du banc au 2026-12-23";
+    CHECK(commitTitle("**Commit proposé :** `" + docs + "`\n**Fait :** quatre corrections",
+                      "Quatre corrections de texte dans des documents, plus un ajout. Aucun code.") == docs);
+    CHECK(commitTitle("**Fait :** vocabulaire revu dans les deux documents",
+                      "les deux documents sont mis à jour, sans commit ni build.") ==
+          "vocabulaire revu dans les deux documents");
+
+    for (const char* label : {"**Message de commit** : ", "**Message de commit :** ", "message de commit: ",
+                              "MESSAGE DE COMMIT : ", "- **Commit proposé**\u00a0: ", "COMMIT PROPOSÉ : ",
+                              "**Commit :** ", "commit : ", "**Message de commit**\n\n", "**Message de commit proposé** : "})
+        CHECK_MESSAGE(commitTitle(std::string(label) + "`fix(ui): barre`\n**Fait** : autre", "t") == "fix(ui): barre",
+                      label);
+    for (const char* label : {"**Fait :** ", "fait: ", "FAIT : ", "## Fait\n", "**Fait** "})
+        CHECK_MESSAGE(commitTitle(std::string(label) + "barre réparée", "consigne") == "barre réparée", label);
+    CHECK(commitTitle("Fait intéressant à noter", "consigne") == "consigne");
+
+    // Ce qui n'a pas été fait n'est jamais un titre.
+    const std::string none = "Aucun commit, push ni build effectué";
+    for (const char* label : {"**Commit** : ", "**Commit :** ", "Commit proposé : ", "Message de commit : ", "**Fait** : ", ""})
+        CHECK_MESSAGE(commitTitle(label + none, "consigne") == "consigne", label);
+    CHECK(commitTitle("**Commit** : non (rien à enregistrer)\n**Fait** : mesure faite", "t") == "mesure faite");
+
+    // Sans libellé : une ligne conventionnelle passe avant « Fait » ; avec portée avant une ligne de vérification.
+    CHECK(commitTitle("**Fait** : seuil\n\n`feat(detecteur): seuil adaptatif`", "t") == "feat(detecteur): seuil adaptatif");
+    CHECK(commitTitle("build: 0 avertissement\nfix(ui): barre", "t") == "fix(ui): barre");
+    CHECK(commitTitle("**Fait** : x\nchore: ménage", "t") == "chore: ménage");
 }
 
 // ---------------------------------------------------------------------------

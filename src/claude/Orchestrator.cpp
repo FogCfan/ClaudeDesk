@@ -3383,7 +3383,7 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
            "recopiés — l'orchestrateur le relit à chacun de ses tours ; le détail utile (mesures, tableaux) va dans un "
            "fichier dont tu donnes le chemin : " +
            std::string(commits ? "**Commit** en première ligne (hash, ou « non » et pourquoi), puis " : "") +
-           std::string(isolated ? "**Message de commit** en première ligne (une ligne neutre au format conventionnel, ex. "
+           std::string(isolated ? "**Message de commit** en première ligne (une ligne neutre au format conventionnel, 72 caractères au plus, ex. "
                                   "`feat(detecteur): seuil adaptatif` : ClaudeDesk s'en sert pour committer ton travail), "
                                   "puis "
                                 : "") +
@@ -5640,42 +5640,84 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
     }
 }
 
-// Titre du commit d'une tâche : la ligne **Fait** du compte rendu de l'agent (ce qui a été fait), sinon la première
-// ligne de la tâche qui n'est pas un « Contexte : ». Banc du 07/12 : « 03 Dates : Contexte : projet C++20/CMake/… ».
+namespace {
+
+// Ligne d'un compte rendu sans son décor Markdown (puce, titre, citation, gras, code).
+std::string bareLine(std::string s) {
+    util::replaceAll(s, "**", "");
+    util::replaceAll(s, "`", "");
+    s = util::trim(s);
+    while (!s.empty() && std::string(":-*#>_ ").find(s[0]) != std::string::npos) s.erase(0, 1);
+    return util::trim(s);
+}
+
+// « type(portée): texte » (format conventionnel).
+bool isConventional(const std::string& s) {
+    static const std::regex form(R"(^(feat|fix|docs|test|refactor|chore|perf|build|ci|style)(\([^()]*\))?!?: +\S.*)");
+    return std::regex_match(s, form);
+}
+
+// « Aucun commit, push ni build effectué » : ce que l'agent n'a pas fait n'est jamais un titre.
+bool saysNoCommit(const std::string& s) {
+    const std::string l = util::toLower(s);
+    if (l == "non" || l == "aucun" || l == "aucun.") return true;
+    for (const char* start : {"non ", "aucun ", "pas de ", "pas un "})
+        if (util::startsWith(l, start) && l.find("commit") != std::string::npos) return true;
+    return false;
+}
+
+// Valeur de la dernière rubrique `label` (en minuscules) : « **Label** : x », « **Label :** x », « Label: x », ou un
+// libellé seul suivi de la valeur à la ligne. `accept` écarte ce qui ne peut pas servir de titre.
+template <class F>
+std::string labelled(const std::vector<std::string>& lines, const std::string& label, F accept) {
+    for (size_t i = lines.size(); i-- > 0;) {
+        const std::string bare = bareLine(lines[i]);
+        std::string low = util::toLower(bare);
+        util::replaceAll(low, "\xC3\x89", "\xC3\xA9");  // « PROPOSÉ » : toLower ne change que l'ASCII
+        if (!util::startsWith(low, label)) continue;
+        std::string rest = bare.substr(label.size());
+        for (const char* space : {"\xC2\xA0", "\xE2\x80\xAF"}) util::replaceAll(rest, space, " ");  // insécables
+        rest = util::trim(rest);
+        // Sans deux-points, seul un libellé isolé ou mis en gras compte (« Fait intéressant » n'en est pas un).
+        if (!rest.empty() && rest[0] != ':') {
+            std::string raw = util::toLower(lines[i]);
+            util::replaceAll(raw, "\xC3\x89", "\xC3\xA9");
+            if (raw.find("**" + label + "**") == std::string::npos) continue;
+        }
+        std::string value = bareLine(rest);
+        for (size_t j = i + 1; value.empty() && j < lines.size() && j <= i + 3; ++j) value = bareLine(lines[j]);
+        if (!value.empty() && !saysNoCommit(value) && accept(value)) return value;
+    }
+    return {};
+}
+
+}  // namespace
+
+// Titre du commit d'une tâche, entier (`Integrator::commitMessage` le coupe) : le message proposé par l'agent, sinon
+// une ligne au format conventionnel, sinon la rubrique « Fait » ; la consigne seulement en dernier recours.
 std::string commitTitle(const std::string& report, const std::string& task) {
-    auto clean = [](std::string s) {
-        util::replaceAll(s, "**", "");
-        util::replaceAll(s, "`", "");
-        s = util::trim(s);
-        while (!s.empty() && (s[0] == ':' || s[0] == '-' || s[0] == ' ')) s.erase(0, 1);
-        return util::firstLine(s, 72);
-    };
-    std::string r = report;
-    // Message rédigé par l'agent (« **Message de commit** : feat(x): … ») : neutre et au format conventionnel.
-    for (const char* key : {"**Message de commit**", "**Message de commit :**", "Message de commit"}) {
-        size_t m = r.rfind(key);
-        if (m == std::string::npos) continue;
-        std::string rest = r.substr(m + std::string(key).size());
-        int n = 0;
-        for (auto& l : util::splitLines(rest)) {
-            std::string c = clean(l);
-            if (!c.empty()) return c;
-            if (++n > 2) break;
-        }
+    const std::vector<std::string> lines = util::splitLines(report);
+    const auto any = [](const std::string&) { return true; };
+    for (const char* label : {"message de commit propos\xC3\xA9", "message de commit", "commit propos\xC3\xA9"})
+        if (std::string v = labelled(lines, label, any); !v.empty()) return v;
+    // « Commit » seul sert aussi à dire s'il y en a eu un : seule la forme conventionnelle est un message.
+    if (std::string v = labelled(lines, "commit", isConventional); !v.empty()) return v;
+    // Avec portée d'abord : « build: 0 avertissement » dans une vérification a la même forme.
+    std::string unscoped;
+    for (const std::string& line : lines) {
+        const std::string c = bareLine(line);
+        if (!isConventional(c)) continue;
+        if (c.find('(') < c.find(':')) return c;
+        if (unscoped.empty()) unscoped = c;
     }
-    if (size_t f = r.rfind("**Fait**"); f != std::string::npos) {
-        std::string rest = r.substr(f + 8);
-        for (auto& l : util::splitLines(rest)) {
-            std::string c = clean(l);
-            if (!c.empty()) return c;
-        }
-    }
-    for (auto& l : util::splitLines(task)) {
-        std::string c = clean(l);
+    if (!unscoped.empty()) return unscoped;
+    if (std::string v = labelled(lines, "fait", any); !v.empty()) return v;
+    for (const std::string& line : util::splitLines(task)) {
+        std::string c = bareLine(line);
         if (c.empty() || util::startsWith(util::toLower(c), "contexte")) continue;
         return c;
     }
-    return clean(task);
+    return bareLine(task);
 }
 
 namespace {

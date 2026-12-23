@@ -296,7 +296,8 @@ Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste*
 `apres=<agent>` (suite conditionnelle, `OrchTask::afterId`, sans tour du
 cerveau : `chainedFollowUp`), `ressource=<nom>` (exclusive pour toute la tâche, dans `reservationConflict`),
 `@@CERVEAU modele=… effort=…` (`brainSelfModel`), `brainExtraDirs` (--add-dir), « produit propre » (`cleanProduct` :
-consignes, commits neutres `Integrator::commitMessage`, `scanTraces` sur `addedTextsSince` → renvoi une fois à
+consignes, commits neutres `Integrator::commitMessage` (titre `commitTitle` : message proposé, sinon ligne conventionnelle,
+sinon « Fait », la consigne en dernier ; au-delà de 72 caractères, coupé entre deux mots et entier dans le corps), `scanTraces` sur `addedTextsSince` → renvoi une fois à
 l'agent, `steeringAllowed`), ce renvoi garde le premier compte rendu (`priorReport`, sous `kRetouchTitle`, coupé à part par
 `clipReport`), sauf si la réponse en redit chaque ligne, et le message de commit vient toujours du premier
 (`OrchTask::titleReport`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé

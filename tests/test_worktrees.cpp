@@ -121,6 +121,37 @@ TEST_CASE("worktrees : tâche intégrée, vérifiée, puis main avancée (arbre 
     REQUIRE(until(in, repo.runner, [&] { return in.lane("01 Zones").stage == AgentStage::NoChange; }));
 }
 
+TEST_CASE("worktrees : titre de commit trop long, coupé entre deux mots et entier dans le corps") {
+    Repo repo;
+    Integrator in;
+    in.settings.enabled = true;
+    in.settings.neutralCommits = true;
+    in.settings.verifyCommand = "exit 0";
+
+    // 72 octets ne sont pas 72 caractères : un titre accentué qui tient ne change pas et n'a pas de corps.
+    std::string accented = "fix(été): ";
+    while (accented.size() < 90) accented += "é";
+    CHECK(in.commitMessage("01 A", accented) == accented);
+    CHECK(in.commitMessage("01 A", "") == "chore: intégration");
+    // Un mot démesuré : coupé entre deux caractères, 72 au plus.
+    std::string word;
+    for (int i = 0; i < 80; ++i) word += "é";
+    CHECK(in.commitMessage("01 A", word) == word.substr(0, 142) + "…\n\n" + word);
+
+    in.begin(repo.path());
+    REQUIRE(until(in, repo.runner, [&] { return in.repo != Integrator::Repo::Checking; }));
+    REQUIRE(ready(in, repo.runner, "01 Zones"));
+    repo.write("zones.txt", "zones\n", in.agentWorkDir("01 Zones"));
+    const std::string title = "docs(refonte): mise à jour des essais, du vocabulaire et du banc au 2026-12-23";
+    in.submit("01 Zones", title, "");
+    REQUIRE(until(in, repo.runner, [&] {
+        return repo.git({"log", "-1", "--format=%s"}).output.find("docs(refonte)") != std::string::npos;
+    }));
+    CHECK(util::trim(repo.git({"log", "-1", "--format=%s"}).output) ==
+          "docs(refonte): mise à jour des essais, du vocabulaire et du banc au…");
+    CHECK(util::trim(repo.git({"log", "-1", "--format=%b"}).output) == title);
+}
+
 TEST_CASE("worktrees : conflit entre deux agents, la fusion est annulée") {
     Repo repo;
     Integrator in;
