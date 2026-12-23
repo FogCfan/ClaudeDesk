@@ -119,11 +119,36 @@ struct LaunchCheck {
     bool claudeFound = true, hasProject = true, folderOk = true, ownActive = false, unreadable = false;
     size_t agents = 0;
     std::string objective;
+    bool suggest = false;  // « Me proposer des améliorations » : l'objectif est facultatif
 };
 std::string launchBlock(const LaunchCheck& c);
 // Formulaire « Déléguer » : le refus des orchestrations d'abord, puis ce qu'il ne voit pas (équipe et dossier du
 // projet, enregistrement illisible, pause, objectif).
 std::string delegateBlock(const LaunchCheck& c, const claude::OrchVerdict& verdict);
+
+// --- Champ d'objectif ---
+
+// Où en est le projet : jamais lancé, arrêté avant la fin, en cours ou en pause, terminé.
+enum class LastRun { None, Stopped, Running, Finished };
+LastRun lastRun(const claude::OrchestratorSettings& s, claude::OrchState state, int cycle, bool launched);
+
+// Texte type d'un projet jamais lancé : montré en exemple grisé, jamais comme une saisie.
+std::string exampleObjective(claude::ProjectKind k);
+// Efface un texte type enregistré d'office par une version précédente dans un projet jamais lancé.
+void dropExampleObjective(claude::OrchestratorSettings& s, LastRun last);
+
+inline constexpr const char* kObjectiveHelp =
+    "Ce qui doit rester vrai d'un lancement à l'autre se met dans les notes du projet :\n"
+    "l'orchestrateur les reçoit déjà.";
+
+struct DelegateDraft;
+struct ObjectiveView {
+    bool suggest = false;
+    std::string text;      // contenu du champ : objectif, ou précision
+    std::string previous;  // non vide : « Reprendre l'objectif précédent » le remet
+    bool fromLast = false; // texte du dernier lancement resté en place : mention et « Effacer »
+};
+ObjectiveView objectiveView(const claude::OrchestratorSettings& s, const DelegateDraft& d, LastRun last);
 
 // Orchestration d'un projet telle qu'elle serait chargée, lue sans rien écrire ni renommer : enregistrement (ou
 // `live`, l'état en mémoire) puis consignes préparées.
@@ -131,6 +156,7 @@ struct DelegatePreview {
     claude::OrchestratorSettings settings;
     claude::OrchState state = claude::OrchState::Idle;
     bool unreadable = false;
+    LastRun last = LastRun::None;
 };
 DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const std::string& live = {});
 
@@ -139,6 +165,8 @@ DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const s
 struct DelegateDraft {
     std::string objective;
     bool typed = false;
+    std::optional<bool> suggest;       // mode choisi
+    std::optional<std::string> focus;  // précision tapée pour les propositions
     int preset = -1;
     bool custom = false;
     std::optional<claude::OrchestratorSettings> budget;
@@ -147,8 +175,6 @@ struct DelegateDraft {
 claude::OrchestratorSettings draftSettings(const claude::OrchestratorSettings& saved, const DelegateDraft& d);
 // Au lancement seulement : écrit le budget du brouillon dans les réglages du projet.
 void applyDraftBudget(claude::OrchestratorSettings& s, claude::BudgetChoice& choice, const DelegateDraft& d);
-// Texte du champ : ce qui a été tapé, sinon l'objectif enregistré.
-std::string delegateObjective(const DelegateDraft& d, const std::string& saved);
 // Projet proposé : le premier de `wanted` qui figure dans `projects`, sinon le premier projet ("" sans projet).
 std::string delegateDefault(const std::vector<std::string>& wanted, const std::vector<std::string>& projects);
 

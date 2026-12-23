@@ -582,7 +582,7 @@ void applyDesign(const ProjectDesign& d, OrchestratorSettings& s) {
         o += "\n\nJalons, dans l'ordre :\n";
         for (size_t i = 0; i < d.milestones.size(); ++i) o += std::to_string(i + 1) + ". " + d.milestones[i] + "\n";
     }
-    s.objective = util::trim(o);
+    s.setRunObjective(false, util::trim(o));
     s.projectKind = d.kind.empty() ? "software" : d.kind;
     s.visualChecks = d.visualChecks;
     s.browserAgents.clear();

@@ -6,7 +6,7 @@
 #include <SDL3/SDL.h>
 
 #include <imgui.h>
-#include <imgui_stdlib.h>
+#include <imgui_internal.h>  // InputTextEx : champ multiligne avec exemple grisé
 
 #include "app/App.h"
 #include "ui/Dictation.h"
@@ -40,22 +40,80 @@ void besideOrBelow(const std::string& text, const ImVec4& color) {
     ImGui::PopTextWrapPos();
 }
 
+int growString(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        auto* s = static_cast<std::string*>(data->UserData);
+        s->resize((size_t)data->BufTextLen);
+        data->Buf = s->data();
+    }
+    return 0;
+}
+
 }  // namespace
 
 // Champ du résultat voulu : Échap sort du champ (ou ferme le formulaire) sans annuler la saisie, qu'ImGui
 // remettrait sinon dans son état d'avant.
-bool App::launchObjectiveField(const char* id, std::string& text, float width, int lines, bool focus) {
+bool App::launchObjectiveField(const char* id, std::string& text, float width, int lines, bool focus,
+                              const char* hint) {
     const std::string before = text;
     const bool changed = ui::withMic(id, width, [&](float w) {
         if (focus) ImGui::SetKeyboardFocusHere();
-        return ImGui::InputTextMultiline(id, &text, ImVec2(w, ImGui::GetTextLineHeight() * lines),
-                                         ImGuiInputTextFlags_WordWrap);
+        return ImGui::InputTextEx(id, hint, text.data(), (int)text.capacity() + 1,
+                                  ImVec2(w, ImGui::GetTextLineHeight() * lines),
+                                  ImGuiInputTextFlags_Multiline | ImGuiInputTextFlags_WordWrap |
+                                      ImGuiInputTextFlags_CallbackResize,
+                                  growString, &text);
     });
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         text = before;
         return false;
     }
     return changed;
+}
+
+App::ObjectiveEdit App::drawObjectiveEditor(const char* id, ObjectiveView& v, claude::ProjectKind kind, LastRun last,
+                                            float width, int lines, bool focus) {
+    const auto& pal = ui::palette();
+    ObjectiveEdit edit = ObjectiveEdit::None;
+    ImGui::PushID(id);
+    static const char* const kModes[] = {"Écrire un objectif", "Me proposer des améliorations"};
+    int mode = v.suggest ? 1 : 0;
+    if (ui::segmented("mode", &mode, kModes, 2)) {
+        v.suggest = mode == 1;
+        edit = ObjectiveEdit::Mode;
+    }
+    const std::string hint = v.suggest              ? "Sur quoi ? Laissez vide pour tout le projet"
+                             : last == LastRun::None ? "Exemple : " + exampleObjective(kind)
+                                                     : std::string();
+    // Un identifiant par mode : la saisie en cours d'un champ ne passe pas dans l'autre.
+    if (edit == ObjectiveEdit::None &&
+        launchObjectiveField(v.suggest ? "##precision" : "##objectif", v.text, width, v.suggest ? 2 : lines, focus,
+                             hint.empty() ? nullptr : hint.c_str()))
+        edit = ObjectiveEdit::Text;
+    if (v.fromLast) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled(v.suggest ? "Précision du dernier lancement" : "Objectif du dernier lancement");
+        ui::sameLineIfFits(ui::buttonWidth("Effacer"));
+        if (ui::chip("Effacer", &pal.link)) {
+            v.text.clear();
+            ImGui::ClearActiveID();
+            edit = ObjectiveEdit::Text;
+        }
+    } else if (!v.previous.empty()) {
+        if (ui::chip(v.suggest ? "Reprendre la précision précédente" : "Reprendre l'objectif précédent", &pal.link)) {
+            v.text = v.previous;
+            edit = ObjectiveEdit::Text;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
+            ImGui::TextUnformatted(util::truncateUtf8(v.previous, 600).c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
+    ImGui::PopID();
+    return edit;
 }
 
 // Liste des budgets : les quatre niveaux et « Personnalisé » (4).
@@ -177,9 +235,11 @@ void App::delegateRefresh() {
         c.ownActive = delegate_.preview.state != claude::OrchState::Idle &&
                       delegate_.preview.state != claude::OrchState::Finished;
         c.unreadable = delegate_.preview.unreadable;
-        c.objective = delegateObjective(draft, delegate_.preview.settings.objective);
+        const ObjectiveView view = objectiveView(delegate_.preview.settings, draft, delegate_.preview.last);
+        c.objective = view.text;
+        c.suggest = view.suggest;
     }
-    delegate_.block = delegateBlock(c, orchCanLaunch(delegate_.project, c.objective));
+    delegate_.block = delegateBlock(c, orchCanLaunch(delegate_.project, c.suggest ? "-" : c.objective));
 }
 
 void App::delegatePrepare() {
@@ -198,9 +258,10 @@ void App::delegateStart() {
     delegateRefresh();
     if (!delegate_.block.empty()) return;
     ws::Folder* f = workspace_.findFolderByPath(util::pathFromUtf8(delegate_.project));
-    const DelegateDraft draft = delegate_.drafts[delegate_.project];
-    const std::string objective = delegateObjective(draft, delegate_.preview.settings.objective);
-    if (!launchOrchestration(f, objective, draft, delegate_.error)) return;
+    DelegateDraft draft = delegate_.drafts[delegate_.project];
+    const ObjectiveView view = objectiveView(delegate_.preview.settings, draft, delegate_.preview.last);
+    draft.suggest = view.suggest;
+    if (!launchOrchestration(f, view.text, draft, delegate_.error)) return;
     delegate_.drafts.erase(delegate_.project);
     delegate_.open = false;
     dashReadSaved();
@@ -259,11 +320,23 @@ void App::drawDelegateForm(bool detached) {
 
         const claude::OrchestratorSettings& s = delegate_.preview.settings;
         DelegateDraft& draft = delegate_.drafts[delegate_.project];
-        label(fontBold, "Que faut-il obtenir ?");
-        std::string text = delegateObjective(draft, s.objective);
-        if (launchObjectiveField("##objectif", text, 0, 4, appearing)) {
-            draft.objective = text;
-            draft.typed = changed = true;
+        const LastRun last = delegate_.preview.last;
+        label(fontBold, last == LastRun::Finished ? "Que faut-il obtenir ensuite ?" : "Que faut-il obtenir ?");
+        ImGui::SameLine();
+        ui::helpMarker(kObjectiveHelp);
+        ObjectiveView view = objectiveView(s, draft, last);
+        const auto kind = claude::projectKindFromId(f ? f->projectKind : s.projectKind);
+        const ObjectiveEdit edit = drawObjectiveEditor("##delegue", view, kind, last, 0, 4, appearing);
+        if (edit == ObjectiveEdit::Mode) {
+            draft.suggest = view.suggest;
+            changed = true;
+        } else if (edit == ObjectiveEdit::Text) {
+            if (view.suggest) draft.focus = view.text;
+            else {
+                draft.objective = view.text;
+                draft.typed = true;
+            }
+            changed = true;
         }
 
         label(fontBold, "Combien dépenser ?");
@@ -315,13 +388,15 @@ void App::drawDelegateForm(bool detached) {
         }
     }
 
+    const bool proposing =
+        !noProject && objectiveView(delegate_.preview.settings, delegate_.drafts[delegate_.project], delegate_.preview.last).suggest;
     ImGui::Spacing();
     if (!noProject) ImGui::TextDisabled("Vous pourrez arrêter à tout moment.");
     if (changed) delegateRefresh();
     const bool blocked = !delegate_.block.empty();
     ImGui::BeginDisabled(blocked);
     ui::pushAccentButton();
-    go = ImGui::Button(noProject ? "Préparer" : "Commencer");
+    go = ImGui::Button(noProject ? "Préparer" : proposing ? "Proposer" : "Commencer");
     ui::popAccentButton();
     ImGui::EndDisabled();
     ImGui::SameLine();

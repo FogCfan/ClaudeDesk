@@ -481,7 +481,7 @@ int App::run(int argc, char** argv) {
         }
         if (orch_ && !optOrchestrate_.empty()) {
             // « - » : l'objectif et les réglages enregistrés dans _orchestrateur.json (banc des worktrees).
-            if (optOrchestrate_ != "-") orch_->settings.objective = optOrchestrate_;
+            if (optOrchestrate_ != "-") orch_->settings.setRunObjective(false, optOrchestrate_);
             if (optEconomy_.empty() && !optScreenshot_.empty())
                 orch_->settings.maxCycles = std::min(orch_->settings.maxCycles, 4);  // captures : court
             orchestratorStart();

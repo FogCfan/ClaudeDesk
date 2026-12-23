@@ -123,14 +123,8 @@ TEST_CASE("déléguer : chaque raison de blocage") {
     CHECK(why([](auto& c) { c.objective = "  \n"; }) == "Écrivez ce qu'il faut obtenir.");
 }
 
-TEST_CASE("déléguer : préremplissage et projet proposé") {
+TEST_CASE("déléguer : projet proposé") {
     app::DelegateDraft d;
-    CHECK(app::delegateObjective(d, "enregistré") == "enregistré");
-    d.typed = true;
-    d.objective = "tapé";
-    CHECK(app::delegateObjective(d, "enregistré") == "tapé");
-    d.objective.clear();  // effacé à la main : le champ reste vide
-    CHECK(app::delegateObjective(d, "enregistré").empty());
     CHECK(app::delegateDefault({"", "b"}, {"a", "b"}) == "b");
     CHECK(app::delegateDefault({"inconnu"}, {"a", "b"}) == "a");
     CHECK(app::delegateDefault({"a"}, {}).empty());
@@ -419,4 +413,105 @@ TEST_CASE("publication : accords et adresse du dépôt") {
     CHECK(app::repoWebUrl("/tmp/distant.git").empty());
     CHECK(app::repoWebUrl("https://github.com.exemple.net/a/b").empty());
     CHECK(app::repoLabel(pending("a")) == "exemple/boutique");
+}
+
+TEST_CASE("champ d'objectif : jamais lancé, arrêté, terminé") {
+    using app::LastRun;
+    claude::OrchestratorSettings s;
+    app::DelegateDraft d;
+    CHECK(app::lastRun(s, claude::OrchState::Idle, 0, false) == LastRun::None);
+    CHECK(app::lastRun(s, claude::OrchState::Idle, 2, true) == LastRun::Stopped);
+    CHECK(app::lastRun(s, claude::OrchState::Paused, 2, true) == LastRun::Running);
+    CHECK(app::lastRun(s, claude::OrchState::Finished, 2, true) == LastRun::Finished);
+
+    // Jamais lancé : le texte type enregistré d'office est effacé, un objectif écrit reste affiché.
+    s.objective = app::exampleObjective(claude::ProjectKind::Document);
+    app::dropExampleObjective(s, LastRun::None);
+    CHECK(s.objective.empty());
+    s.objective = "Écrit par le Designer";
+    app::dropExampleObjective(s, LastRun::None);
+    CHECK(app::objectiveView(s, d, LastRun::None).text == "Écrit par le Designer");
+
+    // Arrêté : le texte reste, avec la mention ; effacé, il se reprend.
+    auto v = app::objectiveView(s, d, LastRun::Stopped);
+    CHECK(v.text == "Écrit par le Designer");
+    CHECK(v.fromLast);
+    CHECK(v.previous.empty());
+    s.nextObjective = "";
+    v = app::objectiveView(s, d, LastRun::Stopped);
+    CHECK(v.text.empty());
+    CHECK(v.previous == "Écrit par le Designer");
+    s.nextObjective.reset();
+
+    // Terminé : champ vide, l'ancien texte proposé, jamais perdu par une saisie.
+    v = app::objectiveView(s, d, LastRun::Finished);
+    CHECK(v.text.empty());
+    CHECK(v.previous == "Écrit par le Designer");
+    s.nextObjective = "La suite";
+    CHECK(app::objectiveView(s, d, LastRun::Finished).text == "La suite");
+    CHECK(s.objective == "Écrit par le Designer");
+    d.objective = "Tapé dans Déléguer";
+    d.typed = true;
+    CHECK(app::objectiveView(s, d, LastRun::Finished).text == "Tapé dans Déléguer");
+    s.setRunObjective(false, "Tapé dans Déléguer");
+    CHECK_FALSE(s.nextObjective);
+}
+
+TEST_CASE("objectif composé : propositions d'améliorations") {
+    const std::string m = claude::suggestionObjective(claude::ProjectKind::Software, "  l'accueil ");
+    for (const char* part : {"lecture seule", "3 à 6", "@@HUMAIN", "Faire", "Plus tard", "Non", "le code",
+                             "Sur quoi, selon l'humain : l'accueil\n", "avant la réponse"})
+        CHECK(m.find(part) != std::string::npos);
+    const std::string doc = claude::suggestionObjective(claude::ProjectKind::Document, "");
+    CHECK(doc.find("Sur quoi") == std::string::npos);
+    CHECK(doc.find("les documents, leur plan") != std::string::npos);
+
+    claude::OrchestratorSettings s;
+    s.objective = "Ancien objectif";
+    s.setRunObjective(true, "l'accueil");
+    CHECK(s.objective == "Ancien objectif");
+    CHECK(s.hasRunObjective());
+    CHECK(s.runObjective() == claude::suggestionObjective(claude::ProjectKind::Software, "l'accueil"));
+    // Après des propositions, l'objectif écrit reste à part ; la précision n'est jamais le texte composé.
+    auto v = app::objectiveView(s, {}, app::LastRun::Stopped);
+    CHECK(v.suggest);
+    CHECK(v.text == "l'accueil");
+    s.nextSuggest = false;
+    v = app::objectiveView(s, {}, app::LastRun::Stopped);
+    CHECK(v.text.empty());
+    CHECK(v.previous == "Ancien objectif");
+
+    app::LaunchCheck c{.agents = 1, .suggest = true};
+    CHECK(app::launchBlock(c).empty());
+
+    // Le premier message et le rappel portent le même texte composé.
+    claude::Orchestrator o;
+    o.settings = s;
+    CHECK(o.firstMessage({}, "").find(s.runObjective()) != std::string::npos);
+}
+
+TEST_CASE("objectif : relecture des réglages, anciens fichiers compris") {
+    claude::Orchestrator old;
+    old.fromJson(nlohmann::json::parse(R"({"settings":{"objective":"Ancien"}})"));
+    CHECK_FALSE(old.settings.suggest);
+    CHECK_FALSE(old.settings.nextSuggest);
+    CHECK(old.settings.runObjective() == "Ancien");
+    CHECK_FALSE(old.toJson()["settings"].contains("suggest"));
+
+    claude::Orchestrator o;
+    o.settings.objective = "Ancien";
+    o.settings.setRunObjective(true, "l'accueil");
+    o.settings.nextObjective = "La suite";
+    claude::Orchestrator back;
+    back.fromJson(o.toJson());
+    CHECK(back.settings.suggest);
+    CHECK(back.settings.suggestFocus == "l'accueil");
+    CHECK(back.settings.objective == "Ancien");
+    CHECK(back.settings.nextObjective == std::optional<std::string>("La suite"));
+
+    // Un objectif préparé pour la session remplace la demande de propositions.
+    back.applyPrepared(nlohmann::json::parse(R"({"settings":{"objective":"Préparé"}})"));
+    CHECK_FALSE(back.settings.suggest);
+    CHECK_FALSE(back.settings.nextObjective);
+    CHECK(back.settings.runObjective() == "Préparé");
 }

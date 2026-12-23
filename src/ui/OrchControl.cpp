@@ -47,7 +47,7 @@ claude::LaunchFacts App::orchLaunchFacts(const std::string& id) {
     f.cliFound = !claudeExe_.empty();
     f.agents = p ? (int)p->agents().size() : 0;
     if (const claude::OrchRun* run = orchRuns_.find(id)) {
-        f.objectiveMissing = util::trim(run->engine.settings.objective).empty();
+        f.objectiveMissing = !run->engine.settings.hasRunObjective();
         f.refusal = orchRuns_.arbiter.launchRefusal(id, &f.conflictId);
         return f;
     }
@@ -83,7 +83,9 @@ bool App::orchLoad(const std::string& id) {
 
 App::OrchVerdict App::orchLaunch(const std::string& id, const std::string& objective, const DelegateDraft* budget) {
     claude::LaunchFacts facts = orchLaunchFacts(id);
-    const bool given = !util::trim(objective).empty();
+    // Demande de propositions : `objective` est sa précision, facultative.
+    const bool suggest = budget && budget->suggest.value_or(false);
+    const bool given = suggest || !util::trim(objective).empty();
     if (given) facts.objectiveMissing = false;
     OrchVerdict v = orchRuns_.launchVerdict(id, facts);
     if (!v.ok) return v;
@@ -95,10 +97,16 @@ App::OrchVerdict App::orchLaunch(const std::string& id, const std::string& objec
     if (given) facts.objectiveMissing = false;
     v = orchRuns_.launchVerdict(id, facts);
     if (!v.ok) return v;
-    if (given) orch_->settings.objective = objective, orch_->changed = true;
+    const claude::OrchestratorSettings before = orch_->settings;
+    if (given) orch_->settings.setRunObjective(suggest, objective), orch_->changed = true;
     if (budget) applyDraftBudget(orch_->settings, budgetChoice_[id], *budget), orch_->changed = true;
-    if (!orchestratorStart())
+    if (!orchestratorStart()) {
+        // Rien n'est parti : l'objectif précédent et la saisie préparée reviennent.
+        claude::OrchestratorSettings& s = orch_->settings;
+        s.objective = before.objective, s.suggest = before.suggest, s.suggestFocus = before.suggestFocus;
+        s.nextSuggest = before.nextSuggest, s.nextObjective = before.nextObjective, s.nextFocus = before.nextFocus;
         return {false, orch_->log.empty() ? "Le lancement a échoué." : orch_->log.back().text, {}};
+    }
     return {};
 }
 

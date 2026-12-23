@@ -131,6 +131,7 @@ void App::paletteDelegate(const std::string& text) {
     DelegateDraft& d = delegate_.drafts[delegate_.project];
     d.objective = d.typed && !d.objective.empty() ? d.objective + "\n" + text : text;
     d.typed = true;
+    d.suggest = false;
     delegateRefresh();
 }
 

@@ -26,33 +26,6 @@ using json = nlohmann::json;
 namespace {
 
 const char* kOrchFile = "_orchestrateur.json";
-const char* kDefaultObjective =
-    "Terminer la construction du logiciel en suivant le plan du projet (docs/PLAN.md s'il existe), "
-    "phase par phase, avec des tests qui passent à chaque étape.";
-
-// Objectif proposé par défaut selon le type de projet (l'humain le précise ensuite).
-std::string defaultObjective(claude::ProjectKind k) {
-    switch (k) {
-        case claude::ProjectKind::Concept:
-            return "Mener la réflexion du projet jusqu'à des documents clairs dans le dossier du projet : synthèse, "
-                   "options comparées, décisions argumentées et plan d'action, relus et cohérents.";
-        case claude::ProjectKind::Data:
-            return "Analyser les données du dossier du projet (sans jamais modifier les fichiers d'origine) et livrer un "
-                   "rapport de conclusions avec graphiques, chaque chiffre produit par un script reproductible.";
-        case claude::ProjectKind::Document:
-            return "Produire le document du projet (plan validé d'abord), structuré et sourcé, relu de façon croisée, "
-                   "et exporté au format demandé.";
-        case claude::ProjectKind::Hybrid:
-            return "Mener le projet de la conception (besoins, choix, maquette) à la réalisation, en suivant le plan "
-                   "(docs/PLAN.md s'il existe), avec documents et réalisation vérifiés et cohérents.";
-        case claude::ProjectKind::Auto:
-            return "Mener le projet à son terme en suivant son plan (docs/PLAN.md s'il existe), étape par étape, chaque "
-                   "livrable vérifié.";
-        default:
-            return kDefaultObjective;
-    }
-}
-
 // Résumé du rôle d'un agent : premières lignes utiles des notes de son dossier.
 // Phrases entières (coupées à la fin d'une phrase, sinon d'un mot), sans Markdown :
 // le résumé est inséré dans un message, un « ** » ou un « ` » orphelin casserait la mise en forme.
@@ -542,8 +515,8 @@ bool App::loadOrchestrator(ws::Folder* project) {
     }
     // Le type du projet fait foi (il peut avoir été changé depuis l'Inspecteur)
     if (!project->projectKind.empty()) orch_->settings.projectKind = project->projectKind;
-    if (orch_->settings.objective.empty())
-        orch_->settings.objective = defaultObjective(claude::projectKindFromId(orch_->settings.projectKind));
+    dropExampleObjective(orch_->settings,
+                         lastRun(orch_->settings, orch_->state, orch_->cycle, !orch_->brainConvId.empty()));
     // Consignes préparées pour la prochaine session (_orchestrateur.suite.json) : appliquées une fois, puis archivées.
     {
         const auto prep = project->path / "_orchestrateur.suite.json";
@@ -2112,6 +2085,24 @@ void App::drawOrchestratorActivity() {
     }
 }
 
+// Saisie faite sur la page ou dans les réglages : préparée pour le prochain lancement, l'objectif du précédent reste
+// enregistré. Elle l'emporte sur ce qui avait été tapé dans « Déléguer » sans lancer.
+void App::keepObjective(const ObjectiveView& view, ObjectiveEdit edit) {
+    auto& s = orch_->settings;
+    ws::Folder* proj = orchProjectFolder();
+    const auto it = proj ? delegate_.drafts.find(util::pathToUtf8(proj->path)) : delegate_.drafts.end();
+    DelegateDraft* draft = it != delegate_.drafts.end() ? &it->second : nullptr;
+    // Le mode montré est enregistré même quand seul le texte change (il a pu venir de « Déléguer »).
+    s.nextSuggest = view.suggest;
+    if (draft) draft->suggest.reset();
+    if (edit == ObjectiveEdit::Text) {
+        (view.suggest ? s.nextFocus : s.nextObjective) = view.text;
+        if (draft && view.suggest) draft->focus.reset();
+        if (draft && !view.suggest) draft->typed = false;
+    }
+    orch_->changed = true;
+}
+
 // Au repos (avant le départ, et après la fin) : objectif, budget, équipe, réglages et le bouton de lancement.
 void App::drawOrchestratorRest() {
     const auto& pal = ui::palette();
@@ -2135,17 +2126,18 @@ void App::drawOrchestratorRest() {
     const bool again = o.cycle > 0;
 
     ImGui::Spacing();
-    heading(o.state == claude::OrchState::Finished ? "Que faut-il obtenir ensuite ?" : "Que faut-il obtenir ?");
+    const LastRun last = lastRun(o.settings, o.state, o.cycle, !o.brainConvId.empty());
+    heading(last == LastRun::Finished ? "Que faut-il obtenir ensuite ?" : "Que faut-il obtenir ?");
+    ImGui::SameLine();
+    ui::helpMarker(kObjectiveHelp);
     // Même saisie que « Déléguer » : ce qui y a été tapé sans lancer s'affiche ici, mais rien n'est écrit dans le
     // projet tant qu'on n'agit pas sur cette page.
     const auto kept = delegate_.drafts.find(project);
     const DelegateDraft draft = kept != delegate_.drafts.end() ? kept->second : DelegateDraft{};
-    std::string text = delegateObjective(draft, o.settings.objective);
-    if (launchObjectiveField("##objectif", text, width, 3, false)) {
-        o.settings.objective = text;
-        o.changed = true;
-        if (kept != delegate_.drafts.end()) kept->second.typed = false;
-    }
+    ObjectiveView view = objectiveView(o.settings, draft, last);
+    const auto kind = claude::projectKindFromId(o.settings.projectKind);
+    const ObjectiveEdit edit = drawObjectiveEditor("##page", view, kind, last, width, 3, false);
+    if (edit != ObjectiveEdit::None) keepObjective(view, edit);
     ImGui::Spacing();
     ImGui::AlignTextToFramePadding();
     heading("Budget");
@@ -2240,11 +2232,12 @@ void App::drawOrchestratorRest() {
 
     ImGui::Spacing();
     LaunchCheck check = rest_.check;
-    check.objective = text;
+    check.objective = view.text;
+    check.suggest = view.suggest;
     const std::string block = delegateBlock(check, rest_.verdict);
     ImGui::BeginDisabled(!block.empty());
     ui::pushAccentButton();
-    const bool go = ImGui::Button(again ? "Relancer" : "Démarrer", ImVec2(fs * 8, 0));
+    const bool go = ImGui::Button(view.suggest ? "Proposer" : again ? "Relancer" : "Démarrer", ImVec2(fs * 8, 0));
     ui::popAccentButton();
     ImGui::EndDisabled();
     if (again && ImGui::IsItemHovered())
@@ -2260,7 +2253,9 @@ void App::drawOrchestratorRest() {
     ImGui::Spacing();
     if (go && block.empty()) {
         rest_.error.clear();
-        if (launchOrchestration(proj, text, draft, rest_.error)) delegate_.drafts.erase(project);
+        DelegateDraft sent = draft;
+        sent.suggest = view.suggest;
+        if (launchOrchestration(proj, view.text, sent, rest_.error)) delegate_.drafts.erase(project);
     }
 }
 
@@ -2506,14 +2501,15 @@ void App::drawOrchestratorSettings() {
                 ImGui::TextUnformatted("Objectif");
                 help("objective");
                 ImGui::BeginDisabled(o.running());
-                const bool typed = ui::withMic("##objective", 0, [&](float w) {
-                    return ImGui::InputTextMultiline("##objective", &o.settings.objective, ImVec2(w, ImGui::GetTextLineHeight() * 4),
-                                                     ImGuiInputTextFlags_WordWrap);
-                });
-                changedIf(typed);
-                // Cette saisie l'emporte sur ce qui avait été tapé dans « Déléguer » sans lancer.
-                if (typed && orchProjectFolder())
-                    delegate_.drafts.erase(util::pathToUtf8(orchProjectFolder()->path));
+                const LastRun last = lastRun(o.settings, o.state, o.cycle, !o.brainConvId.empty());
+                const auto kept = orchProjectFolder()
+                                      ? delegate_.drafts.find(util::pathToUtf8(orchProjectFolder()->path))
+                                      : delegate_.drafts.end();
+                ObjectiveView view = objectiveView(
+                    o.settings, kept != delegate_.drafts.end() ? kept->second : DelegateDraft{}, last);
+                const ObjectiveEdit edit = drawObjectiveEditor(
+                    "##reglages", view, claude::projectKindFromId(o.settings.projectKind), last, 0, 4, false);
+                if (edit != ObjectiveEdit::None) keepObjective(view, edit);
                 ImGui::EndDisabled();
             }
             if (show("level")) {

@@ -24,6 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "claude/ProjectKind.h"
 #include "claude/LocalModes.h"
 #include "claude/LocalTask.h"
 #include "claude/QuotaPacer.h"
@@ -428,8 +429,22 @@ PublishFailure classifyPublishFailure(const std::string& output);
 const char* publishFailureText(PublishFailure f);           // phrase simple
 std::vector<EnvOverride> quietGitEnv(bool sshBatch);        // jamais de question dans un terminal invisible
 
+// Objectif composé pour « Me proposer des améliorations » : examen en lecture seule, propositions soumises une à une,
+// rien n'est modifié avant la réponse. `focus` : sur quoi, facultatif (saisie de l'utilisateur, telle quelle).
+std::string suggestionObjective(ProjectKind kind, const std::string& focus);
+
 struct OrchestratorSettings {
+    // Lancement en cours (ou dernier) : objectif écrit, ou demande de propositions et sa précision. Ne change qu'au
+    // lancement (setRunObjective), pour que l'objectif précédent reste disponible jusque-là.
     std::string objective;
+    bool suggest = false;
+    std::string suggestFocus;
+    // Saisie préparée pour le prochain lancement depuis la page ; absent : rien n'a été touché.
+    std::optional<bool> nextSuggest;
+    std::optional<std::string> nextObjective, nextFocus;
+    void setRunObjective(bool proposals, const std::string& text);  // `text` : objectif, ou précision
+    std::string runObjective() const;                               // ce que reçoit l'orchestrateur
+    bool hasRunObjective() const;
     // Type de projet (claude/ProjectKind : software, concept, data, document, hybrid, auto) : méthode de travail,
     // vérifications et vocabulaire du cerveau et des agents. Défaut « software » (orchestrations d'avant les types).
     std::string projectKind = "software";

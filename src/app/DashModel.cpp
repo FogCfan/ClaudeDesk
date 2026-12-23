@@ -252,7 +252,7 @@ std::string launchBlock(const LaunchCheck& c) {
     if (c.ownActive) return "Ce projet a déjà une orchestration en cours ou en pause.";
     if (!c.folderOk) return "Le dossier de travail du projet est introuvable.";
     if (!c.agents) return "Ce projet n'a pas encore d'équipe : ajoutez-lui un thème.";
-    if (util::trim(c.objective).empty()) return "Écrivez ce qu'il faut obtenir.";
+    if (!c.suggest && util::trim(c.objective).empty()) return "Écrivez ce qu'il faut obtenir.";
     return {};
 }
 
@@ -279,10 +279,68 @@ DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const s
     }
     out.settings = o.settings;
     out.state = o.state;
+    out.last = lastRun(o.settings, o.state, o.cycle, !o.brainConvId.empty());
+    dropExampleObjective(out.settings, out.last);
     return out;
 }
 
-std::string delegateObjective(const DelegateDraft& d, const std::string& saved) { return d.typed ? d.objective : saved; }
+LastRun lastRun(const claude::OrchestratorSettings& s, claude::OrchState state, int cycle, bool launched) {
+    if (state == claude::OrchState::Finished) return LastRun::Finished;
+    if (state != claude::OrchState::Idle) return LastRun::Running;
+    // Une conversation d'orchestrateur ou un cycle : le projet a déjà été lancé.
+    return cycle > 0 || (launched && s.hasRunObjective()) ? LastRun::Stopped : LastRun::None;
+}
+
+std::string exampleObjective(claude::ProjectKind k) {
+    switch (k) {
+        case claude::ProjectKind::Concept:
+            return "Mener la réflexion du projet jusqu'à des documents clairs dans le dossier du projet : synthèse, "
+                   "options comparées, décisions argumentées et plan d'action, relus et cohérents.";
+        case claude::ProjectKind::Data:
+            return "Analyser les données du dossier du projet (sans jamais modifier les fichiers d'origine) et livrer un "
+                   "rapport de conclusions avec graphiques, chaque chiffre produit par un script reproductible.";
+        case claude::ProjectKind::Document:
+            return "Produire le document du projet (plan validé d'abord), structuré et sourcé, relu de façon croisée, "
+                   "et exporté au format demandé.";
+        case claude::ProjectKind::Hybrid:
+            return "Mener le projet de la conception (besoins, choix, maquette) à la réalisation, en suivant le plan "
+                   "(docs/PLAN.md s'il existe), avec documents et réalisation vérifiés et cohérents.";
+        case claude::ProjectKind::Auto:
+            return "Mener le projet à son terme en suivant son plan (docs/PLAN.md s'il existe), étape par étape, chaque "
+                   "livrable vérifié.";
+        default:
+            return "Terminer la construction du logiciel en suivant le plan du projet (docs/PLAN.md s'il existe), "
+                   "phase par phase, avec des tests qui passent à chaque étape.";
+    }
+}
+
+void dropExampleObjective(claude::OrchestratorSettings& s, LastRun last) {
+    if (last != LastRun::None) return;
+    for (claude::ProjectKind k : claude::allProjectKinds())
+        if (s.objective == exampleObjective(k)) s.objective.clear();
+}
+
+ObjectiveView objectiveView(const claude::OrchestratorSettings& s, const DelegateDraft& d, LastRun last) {
+    ObjectiveView v;
+    if (last == LastRun::Running) {
+        v.suggest = s.suggest;
+        v.text = s.suggest ? s.suggestFocus : s.objective;
+        return v;
+    }
+    v.suggest = d.suggest ? *d.suggest : s.nextSuggest.value_or(s.suggest);
+    // Ce qu'a utilisé le dernier lancement dans ce mode. Après des propositions, l'objectif écrit est plus ancien.
+    const std::string& saved = v.suggest ? s.suggestFocus : s.objective;
+    const bool sameMode = v.suggest == s.suggest;
+    std::optional<std::string> typed = v.suggest ? s.nextFocus : s.nextObjective;
+    if (v.suggest && d.focus) typed = d.focus;
+    if (!v.suggest && d.typed) typed = d.objective;
+    if (typed) v.text = *typed;
+    else if (last != LastRun::Finished && sameMode) v.text = saved;
+    if (last == LastRun::None) return v;
+    if (v.text.empty()) v.previous = saved;
+    v.fromLast = last == LastRun::Stopped && sameMode && !v.text.empty() && v.text == saved;
+    return v;
+}
 
 claude::OrchestratorSettings draftSettings(const claude::OrchestratorSettings& saved, const DelegateDraft& d) {
     claude::OrchestratorSettings s = saved;

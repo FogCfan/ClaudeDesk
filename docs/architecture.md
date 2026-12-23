@@ -338,6 +338,18 @@ logique dans `Orchestrator` (`BudgetChoice`, `applyBudgetMarkers`), retenue par 
 correspond à aucun niveau. Dans « Déléguer », les valeurs restent dans le brouillon (`applyDraftBudget` au lancement).
 Captures : `--panel orchestrator:perso`.
 
+**Champ d'objectif** (2026-12-23 ; page, réglages et « Déléguer » : `drawObjectiveEditor`, règles pures
+`objectiveView`, `lastRun` dans DashModel). Jamais lancé : vide, le texte type n'est qu'un exemple grisé
+(`exampleObjective` ; celui qu'une version précédente enregistrait d'office est effacé). Arrêté avant la fin : texte du
+dernier lancement, mention et « Effacer ». Terminé : champ vide et « Reprendre l'objectif précédent ».
+⚠ `settings.objective`, `suggest` et `suggestFocus` décrivent le lancement en cours ou le dernier : seuls un lancement
+(`setRunObjective`), le Designer et les consignes préparées les changent. La page écrit la saisie en attente dans
+`nextSuggest`, `nextObjective`, `nextFocus`.
+**« Me proposer des améliorations »** : la précision est facultative et le bouton devient « Proposer ». L'orchestrateur
+reçoit `runObjective()` (`suggestionObjective` : lecture seule, 3 à 6 propositions, un `@@HUMAIN` chacune, rien modifié
+avant la réponse) ; ce texte composé ne s'affiche jamais dans le champ. Lire `runObjective()` / `hasRunObjective()`,
+pas `objective`, pour tout ce qui part à Claude.
+
 Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus. ⚠ « Auto mode is
 unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage
 de ClaudeDesk n'y peut rien.

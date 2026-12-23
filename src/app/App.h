@@ -360,7 +360,13 @@ private:
         double readAt = -10;
     } delegate_;
     // Lancement : champs et règle communs au formulaire et à la page Orchestrateur au repos (DelegateForm.cpp).
-    bool launchObjectiveField(const char* id, std::string& text, float width, int lines, bool focus);
+    bool launchObjectiveField(const char* id, std::string& text, float width, int lines, bool focus,
+                              const char* hint = nullptr);
+    // Choix « Écrire / Proposer », champ et reprise de l'ancien texte (page, réglages et « Déléguer »).
+    enum class ObjectiveEdit { None, Mode, Text };
+    ObjectiveEdit drawObjectiveEditor(const char* id, ObjectiveView& v, claude::ProjectKind kind, LastRun last,
+                                      float width, int lines, bool focus);
+    void keepObjective(const ObjectiveView& v, ObjectiveEdit edit);  // page Orchestrateur et ses réglages
     // `current` : niveau coché, 4 = « Personnalisé ». Rend le choix fait à cette image, sinon -1.
     int launchBudgetCombo(const claude::OrchestratorSettings& s, int current, float width, bool* open = nullptr);
     int budgetIndex(const claude::OrchestratorSettings& s, bool custom) const;

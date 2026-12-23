@@ -2488,6 +2488,9 @@ std::string Orchestrator::applyPrepared(const json& p) {
     if (p.contains("settings") && p["settings"].is_object() && !p["settings"].empty()) {
         json full = toJson();
         full["settings"].merge_patch(p["settings"]);
+        // Un objectif préparé est un objectif écrit : il remplace la demande de propositions et la saisie en attente.
+        if (p["settings"].contains("objective") && !p["settings"].contains("suggest"))
+            for (const char* k : {"suggest", "nextSuggest", "nextObjective"}) full["settings"].erase(k);
         // Des réglages préparés qui activent un mode d'économie (sans parler de qualité) quittent Excellence.
         if (!p["settings"].contains("quality") && p["settings"].contains("localModes") &&
             p["settings"]["localModes"].value("mode", std::string("standard")) != "standard")
@@ -3171,8 +3174,41 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
     return p;
 }
 
+std::string suggestionObjective(ProjectKind kind, const std::string& focus) {
+    const char* sources = "les notes, les documents, le code éventuel et les travaux récents";
+    if (kind == ProjectKind::Software) sources = "les notes, la documentation, le code et les travaux récents";
+    else if (kind == ProjectKind::Document) sources = "les notes, les documents, leur plan et les travaux récents";
+    else if (kind == ProjectKind::Data) sources = "les notes, les données, les scripts, les rapports et les travaux récents";
+    else if (kind == ProjectKind::Concept) sources = "les notes, les documents de réflexion, les décisions et les travaux récents";
+    std::string m = "Proposer des améliorations à ce projet, puis réaliser celles que l'humain accepte.\n";
+    if (const std::string f = util::trim(focus); !f.empty()) m += "Sur quoi, selon l'humain : " + f + "\n";
+    m += std::string("\n1. Examine le projet en lecture seule : ") + sources +
+         ".\n2. Retiens 3 à 6 améliorations, classées par utilité. Pour chacune : le constat, le bénéfice pour "
+         "l'utilisateur, l'ampleur du travail et la façon de vérifier le résultat.\n"
+         "3. Soumets-les avec un bloc @@HUMAIN par proposition, aux options « - [ ] Faire », « - [ ] Plus tard » et "
+         "« - [ ] Non ».\n"
+         "4. Ne confie aucune modification à un agent avant la réponse.\n"
+         "5. Réalise ensuite seulement ce qui est accepté, vérifie-le, et termine par le bilan. Si rien n'est accepté, "
+         "termine sans rien modifier.";
+    return m;
+}
+
+void OrchestratorSettings::setRunObjective(bool proposals, const std::string& text) {
+    suggest = proposals;
+    (proposals ? suggestFocus : objective) = text;
+    nextSuggest.reset();
+    nextObjective.reset();
+    nextFocus.reset();
+}
+
+std::string OrchestratorSettings::runObjective() const {
+    return suggest ? suggestionObjective(projectKindFromId(projectKind), suggestFocus) : objective;
+}
+
+bool OrchestratorSettings::hasRunObjective() const { return suggest || !util::trim(objective).empty(); }
+
 std::string Orchestrator::firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName) const {
-    std::string m = "# Objectif\n" + util::trim(settings.objective) + "\n\n# Agents disponibles\n";
+    std::string m = "# Objectif\n" + util::trim(settings.runObjective()) + "\n\n# Agents disponibles\n";
     for (auto& a : agents) {
         std::string tag;
         if (const SuperAgentDef* s = superAgent(a.name)) {
@@ -3786,7 +3822,7 @@ void Orchestrator::pauseFrom(OrchState from, const std::string& reason, Orchestr
 }
 
 bool Orchestrator::start(OrchestratorHost& h) {
-    if (util::trim(settings.objective).empty()) {
+    if (!settings.hasRunObjective()) {
         addLog(&h, "Indiquez d'abord l'objectif de l'orchestration.", true);
         return false;
     }
@@ -3856,7 +3892,10 @@ bool Orchestrator::start(OrchestratorHost& h) {
         return false;
     }
     brainConvId = id;
-    addLog(&h, "Démarrage — " + util::firstLine(settings.objective, 120) + " (" + std::to_string(ag.size()) + " agents, budget " +
+    std::string what = settings.objective;
+    if (settings.suggest)
+        what = "Proposer des améliorations" + (util::trim(settings.suggestFocus).empty() ? std::string() : " : " + settings.suggestFocus);
+    addLog(&h, "Démarrage — " + util::firstLine(what, 120) + " (" + std::to_string(ag.size()) + " agents, budget " +
                    (subscription ? "abonnement" : "API") + ")",
            true);
     snapshotQuota(h);
@@ -3915,7 +3954,7 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     brainRotating_ = false;
     pendingBrain_.clear();
     // Le premier message porte déjà l'objectif : le rappel ne le redit pas.
-    const bool hasObjective = msg.find("# Objectif\n" + util::trim(settings.objective) + "\n") != std::string::npos;
+    const bool hasObjective = msg.find("# Objectif\n" + util::trim(settings.runObjective()) + "\n") != std::string::npos;
     std::string text = brainRefresh_ ? brainRefresher(!hasObjective) + msg : msg;
     brainRefresh_ = false;
     if (!preparedNote_.empty()) {
@@ -6472,7 +6511,7 @@ std::string Orchestrator::brainRefresher(bool withObjective) const {
     std::string r = "_(Contexte allégé : ta conversation précédente a été résumée ; son récap figure dans ton contexte, avec "
                     "les notes du projet. Le protocole @@DELEGUER / @@HUMAIN / @@TERMINE est inchangé.)_\n\n";
     if (withObjective)
-        r += "# Rappel de l'objectif\n" + util::trim(settings.objective) + "\n\nCycle " + std::to_string(cycle) +
+        r += "# Rappel de l'objectif\n" + util::trim(settings.runObjective()) + "\n\nCycle " + std::to_string(cycle) +
              " ; utilise les noms d'agents exacts (liste dans ton contexte).\n\n";
     // État tenu par ClaudeDesk : il fait foi sur le récap rédigé (qui peut dater ou se tromper).
     std::string open, queued;
@@ -6553,7 +6592,7 @@ json Orchestrator::toJson() const {
     json jh = json::array();
     for (auto& q : qaHistory) jh.push_back({{"t", q.time}, {"q", q.question}, {"a", q.answer}});
     const auto& s = settings;
-    return {{"version", 5},
+    json out = {{"version", 5},
             {"settings",
              {{"objective", s.objective},
               {"maxCycles", s.maxCycles},
@@ -6682,12 +6721,28 @@ json Orchestrator::toJson() const {
             {"usageWindow", usageWindow_},
             {"pauseNote", pauseNote},
             {"pauseUntil", pauseUntil}};
+    // Écrits seulement s'ils servent : un fichier sans demande de propositions reste comme avant.
+    json& set = out["settings"];
+    if (s.suggest) set["suggest"] = true;
+    if (!s.suggestFocus.empty()) set["suggestFocus"] = s.suggestFocus;
+    if (s.nextSuggest) set["nextSuggest"] = *s.nextSuggest;
+    if (s.nextObjective) set["nextObjective"] = *s.nextObjective;
+    if (s.nextFocus) set["nextFocus"] = *s.nextFocus;
+    return out;
 }
 
 void Orchestrator::fromJson(const json& j) {
     json s = j.value("settings", json::object());
     auto& st = settings;
     st.objective = s.value("objective", std::string());
+    st.suggest = s.value("suggest", false);
+    st.suggestFocus = s.value("suggestFocus", std::string());
+    st.nextSuggest.reset();
+    st.nextObjective.reset();
+    st.nextFocus.reset();
+    if (s.contains("nextSuggest")) st.nextSuggest = s.value("nextSuggest", false);
+    if (s.contains("nextObjective")) st.nextObjective = s.value("nextObjective", std::string());
+    if (s.contains("nextFocus")) st.nextFocus = s.value("nextFocus", std::string());
     st.maxCycles = s.value("maxCycles", st.maxCycles);
     st.maxParallel = s.value("maxParallel", st.maxParallel);
     st.rollingReports = s.value("rollingReports", st.rollingReports);
