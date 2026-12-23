@@ -247,7 +247,7 @@ TEST_CASE("designer : super agent (leads) — lecture, vérification, réglages 
     bool unknown = false, twice = false;
     for (auto& e : c.errors) {
         unknown = unknown || e.find("99 Fantôme") != std::string::npos;
-        twice = twice || e.find("dirigé par deux super agents") != std::string::npos;
+        twice = twice || e.find("dirigé par deux chefs d'équipe") != std::string::npos;
     }
     CHECK(unknown);
     CHECK(twice);

@@ -787,7 +787,7 @@ TEST_CASE("orchestrateur : budget en part de ce qui reste dans la session") {
     CHECK_FALSE(o.windowStale(5000, h.t));
     CHECK(o.windowStale(5000 + 5 * 3600, h.t));
     CHECK(o.windowStale(5000, 5100));
-    CHECK(o.budgetLabel().find("session de 5 h") != std::string::npos);
+    CHECK(o.budgetLabel().find("limite de 5 h") != std::string::npos);
     h.usage = 0.62;  // 32 points sur 30 : cible dépassée, mais dans la tolérance (+15 %) — on continue
     h.answer("conv:01 Modèle", "ok");
     o.tick(h);
@@ -800,7 +800,7 @@ TEST_CASE("orchestrateur : budget en part de ce qui reste dans la session") {
     h.answer("conv:01 Modèle", "ok");
     o.tick(h);
     CHECK(o.state == OrchState::UsagePause);  // abonnement : on attend la session suivante
-    CHECK(o.pauseReason.find("prochaine session") != std::string::npos);
+    CHECK(o.pauseReason.find("réinitialisation de la limite de 5 h") != std::string::npos);
     CHECK(o.pauseReasonAt(h.t).find("(dans 1 h 06 min 40 s)") != std::string::npos);  // jusqu'à 5000, décompté
 
     // Nouvelle session de 5 h : budget renouvelé sur ce qui reste, l'orchestration repart seule.
@@ -1798,7 +1798,7 @@ TEST_CASE("économie : raisons de repartir d'une conversation neuve") {
     st.contextTokens = 70000;
     CHECK(rotationReason(s, st, 0, false, 1100, ttl, "haiku", "").find("changement de modèle") == 0);
     CHECK(rotationReason(s, st, 0, false, 1100, ttl, "sonnet", "").empty());  // alias = même modèle
-    CHECK(rotationReason(s, st, 0, false, 1100, ttl, "", "high").find("changement d'effort") == 0);
+    CHECK(rotationReason(s, st, 0, false, 1100, ttl, "", "high").find("changement de réflexion") == 0);
     st.contextTokens = 30000;
     CHECK(rotationReason(s, st, 0, false, 1100, ttl, "haiku", "high").empty());  // petite conversation : on garde
     // Nombre de tâches : agents seulement

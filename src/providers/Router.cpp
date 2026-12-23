@@ -10,7 +10,7 @@ const char* roleLabel(Role r) {
     switch (r) {
         case Role::Agent: return "agent";
         case Role::Brain: return "orchestrateur";
-        case Role::Recap: return "récap";
+        case Role::Recap: return "résumé";
         case Role::Designer: return "Designer";
         default: return "conversation";
     }
@@ -37,7 +37,7 @@ bool Router::eligible(const RouteRequest& req, int tier, const RoutingPolicy& p,
             break;
         case Role::Designer: return no("le Designer reste sur Claude");
         case Role::Recap:
-            if (!p.recapsOnFree) return no("récaps sur Claude (réglage)");
+            if (!p.recapsOnFree) return no("résumés sur Claude (réglage)");
             return true;
         case Role::Chat:
             if (!p.chatOnFree) return no("conversations manuelles sur Claude (réglage)");
@@ -50,7 +50,7 @@ bool Router::eligible(const RouteRequest& req, int tier, const RoutingPolicy& p,
     if (tier > maxTier)
         return no(p.mode == RoutingMode::Max ? "niveau Opus demandé : réservé à Claude"
                                              : "niveau Sonnet ou plus : Claude (passer en « Économie max » pour l'ouvrir)");
-    if (heavyEffort && p.mode != RoutingMode::Max) return no("effort élevé : raisonnement confié à Claude");
+    if (heavyEffort && p.mode != RoutingMode::Max) return no("réflexion élevée : raisonnement confié à Claude");
     return true;
 }
 
@@ -146,7 +146,7 @@ std::string Router::pickClaude(const AccountBook& book, const std::vector<Claude
         if (s.usable && s.subscription && enabled(s)) cappedSub = true;
     for (const ClaudeAccountState& s : claude)
         if (s.usable && !s.subscription && enabled(s)) {
-            if (why) *why = cappedSub ? "abonnements au plafond : clé API"
+            if (why) *why = cappedSub ? "abonnements à la limite : clé API"
                             : s.id == kDefaultClaudeAccount ? "compte Claude par défaut"
                                                             : "clé API";
             return s.id;

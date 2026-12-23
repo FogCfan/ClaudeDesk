@@ -152,7 +152,7 @@ TEST_CASE("fournisseurs : débit par minute, quota du jour (réserve), pause, bu
     for (int i = 0; i < 6; ++i) L.record(a.id, UsageRecord{kNow + 100 + i * 30, 10, 10});
     av = L.check(a, kNow + 400, 0.1);
     CHECK_FALSE(av.ok);
-    CHECK(av.reason.find("quota du jour") != std::string::npos);
+    CHECK(av.reason.find("limite du jour") != std::string::npos);
 
     Account& p = b.addFromProvider("deepseek", kNow);
     p.monthlyBudget = 1.0;

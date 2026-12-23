@@ -96,10 +96,10 @@ std::vector<ProviderDef> buildCatalog() {
         d.maxTier = TierOpus;
         d.models = {"opus", "sonnet", "haiku"};
         d.monthlyPrice = 20;
-        d.keyHint = "facultatif : jeton « claude setup-token » (sk-ant-oat01-…)";
+        d.keyHint = "facultatif : code de connexion « claude setup-token » (sk-ant-oat01-…)";
         d.keyUrl = "https://claude.ai/settings/billing";
-        d.blurb = "Pro / Max. Sans jeton : la connexion du CLI. Avec un jeton (claude setup-token) : un autre compte.";
-        d.limitsNote = "Fenêtre de 5 h et plafond hebdomadaire, mesurés par /usage.";
+        d.blurb = "Pro / Max. Sans code de connexion : la connexion du CLI. Avec un code (claude setup-token) : un autre compte.";
+        d.limitsNote = "Limite de 5 h et limite hebdomadaire, mesurées par /usage.";
         add(d);
     }
     {
@@ -273,7 +273,7 @@ std::vector<ProviderDef> buildCatalog() {
         d.keyHint = "sk-…";
         d.keyUrl = "https://platform.deepseek.com/api_keys";
         d.blurb = "API compatible Anthropic, environ 10× moins chère que Sonnet.";
-        d.limitsNote = "Pas de plafond de débit annoncé ; crédit prépayé.";
+        d.limitsNote = "Pas de limite de débit annoncée ; crédit prépayé.";
         add(d);
     }
     {

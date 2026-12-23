@@ -43,8 +43,8 @@ const char* pacerStateLabel(PacerState s) {
         case PacerState::Prudent: return "Mode prudent (mesure indisponible)";
         case PacerState::Below: return "Sous la courbe";
         case PacerState::Above: return "Au-dessus de la courbe";
-        case PacerState::NearCeiling: return "Près du plafond";
-        case PacerState::Exhausted: return "Plafond atteint";
+        case PacerState::NearCeiling: return "Près de la limite";
+        case PacerState::Exhausted: return "Limite atteinte";
         case PacerState::HorizonEnd: return "Fin de l'horizon";
         case PacerState::WeeklyGuard: return "Garde hebdomadaire";
     }
@@ -143,7 +143,7 @@ PacerDecision QuotaPacer::decide(int64_t now) {
     }
     if (d.usage >= d.ceiling) {
         d.state = PacerState::Exhausted;
-        d.reason = "plafond atteint (" + pts(d.usage) + " / " + pts(d.ceiling) + " %) : local seulement, puis attente de la réinitialisation";
+        d.reason = "limite atteinte (" + pts(d.usage) + " / " + pts(d.ceiling) + " %) : local seulement, puis attente de la réinitialisation";
         return d;
     }
     d.brainAllowed = true;
@@ -155,7 +155,7 @@ PacerDecision QuotaPacer::decide(int64_t now) {
     }
     if (d.usage >= d.workerCeiling) {
         d.state = PacerState::NearCeiling;
-        d.reason = "plafond des tâches atteint (" + pts(d.usage) + " / " + pts(d.workerCeiling) + " %) : réserve du cerveau";
+        d.reason = "limite des tâches atteinte (" + pts(d.usage) + " / " + pts(d.workerCeiling) + " %) : réserve de l'orchestrateur";
         return d;
     }
     // Hystérésis d'un point : au-dessus de la courbe, on reste en local jusqu'à repasser franchement dessous.

@@ -185,7 +185,7 @@ void ClaudeSession::setModel(const std::string& model) {
 void ClaudeSession::setPermissionMode(const std::string& mode) {
     config.permissionMode = mode;
     if (processRunning()) sendControl("set_permission_mode", {{"mode", mode}});
-    addSystemNote("Mode de permission : " + mode);
+    addSystemNote("Mode d'autorisation : " + mode);
 }
 
 void ClaudeSession::applyConfig(const SessionConfig& cfg) {
@@ -301,7 +301,7 @@ void ClaudeSession::update(double now) {
         bool notFound = util::containsInsensitive(errTail, "no conversation found") ||
                         util::containsInsensitive(errTail, "not found");
         if (triedResume_ && !sawInit_ && notFound && !lastUserText_.empty()) {
-            addSystemNote("La session Claude Code d'origine est introuvable : nouvelle session (le récap est injecté s'il existe).");
+            addSystemNote("La session Claude Code d'origine est introuvable : nouvelle session (le résumé est injecté s'il existe).");
             claudeSessionId.clear();
             if (startProcess()) {
                 json content = lastUserText_;
@@ -694,7 +694,7 @@ void ClaudeSession::handleResult(const json& j, double now) {
             if (size_t e = when.find(" ·"); e != std::string::npos) when = when.substr(0, e);
         }
         addSystemNote(std::string("Message non traité : limite ") +
-                          (limitWin == "seven_day" ? "hebdomadaire" : "de la session de 5 h") + " atteinte" +
+                          (limitWin == "seven_day" ? "hebdomadaire" : "de 5 h") + " atteinte" +
                           (when.empty() ? "." : " (réinitialisation : " + util::trim(when) + ")."),
                       true);
     } else if (unavailable) {

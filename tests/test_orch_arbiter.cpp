@@ -454,7 +454,7 @@ TEST_CASE("session : les deux exemples chiffrés du partage") {
         x.step();
         CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.40));
         CHECK(x.b.o.sessionAllowance() == doctest::Approx(0.20));
-        CHECK(logged(x.a.o, "Part de la session de 5 h : 40"));
+        CHECK(logged(x.a.o, "Part de la limite de 5 h : 40"));
     }
 }
 
@@ -600,7 +600,7 @@ TEST_CASE("session : plafond commun, le plus bas des deux s'applique") {
     for (int i = 0; i < 3; ++i) finishOne(x.a);
     x.step();
     CHECK(x.a.o.state == OrchState::UsagePause);
-    CHECK(x.a.o.pauseReason.find("plafond 50") != std::string::npos);
+    CHECK(x.a.o.pauseReason.find("limite 50") != std::string::npos);
 }
 
 TEST_CASE("session : une mesure demandée par un pilote toutes les 60 s au plus") {

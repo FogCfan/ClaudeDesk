@@ -323,7 +323,7 @@ void Integrator::linkSharedDirs(const std::string& agent) {
         fs::create_directories(target, ec);
         if (fs::exists(fs::symlink_status(link, ec))) {
             if (!fs::is_directory(link, ec) || !fs::is_empty(link, ec)) {
-                event(agent + " : « " + d + "/ » existe déjà dans son worktree, non partagé.");
+                event(agent + " : « " + d + "/ » existe déjà dans sa copie de travail, non partagé.");
                 continue;
             }
             fs::remove(link, ec);
@@ -538,7 +538,7 @@ void Integrator::runRepo(Op& op, const CommandResult* r) {
             case 4:
                 if (!r) return startGit(op, repoDir, {"branch", integBranch, target});
                 if (!r->ok()) return fail("création de " + integBranch + " : " + gitFailure(*r));
-                event("Branche d'intégration « " + integBranch + " » créée depuis « " + target + " ».");
+                event("Branche de fusion « " + integBranch + " » créée depuis « " + target + " ».");
                 op.step = 5, r = nullptr;
                 continue;
             case 5: {
@@ -552,7 +552,7 @@ void Integrator::runRepo(Op& op, const CommandResult* r) {
                 continue;
             case 7:
                 if (!r) return startGit(op, repoDir, {"worktree", "add", integDir(), integBranch});
-                if (!r->ok()) return fail("worktree d'intégration : " + gitFailure(*r));
+                if (!r->ok()) return fail("copie de fusion : " + gitFailure(*r));
                 op.step = util::trim(settings.setupCommand).empty() ? 8 : 11, r = nullptr;
                 continue;
             case 11: {
@@ -568,15 +568,15 @@ void Integrator::runRepo(Op& op, const CommandResult* r) {
 #endif
                 }
                 if (!r->ok())
-                    return fail("préparation du worktree d'intégration en échec (code " + std::to_string(r->exitCode) +
+                    return fail("préparation de la copie de fusion en échec (code " + std::to_string(r->exitCode) +
                                 ")" + (r->error.empty() ? "" : " : " + r->error) + "\n" + firstLines(r->output, 8));
-                event("Worktree d'intégration préparé (commande du projet).");
+                event("Copie de fusion préparée (commande du projet).");
                 op.step = 8, r = nullptr;
                 continue;
             }
             case 8:
                 if (!r) return startGit(op, integDir(), {"rev-parse", "HEAD"});
-                if (!r->ok()) return fail("worktree d'intégration illisible : " + gitFailure(*r));
+                if (!r->ok()) return fail("copie de fusion illisible : " + gitFailure(*r));
                 op.a = util::trim(r->output);
                 // Une fusion non vérifiée (ClaudeDesk fermé en pleine vérification) est retirée.
                 op.step = (!verifiedHead.empty() && verifiedHead != op.a) ? 9 : 10;
@@ -592,7 +592,7 @@ void Integrator::runRepo(Op& op, const CommandResult* r) {
                 if (!r) return startGit(op, integDir(), {"clean", "-fdq"});
                 repo = Repo::Ready;
                 for (auto& [name, l] : lanes) l.dir = agentDir(name);
-                event("Isolation des agents prête : worktrees dans « " + worktreeRoot() + " », cible « " + target + " ».");
+                event("Isolation des agents prête : copies de travail dans « " + worktreeRoot() + " », cible « " + target + " ».");
                 op.done = true;
                 return;
         }
@@ -605,7 +605,7 @@ void Integrator::runPrepare(Op& op, const CommandResult* r) {
     AgentLane& l = lane(op.agent);
     auto fail = [&](const std::string& why) {
         setStage(l, AgentStage::Error, why);
-        event(op.agent + " : worktree impossible — " + why, true);
+        event(op.agent + " : copie de travail impossible — " + why, true);
         op.done = true;
     };
     for (;;) {
@@ -622,7 +622,7 @@ void Integrator::runPrepare(Op& op, const CommandResult* r) {
             case 2:
                 if (!r) return startGit(op, repoDir, {"worktree", "add", "-B", l.branch, l.dir, integBranch});
                 if (!r->ok()) return fail(gitFailure(*r));
-                event(op.agent + " : worktree créé (" + l.branch + ").");
+                event(op.agent + " : copie de travail créée (" + l.branch + ").");
                 l.onBranch.clear();
                 l.setupDone = false;
                 op.step = l.workBranch.empty() ? 18 : 16, r = nullptr;
@@ -707,7 +707,7 @@ void Integrator::runPrepare(Op& op, const CommandResult* r) {
                                 (r->error.empty() ? "" : " : " + r->error) + (tail.empty() ? "" : "\n" + tail));
                 }
                 l.setupDone = true;
-                event(op.agent + " : worktree préparé (commande du projet).");
+                event(op.agent + " : copie de travail préparée (commande du projet).");
                 op.step = 20, r = nullptr;
                 continue;
             }
@@ -1104,7 +1104,7 @@ void Integrator::runTarget(Op& op, const CommandResult* r) {
                     op.done = true;
                     return;
                 }
-                event("« " + target + " » avancée de " + std::to_string(pendingForTarget) + " intégration(s).", true);
+                event("« " + target + " » avancée de " + std::to_string(pendingForTarget) + " fusion(s).", true);
                 pendingForTarget = 0;
                 targetNote.clear();
                 targetBlocked = false;
@@ -1160,7 +1160,7 @@ void Integrator::runTarget(Op& op, const CommandResult* r) {
             case 14:
                 if (!r) return startGit(op, dir, {"rev-parse", "HEAD"});
                 verifiedHead = util::trim(r->output);
-                event("Intégration rebasée sur vos commits de « " + target + " » et revérifiée.");
+                event("Fusion rebasée sur vos commits de « " + target + " » et revérifiée.");
                 op.step = 0, r = nullptr;
                 continue;
             case 15:

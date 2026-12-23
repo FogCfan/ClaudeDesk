@@ -120,7 +120,7 @@ std::string Hub::unusableReason(const Account& a) const {
     if (a.isClaude()) {
         // Un second abonnement Claude passe par un jeton « claude setup-token » ; sans jeton, il ferait doublon avec
         // la connexion du CLI.
-        if (!hasKey(a.id)) return a.provider == "claude_sub" ? "jeton « claude setup-token » à renseigner" : "clé à renseigner";
+        if (!hasKey(a.id)) return a.provider == "claude_sub" ? "code de connexion (claude setup-token) à renseigner" : "clé à renseigner";
         return {};
     }
     if (d->needsKey && !hasKey(a.id)) return "clé à renseigner";

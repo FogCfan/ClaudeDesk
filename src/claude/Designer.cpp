@@ -421,21 +421,21 @@ DesignCheck checkDesign(const ProjectDesign& d) {
             for (const auto& b : d.agents)
                 if (lower(b.name) == lower(m)) member = &b;
             if (!member)
-                c.errors.push_back("Super agent « " + a.name + " » : « " + m + " » n'est pas un agent de l'équipe.");
+                c.errors.push_back("Chef d'équipe « " + a.name + " » : « " + m + " » n'est pas un agent de l'équipe.");
             else if (lower(member->name) == lower(a.name))
-                c.errors.push_back("Super agent « " + a.name + " » : il ne peut pas se diriger lui-même.");
+                c.errors.push_back("Chef d'équipe « " + a.name + " » : il ne peut pas se diriger lui-même.");
             else if (!member->leads.empty())
-                c.errors.push_back("Super agent « " + a.name + " » : « " + m + " » est lui-même un super agent (un seul niveau).");
+                c.errors.push_back("Chef d'équipe « " + a.name + " » : « " + m + " » est lui-même un chef d'équipe (un seul niveau).");
             else if (std::find(led.begin(), led.end(), lower(m)) != led.end())
-                c.errors.push_back("« " + m + " » est dirigé par deux super agents.");
+                c.errors.push_back("« " + m + " » est dirigé par deux chefs d'équipe.");
             else
                 led.push_back(lower(m));
         }
         if (a.leads.size() < 2)
-            c.warnings.push_back("Super agent « " + a.name + " » : pour un seul agent, l'orchestrateur peut déléguer directement.");
+            c.warnings.push_back("Chef d'équipe « " + a.name + " » : pour un seul agent, l'orchestrateur peut lui confier le travail directement.");
     }
     if (!led.empty() && d.agents.size() < 6)
-        c.warnings.push_back("Super agent dans une petite équipe : il ajoute une conversation et un tour de plus pour peu de gain.");
+        c.warnings.push_back("Chef d'équipe dans une petite équipe : il ajoute une conversation et un tour de plus pour peu de gain.");
     if (d.agents.size() == 1) c.warnings.push_back("Un seul agent : l'orchestrateur n'aura rien à paralléliser.");
     if (d.agents.size() > 10) c.warnings.push_back("Plus de 10 agents : beaucoup de coordination et de contexte fixe.");
     if (d.milestones.empty()) c.warnings.push_back("Aucun jalon : l'orchestrateur devra découper seul.");

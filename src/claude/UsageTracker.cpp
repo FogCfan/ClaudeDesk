@@ -248,7 +248,7 @@ void UsageTracker::save(const std::string& path) const {
 }
 
 std::string windowLabel(const std::string& name) {
-    if (name == "five_hour") return "Session (fenêtre 5 h)";
+    if (name == "five_hour") return "Limite de 5 h";
     if (name == "seven_day") return "Semaine (tous modèles)";
     if (name == "seven_day_opus") return "Semaine (Opus)";
     if (name == "seven_day_sonnet") return "Semaine (Sonnet)";

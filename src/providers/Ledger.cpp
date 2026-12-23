@@ -156,7 +156,7 @@ Availability Ledger::check(const Account& a, int64_t now, double reserve, long l
     av.dayFraction = frac;
     if ((lim.rpd > 0 || lim.tpd > 0) && frac >= 1.0 - reserve && av.ok) {
         av.ok = false;
-        av.reason = "quota du jour à " + std::to_string((int)(frac * 100 + 0.5)) + " %";
+        av.reason = "limite du jour à " + std::to_string((int)(frac * 100 + 0.5)) + " %";
         av.retryAt = d0 + 86400 + 60;
     }
     if (a.monthlyBudget > 0) {

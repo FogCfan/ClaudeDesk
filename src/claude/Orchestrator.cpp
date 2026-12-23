@@ -1155,13 +1155,13 @@ std::string orchestratorMessageTitle(const std::string& userText) {
         size_t p = first.find("cycle");
         return "Comptes rendus de l'équipe" + (p == std::string::npos ? std::string() : " — " + first.substr(p));
     }
-    if (util::startsWith(t, "# Reprise après ta pause")) return "Reprise après sa pause (nouvelle session de 5 h)";
+    if (util::startsWith(t, "# Reprise après ta pause")) return "Reprise après sa pause (limite de 5 h réinitialisée)";
     if (util::startsWith(t, "# Compte rendu intermédiaire")) {
         std::string first = util::firstLine(t, 120);
         size_t p = first.find("cycle");
         return "Compte rendu intermédiaire" + (p == std::string::npos ? std::string() : " — " + first.substr(p));
     }
-    if (util::startsWith(t, "Ta réponse ne contient aucune directive")) return "Relance : directive attendue";
+    if (util::startsWith(t, "Ta réponse ne contient aucune directive")) return "Relance : consigne attendue";
     if (util::startsWith(t, "Reprends là où tu en étais")) return "Reprise";
     return {};
 }
@@ -1400,7 +1400,7 @@ std::string rotationReason(const OrchestratorSettings& s, const ParticipantStatu
             return "changement de modèle (" + st.model + " → " + nextModel + ") sur " + kTokens(ctx) +
                    " de contexte : le cache est propre au modèle";
         if (!nextEffort.empty() && nextEffort != st.effort && !st.effort.empty())
-            return "changement d'effort (" + st.effort + " → " + nextEffort + ") sur " + kTokens(ctx) + " de contexte";
+            return "changement de réflexion (" + st.effort + " → " + nextEffort + ") sur " + kTokens(ctx) + " de contexte";
     }
     return {};
 }
@@ -1447,10 +1447,10 @@ const PresetValues& presetValues(BudgetPreset p) {
 
 const char* effortWord(const std::string& e) {
     if (e == "low") return "faible";
-    if (e == "medium") return "moyen";
-    if (e == "high") return "élevé";
-    if (e == "xhigh") return "très élevé";
-    if (e == "max") return "maximal";
+    if (e == "medium") return "moyenne";
+    if (e == "high") return "élevée";
+    if (e == "xhigh") return "très élevée";
+    if (e == "max") return "maximale";
     return "libre";
 }
 
@@ -1468,7 +1468,7 @@ const char* budgetPresetLabel(BudgetPreset p, bool subscription) {
         case BudgetPreset::Low: return "Bas budget";
         case BudgetPreset::Medium: return "Budget moyen";
         case BudgetPreset::High: return "Budget élevé";
-        case BudgetPreset::Max: return subscription ? "Max abonnement" : "Budget maximal";
+        case BudgetPreset::Max: return subscription ? "Max abonnement" : "Budget au maximum";
     }
     return "";
 }
@@ -1479,13 +1479,13 @@ std::string budgetPresetSummary(BudgetPreset p, bool subscription, double remain
     if (subscription) {
         if (v.share <= 0) first = "Sans limite : enchaîne les sessions de 5 h (pause à " + pct(v.pause5h) + ")";
         else if (v.share >= 1.0) first = "Tout ce qui reste dans la session";
-        else first = pct(v.share) + " de ce qui reste dans la session";
-        if (v.share > 0 && remaining >= 0) first += " (≈ " + pct(v.share * remaining) + " de la fenêtre)";
+        else first = pct(v.share) + " de ce qui reste sur la limite de 5 h";
+        if (v.share > 0 && remaining >= 0) first += " (≈ " + pct(v.share * remaining) + " de la limite de 5 h)";
     } else
         first = util::formatUsd(v.usd) + " maximum";
     std::string models;
     for (auto& m : v.models) models += (models.empty() ? "" : " · ") + capitalized(m);
-    std::string second = "Permis : " + models + " · effort " + (std::string(v.maxEffort).empty() ? "libre" : std::string("≤ ") + effortWord(v.maxEffort)) +
+    std::string second = "Permis : " + models + " · réflexion " + (std::string(v.maxEffort).empty() ? "libre" : std::string("≤ ") + effortWord(v.maxEffort)) +
                          " · " + std::to_string(v.parallel) + " agents";
     return first + "\n" + second;
 }
@@ -1621,18 +1621,18 @@ void applyBudgetMarkers(OrchestratorSettings& s, const BudgetMarkers& m, double 
 
 std::string budgetCustomSummary(const OrchestratorSettings& s, bool subscription, double used) {
     if (!subscription) return s.maxCostUsd > 0 ? util::formatUsd(s.maxCostUsd) + " maximum" : "Sans limite de dépense";
-    const std::string cap = s.usagePause > 0 ? "plafond " + pct(s.usagePause) : "sans plafond";
-    if (s.sessionShare <= 0) return "Sans limite · " + cap;
+    const std::string cap = s.usagePause > 0 ? "limite " + pct(s.usagePause) : "sans limite";
+    if (s.sessionShare <= 0) return s.usagePause > 0 ? "Sans budget fixe · " + cap : std::string("Sans limite");
     if (s.budgetEnd >= 0) {
-        std::string out = "Budget jusqu'à " + pct(s.budgetEnd) + " de la session";
+        std::string out = "Budget jusqu'à " + pct(s.budgetEnd) + " de la limite de 5 h";
         if (used >= 0) out += " (≈ " + pct(std::max(0.0, s.budgetEnd - used)) + " pour l'orchestration)";
-        if (s.toleranceEnd > s.budgetEnd + 1e-9) out += " · tolérance " + pct(std::min(1.0, s.toleranceEnd));
+        if (s.toleranceEnd > s.budgetEnd + 1e-9) out += " · marge " + pct(std::min(1.0, s.toleranceEnd));
         return out + " · " + cap;
     }
-    std::string out = pct(s.sessionShare) + " de ce qui reste dans la session";
+    std::string out = pct(s.sessionShare) + " de ce qui reste sur la limite de 5 h";
     if (used >= 0) {
         const double ceiling = s.usagePause > 0 ? s.usagePause : 1.0;
-        out += " (≈ " + pct(s.sessionShare * std::max(0.0, ceiling - used)) + " de la fenêtre)";
+        out += " (≈ " + pct(s.sessionShare * std::max(0.0, ceiling - used)) + " au total)";
     }
     return out + " · " + cap;
 }
@@ -1674,7 +1674,7 @@ void Orchestrator::resetBudget(OrchestratorHost& h) {
         allowanceOverride_ = -1;
         finalRequested_ = false;
         changed = true;
-        addLog(&h, "Budget recalculé : " + pct(sessionAllowance()) + " de la fenêtre (part du niveau sur ce qui reste).", true);
+        addLog(&h, "Budget recalculé : " + pct(sessionAllowance()) + " de la limite de 5 h (part du niveau sur ce qui reste).", true);
         return;
     }
     if (subscription) {
@@ -1692,7 +1692,7 @@ void Orchestrator::resetBudget(OrchestratorHost& h) {
             allowanceOverride_ = keep;  // …dans la limite de ce qui reste (voir sessionAllowance)
             overrideShare_ = settings.sessionShare;
         }
-        addLog(&h, "Budget relancé : compteur à 0, limite " + pct(sessionAllowance()) + " de la fenêtre.", true);
+        addLog(&h, "Budget relancé : compteur à 0, budget de " + pct(sessionAllowance()) + " de la limite de 5 h.", true);
     } else {
         costBaseline_ = spentUsd;
         addLog(&h, "Budget relancé : compteur à 0 $, limite " + util::formatUsd(settings.maxCostUsd) + ".", true);
@@ -1775,7 +1775,7 @@ void Orchestrator::refreshGrant(OrchestratorHost& h) {
     }
     const double now = sessionAllowance();
     if (std::abs(now - before) > 0.01) {
-        addLog(&h, "Part de la session de 5 h : " + pct(now) + " de la fenêtre (" +
+        addLog(&h, "Part de la limite de 5 h : " + pct(now) + " (" +
                        (sessionGrant_ >= 0 ? "partagée entre orchestrations" : "plus de partage") + ").");
         loggedGrant_ = sessionGrant_ >= 0 ? now : -1;
     } else {
@@ -1808,7 +1808,7 @@ std::string Orchestrator::budgetLabel() const {
     if (subscription) {
         std::string s = pct(windowSpent);
         if (settings.sessionShare > 0) s += " / " + pct(sessionAllowance());
-        return s + " de la session de 5 h";
+        return s + " de la limite de 5 h";
     }
     std::string s = util::formatUsd(budgetSpentUsd());
     if (settings.maxCostUsd > 0) s += " / " + util::formatUsd(settings.maxCostUsd);
@@ -2945,7 +2945,7 @@ std::string Orchestrator::economyReport(OrchestratorHost& h) const {
     std::string routes;
     for (auto& t : tasks)
         if (!t.localId.empty() && !t.localRouting.empty()) routes += "- " + t.localId + " : " + t.localRouting + "\n";
-    if (!routes.empty()) s += "\nRoutage :\n" + routes;
+    if (!routes.empty()) s += "\nRépartition :\n" + routes;
     return s;
 }
 
@@ -3817,8 +3817,8 @@ void Orchestrator::budgetPause(OrchestratorHost& h) {
         usageWindow_ = "budget";
         int64_t r = h.resetsAt("five_hour");
         pauseDeadline = r > h.now() ? r : 0;
-        pauseReason = "budget de cette session atteint (" + budgetLabel() +
-                      ") : reprise automatique à la prochaine session de 5 h" +
+        pauseReason = "budget atteint (" + budgetLabel() +
+                      ") : reprise automatique à la réinitialisation de la limite de 5 h" +
                       (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());
         changed = true;
         addLog(&h, "Pause : " + pauseReasonAt(h.now()), true);
@@ -3842,9 +3842,9 @@ void Orchestrator::brainPause(OrchestratorHost& h, const std::string& note) {
     usageWindow_ = "brain";
     pauseDeadline = pauseUntil > h.now() ? pauseUntil : 0;
     pauseReason = pauseDeadline
-                      ? std::string("l'orchestrateur s'est mis en pause : reprise automatique à la prochaine session de 5 h "
+                      ? std::string("l'orchestrateur s'est mis en pause : reprise automatique à la réinitialisation de la limite de 5 h "
                                     "(dans ") + kRemaining + ")"
-                      : "l'orchestrateur s'est mis en pause : reprise automatique dès la prochaine session de 5 h (ou "
+                      : "l'orchestrateur s'est mis en pause : reprise automatique dès que la limite de 5 h sera réinitialisée (ou "
                         "cliquez sur Reprendre)";
     changed = true;
     addLog(&h, "⏸ L'orchestrateur se met en pause : " + util::firstLine(pauseNote, 150), true);
@@ -3863,7 +3863,7 @@ void Orchestrator::recapTeam(OrchestratorHost& h, const std::string& why) {
     add(brainConvId);
     for (auto& [agent, id] : agentConv) add(id);
     if (ids.empty()) return;
-    addLog(&h, "Fin de phase (" + why + ") : récaps de l'équipe pour la mémoire du projet (" + std::to_string(ids.size()) +
+    addLog(&h, "Fin de phase (" + why + ") : résumés de l'équipe pour la mémoire du projet (" + std::to_string(ids.size()) +
                    " conversation(s), celles déjà à jour sont ignorées).");
     h.recapConversations(ids);
 }
@@ -4002,7 +4002,7 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
         if (!why.empty()) {
             std::string nid = h.rotate("", brainConvId);
             if (nid.empty()) {
-                if (!brainRotating_) addLog(&h, "↻ Orchestrateur : récap avant de repartir à neuf — " + why + ".", true);
+                if (!brainRotating_) addLog(&h, "↻ Orchestrateur : résumé avant de repartir à neuf — " + why + ".", true);
                 brainRotating_ = true;
                 pendingBrain_ = msg;
                 lastBrainMessage_ = msg;  // rechargé en pause : resume() le renverra
@@ -4011,7 +4011,7 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
                 changed = true;
                 return true;
             }
-            addLog(&h, "↻ Orchestrateur : contexte allégé (récap + nouvelle conversation) — " + why + ".", true);
+            addLog(&h, "↻ Orchestrateur : contexte allégé (résumé + nouvelle conversation) — " + why + ".", true);
             if (overloaded(settings, st)) friction(h, "contexte", "cerveau", "", "contexte trop chargé", why);
             conversationReplaced(brainConvId, nid);
             st = h.status(brainConvId);
@@ -4215,7 +4215,7 @@ std::vector<HumanQuestion> Orchestrator::proposeAgents(OrchestratorHost& h, cons
         if (a.super) ++supers;
         pendingAgents.push_back(a);
         qs.push_back(agentQuestion(a));
-        addLog(&h, "L'orchestrateur propose un " + std::string(a.super ? "super agent" : "nouvel agent") + " : « " + a.name +
+        addLog(&h, "L'orchestrateur propose un " + std::string(a.super ? "chef d'équipe" : "nouvel agent") + " : « " + a.name +
                        " » (en attente de votre accord).",
                true);
     }
@@ -4244,8 +4244,8 @@ std::string Orchestrator::resolveAgentProposals(OrchestratorHost& h, const std::
                 r += "- **" + created + "** : super agent accepté et créé, il dirige " + team +
                      ". Confie-lui une MISSION (objectif + critère de fin) avec @@DELEGUER " + created + " ; tu recevras "
                      "son seul compte rendu de mission.\n";
-                addLog(&h, "Super agent créé : « " + created + " » (dirige " + team + ").", true);
-                h.onEvent("Nouveau super agent : « " + created + " »", true);
+                addLog(&h, "Chef d'équipe créé : « " + created + " » (dirige " + team + ").", true);
+                h.onEvent("Nouveau chef d'équipe : « " + created + " »", true);
             } else if (!created.empty()) {
                 r += "- **" + created + "** : accepté et créé (sa fiche est dans les notes de son thème). Tu peux lui "
                      "confier des tâches avec @@DELEGUER " + created + ".\n";
@@ -4413,8 +4413,8 @@ void Orchestrator::resume(OrchestratorHost& h) {
 void Orchestrator::addCyclesAndResume(OrchestratorHost& h, int extra) {
     if (state != OrchState::Paused) return;
     settings.maxCycles = extra <= 0 ? 0 : std::max(cycle, settings.maxCycles) + extra;
-    addLog(&h, settings.maxCycles == 0 ? std::string("Cycles : plus de limite.")
-                                       : "Cycles : plafond porté à " + std::to_string(settings.maxCycles) + ".",
+    addLog(&h, settings.maxCycles == 0 ? std::string("Étapes : plus de limite.")
+                                       : "Étapes : limite portée à " + std::to_string(settings.maxCycles) + ".",
            true);
     resume(h);
 }
@@ -4458,7 +4458,7 @@ bool Orchestrator::usageOk(OrchestratorHost& h) {
             usageWindow_ = win;
             std::string w = std::string(win) == "five_hour" ? "fenêtre de 5 h" : "quota hebdomadaire";
             pauseDeadline = r > h.now() ? r : 0;
-            pauseReason = w + " à " + pct(u) + " (plafond " + pct(limit) + ") : reprise automatique à sa réinitialisation" +
+            pauseReason = w + " à " + pct(u) + " (limite " + pct(limit) + ") : reprise automatique à sa réinitialisation" +
                           (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());
             changed = true;
             addLog(&h, "Pause : " + pauseReasonAt(h.now()), true);
@@ -4496,7 +4496,7 @@ void Orchestrator::trackUsage(OrchestratorHost& h) {
         beginWindow(u);  // nouveau départ : l'usage actuel de la session sert de référence
         windowResetsAt_ = r;
         lastFiveHour_ = u;
-        addLog(&h, "Nouvelle session de 5 h : budget renouvelé (" + pct(sessionAllowance()) + " de la fenêtre).");
+        addLog(&h, "Limite de 5 h réinitialisée : budget renouvelé (" + pct(sessionAllowance()) + " de cette limite).");
         return;
     }
     if (u > lastFiveHour_ + 1e-9) {
@@ -4523,7 +4523,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         lastFiveHour_ = h.utilization("five_hour");
         windowBase = -1;
         if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
-        addLog(&h, "Abonnement détecté : le budget devient une part du quota de 5 h.", true);
+        addLog(&h, "Abonnement détecté : le budget devient une part de la limite de 5 h.", true);
     }
     // Passage à une clé API en cours de route (typiquement : quota de l'abonnement atteint) : le budget repasse en
     // dollars, compté à partir de maintenant. Sans cela, la pause du quota restait en place sous clé API et les
@@ -4534,7 +4534,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
         costBaseline_ = spentUsd;
         finalRequested_ = false;
         changed = true;
-        addLog(&h, "Facturation par clé API : les quotas de l'abonnement ne s'appliquent plus ; budget compté en dollars"
+        addLog(&h, "Facturation par clé API : les limites de l'abonnement ne s'appliquent plus ; budget compté en dollars"
                    " à partir de maintenant" +
                        (settings.maxCostUsd > 0 ? " (limite " + util::formatUsd(settings.maxCostUsd) + ")" : std::string()) +
                        ".",
@@ -4619,7 +4619,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
             if (usageWindow_ != "brain" && h.apiKeyBilling()) {
                 limitUntil_ = 0;
                 state = OrchState::Paused;
-                addLog(&h, "Facturation par clé API : la pause du quota de l'abonnement est levée.", true);
+                addLog(&h, "Facturation par clé API : la pause liée au forfait de l'abonnement est levée.", true);
                 resume(h);
                 break;
             }
@@ -4633,7 +4633,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
                                                 windowResetsAt_ > pauseUntil + 60);
                 if (reset) {
                     state = OrchState::Paused;
-                    addLog(&h, "Nouvelle session de 5 h : l'orchestrateur reprend après sa pause.", true);
+                    addLog(&h, "Limite de 5 h réinitialisée : l'orchestrateur reprend après sa pause.", true);
                     resume(h);
                 }
                 break;
@@ -4647,7 +4647,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
                         windowResetsAt_ = 0;
                     }
                     state = OrchState::Paused;
-                    addLog(&h, "Nouvelle session de 5 h : l'orchestration reprend.");
+                    addLog(&h, "Limite de 5 h réinitialisée : l'orchestration reprend.");
                     resume(h);
                 }
                 break;
@@ -4711,7 +4711,7 @@ bool Orchestrator::brainChatReply(OrchestratorHost& h) {
         applyBrainSwitch(h, cd);
         return false;
     }
-    addLog(&h, "Directives données pendant votre discussion avec l'orchestrateur.");
+    addLog(&h, "Consignes données pendant votre discussion avec l'orchestrateur.");
     brainTurnsAtSend_ = st.turns;
     handleBrainAnswer(h, st.lastText);
     return true;
@@ -4730,7 +4730,7 @@ void Orchestrator::tickPaused(OrchestratorHost& h) {
     pausedDirectives_ = st.lastText;  // gardé : une réponse suivante sans directive ne doit pas les faire oublier
     changed = true;
     addLog(&h, std::string("L'orchestrateur a confié du travail, mais l'orchestration est en pause") +
-                   (cyclePause_ ? " (plus aucun cycle disponible)" : "") + " : rien ne partira avant la reprise.",
+                   (cyclePause_ ? " (plus aucune étape disponible)" : "") + " : rien ne partira avant la reprise.",
            true);
 }
 
@@ -4882,11 +4882,11 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         friction(h, "sans_directive", "cerveau", "", "réponse sans directive", text);
         if (++nudges_ > 2) {
             HumanQuestion q;
-            q.title = q.text = "L'orchestrateur ne donne plus de directives. Que doit-il faire ?";
+            q.title = q.text = "L'orchestrateur ne donne plus de consignes. Que doit-il faire ?";
             askHuman(h, q.text, {q}, "");
             return;
         }
-        addLog(&h, "Réponse sans directive : relance de l'orchestrateur.");
+        addLog(&h, "Réponse sans consigne : relance de l'orchestrateur.");
         sendBrain(h, std::string("Ta réponse ne contient aucune directive") +
                          (d.wait ? " exploitable : plus aucun agent ni tâche de fond ne travaille, @@ATTENDRE n'attendrait rien" : "") +
                          ". Termine par un bloc @@DELEGUER <agent> … @@FIN, @@HUMAIN … @@FIN ou @@TERMINE … @@FIN "
@@ -5147,10 +5147,10 @@ void Orchestrator::escalationExhausted(OrchestratorHost& h, OrchTask& t) {
     rep.summary = "Chaîne d'escalade épuisée : redécoupe cette tâche (plus petite, interface plus explicite) au lieu de la "
                   "renvoyer telle quelle. Dernier échec : " + t.lastFailure;
     t.report = "Tâche à redécouper (replan_by_orchestrator) :\n```json\n" + rep.toJson().dump(2) + "\n```";
-    t.localRouting = "redécoupage demandé au cerveau";
+    t.localRouting = "redécoupage demandé à l'orchestrateur";
     localTaskDone[t.localId] = false;
     changed = true;
-    addLog(&h, "↺ Tâche « " + t.localId + " » : escalade épuisée, rendue au cerveau pour redécoupage.", true);
+    addLog(&h, "↺ Tâche « " + t.localId + " » : escalade épuisée, rendue à l'orchestrateur pour redécoupage.", true);
 }
 
 bool Orchestrator::routeUltra(OrchestratorHost& h, OrchTask& t) {
@@ -5206,7 +5206,7 @@ bool Orchestrator::routeUltra(OrchestratorHost& h, OrchTask& t) {
         if (!t.waitingQuota) {
             t.waitingQuota = true;
             changed = true;
-            addLog(&h, "⏸ Tâche « " + t.localId + " » en attente du quota : " + lastPacer.reason + ".");
+            addLog(&h, "⏸ Tâche « " + t.localId + " » en attente du forfait : " + lastPacer.reason + ".");
         }
         return true;
     }
@@ -5346,7 +5346,7 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         if (reportFailures && tasksInFlight() == 0) sendReport(h, false);
         return;
     }
-    addLog(&h, "Cycle " + std::to_string(cycle) + " : " + std::to_string(valid) + " tâche(s) déléguée(s).", true);
+    addLog(&h, "Étape " + std::to_string(cycle) + " : " + std::to_string(valid) + " tâche(s) confiée(s).", true);
     dispatch(h);
 }
 
@@ -5453,7 +5453,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                 agentIntegrating = agentIntegrating || o.integrating;
             }
         if (agentBusy) {
-            t.waitReason = agentIntegrating ? "attend l'intégration de sa tâche précédente" : "attend la fin de sa tâche précédente";
+            t.waitReason = agentIntegrating ? "attend la fusion de sa tâche précédente" : "attend la fin de sa tâche précédente";
             continue;
         }
         if (std::string c = reservationConflict(t); !c.empty()) {
@@ -5465,7 +5465,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             for (auto& j : jobs)
                 if (j.running() && j.agent == t.agent && j.dir == integ.agentWorkDir(t.agent)) jobHere = true;
             if (jobHere) {
-                t.waitReason = "attend la fin de la tâche de fond qui tourne dans son worktree";
+                t.waitReason = "attend la fin de la tâche de fond qui tourne dans sa copie de travail";
                 continue;
             }
         }
@@ -5490,7 +5490,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                     changed = true;
                     continue;
                 }
-                t.waitReason = "prépare son worktree";
+                t.waitReason = "prépare sa copie de travail";
                 continue;
             }
             cwd = integ.agentWorkDir(t.agent);
@@ -5524,15 +5524,15 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         if (settings.localModes.mode == EconomyMode::UltraLow && pacer.active() && !ultraVerifies(t)) {
             lastPacer = pacer.decide(h.now());
             if (!lastPacer.cloudForWorkers) {
-                t.waitReason = "attend le quota (ultra low)";
+                t.waitReason = "attend le forfait (ultra low)";
                 if (!t.waitingQuota) {
                     t.waitingQuota = true;
                     changed = true;
-                    addLog(&h, "⏸ " + t.agent + " : tâche en attente du quota (ultra low) — " + lastPacer.reason + ".");
+                    addLog(&h, "⏸ " + t.agent + " : tâche en attente du forfait (ultra low) — " + lastPacer.reason + ".");
                 }
                 continue;
             }
-            if (t.waitingQuota) addLog(&h, "▶ " + t.agent + " : quota disponible, la tâche part (" + lastPacer.reason + ").");
+            if (t.waitingQuota) addLog(&h, "▶ " + t.agent + " : forfait disponible, la tâche part (" + lastPacer.reason + ").");
             t.waitingQuota = false;
         }
         if (!takePlace()) continue;
@@ -5540,10 +5540,10 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         if (std::string why = rotationReasonFor(st, id, h.now(), model, effort); !why.empty()) {
             std::string nid = h.rotate(t.agent, id);
             if (nid.empty()) {  // récap en cours : la tâche partira au prochain passage
-                t.waitReason = "récap de sa conversation (contexte allégé)";
+                t.waitReason = "résumé de sa conversation (contexte allégé)";
                 continue;
             }
-            addLog(&h, "↻ " + t.agent + " : contexte allégé (récap + nouvelle conversation) — " + why + ".");
+            addLog(&h, "↻ " + t.agent + " : contexte allégé (résumé + nouvelle conversation) — " + why + ".");
             if (overloaded(settings, st)) friction(h, "contexte", t.agent, "", "contexte trop chargé", why);
             agentConv[t.agent] = id = nid;
             st = h.status(id);
@@ -5635,7 +5635,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         if (!model.empty() || !effort.empty())
             tag = " [" + (model.empty() ? std::string("défaut") : model) + (effort.empty() ? "" : " · " + effort) + "]";
         if (!t.account.empty()) tag += " via " + t.account;
-        addLog(&h, "→ " + t.agent + (t.mission ? " (super agent, mission)" : t.parent.empty() ? "" : " (pour " + t.parent + ")") +
+        addLog(&h, "→ " + t.agent + (t.mission ? " (chef d'équipe, mission)" : t.parent.empty() ? "" : " (pour " + t.parent + ")") +
                        tag + " : " + util::firstLine(t.task, 100));
     }
 }
@@ -5768,7 +5768,7 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
                     friction(h, conflict ? "conflit" : "verification", t.agent, "",
                              conflict ? "conflit de fusion, intégration abandonnée" : "vérification rouge, intégration abandonnée",
                              conflict ? l.detail : l.verifyNote);
-                    addLog(&h, "✗ " + t.agent + " : intégration abandonnée après " + std::to_string(t.fixRounds) +
+                    addLog(&h, "✗ " + t.agent + " : fusion abandonnée après " + std::to_string(t.fixRounds) +
                                    " correction(s).", true);
                     break;
                 }
@@ -6506,7 +6506,7 @@ bool Orchestrator::sendReport(OrchestratorHost& h, bool partial) {
         addLog(&h, "Compte rendu intermédiaire (" + done + ") envoyé à l'orchestrateur ; " +
                        std::to_string(tasksInFlight()) + " agent(s) toujours au travail.");
     else
-        addLog(&h, "Comptes rendus du cycle " + std::to_string(cycle) + " envoyés à l'orchestrateur.");
+        addLog(&h, "Comptes rendus de l'étape " + std::to_string(cycle) + " envoyés à l'orchestrateur.");
     return sendBrain(h, report);
 }
 
@@ -6573,7 +6573,7 @@ std::string Orchestrator::holdChatForRotation(OrchestratorHost& h) {
     chatRotateFrom_ = brainConvId;
     changed = true;
     if (!brainRotating_ && overloaded(settings, st)) friction(h, "contexte", "cerveau", "", "contexte trop chargé", why);
-    addLog(&h, "↻ Orchestrateur : récap avant votre message, qui partira ensuite — " + why + ".", true);
+    addLog(&h, "↻ Orchestrateur : résumé avant votre message, qui partira ensuite — " + why + ".", true);
     if (!brainRotating_)
         if (std::string nid = h.rotate("", brainConvId); !nid.empty()) conversationReplaced(brainConvId, nid);
     return why;
@@ -6585,7 +6585,7 @@ bool Orchestrator::chatRotationReady(OrchestratorHost& h) {
         if (brainRotating_) return false;  // le compte rendu en attente fait la même rotation
         std::string nid = h.rotate("", brainConvId);
         if (nid.empty()) return false;  // récap en cours
-        addLog(&h, "↻ Orchestrateur : contexte allégé (récap + nouvelle conversation) avant votre message.", true);
+        addLog(&h, "↻ Orchestrateur : contexte allégé (résumé + nouvelle conversation) avant votre message.", true);
         conversationReplaced(brainConvId, nid);
     }
     // Un compte rendu passe d'abord ; le message suit quand le cerveau a répondu.
@@ -7193,7 +7193,7 @@ void Orchestrator::fromJson(const json& j) {
             resumeState_ = OrchState::Thinking;
             state = OrchState::UsagePause;
             usageWindow_ = "brain";
-            pauseReason = "l'orchestrateur s'est mis en pause : reprise automatique à la prochaine session de 5 h (ou "
+            pauseReason = "l'orchestrateur s'est mis en pause : reprise automatique à la réinitialisation de la limite de 5 h (ou "
                           "cliquez sur Reprendre)";
         }
     }

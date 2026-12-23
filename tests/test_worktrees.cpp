@@ -107,8 +107,11 @@ TEST_CASE("worktrees : tâche intégrée, vérifiée, puis main avancée (arbre 
     CHECK(in.lane("01 Zones").commit.size() == 8);
     CHECK(in.lane("01 Zones").verifyNote.find("commande du projet") != std::string::npos);
     // main avance seule (arbre propre)
-    REQUIRE(until(in, repo.runner, [&] { return fs::exists(repo.dir / "zones.txt"); }));
-    CHECK(repo.git({"log", "-1", "--format=%s"}).output.find("01 Zones : Noyau des zones") != std::string::npos);
+    // Attendre le titre, pas le fichier : pendant l'avance rapide, git écrit les fichiers avant de déplacer la branche.
+    REQUIRE(until(in, repo.runner, [&] {
+        return repo.git({"log", "-1", "--format=%s"}).output.find("01 Zones : Noyau des zones") != std::string::npos;
+    }));
+    CHECK(fs::exists(repo.dir / "zones.txt"));
     CHECK(repo.git({"log", "-1", "--format=%b"}).output.find("Co-Authored") == std::string::npos);
 
     // Tâche suivante : le worktree est recalé sur l'intégration ; aucune modification → rien à fusionner.

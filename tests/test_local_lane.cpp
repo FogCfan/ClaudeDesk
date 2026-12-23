@@ -552,7 +552,7 @@ TEST_CASE("ultra low : pilote près du plafond → local seulement, puis attente
     CHECK(t.localAttempts == 5);  // 3 de la chaîne + 2 tours de plus
     CHECK(t.waitingQuota);
     CHECK(h.received.count("conv:02 Code") == 0);  // Claude jamais sollicité
-    CHECK(countLog(o, "en attente du quota") == 1);
+    CHECK(countLog(o, "en attente du forfait") == 1);
     CHECK(o.state == OrchState::Working);
 
     h.five = 0.30;  // nouvelle session : sous la courbe
@@ -636,14 +636,14 @@ TEST_CASE("ultra low : une délégation ordinaire passe aussi par le pilote (run
     REQUIRE(o.tasks.size() == 1);
     CHECK(h.received.count("conv:02 Code") == 0);  // opus n'est pas parti malgré la demande du cerveau
     CHECK(o.tasks[0].waitingQuota);
-    CHECK(countLog(o, "tâche en attente du quota (ultra low)") == 1);  // journal une seule fois
+    CHECK(countLog(o, "tâche en attente du forfait (ultra low)") == 1);  // journal une seule fois
 
     h.five = 0.30;  // nouvelle session : sous la courbe
     runOrch(o, h, 3);
     REQUIRE(h.received["conv:02 Code"].size() == 1);
     CHECK(o.tasks[0].model == "opus");  // les consignes gardent le modèle choisi par le cerveau
     CHECK_FALSE(o.tasks[0].waitingQuota);
-    CHECK(countLog(o, "quota disponible, la tâche part") == 1);
+    CHECK(countLog(o, "forfait disponible, la tâche part") == 1);
 }
 
 TEST_CASE("mode standard : délégation ordinaire non touchée par le pilote") {

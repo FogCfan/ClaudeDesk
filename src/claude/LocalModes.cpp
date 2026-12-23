@@ -282,7 +282,7 @@ std::vector<std::string> validateLocalModes(const LocalModesSettings& s) {
             errors.push_back("Le relecteur ne peut pas être le modèle local (jamais Qwen ne relit Qwen).");
         const PacingSettings& p = s.ultraLow.pacing;
         if (p.safetyMarginPct + p.orchestratorReservePct >= p.targetUsagePct)
-            errors.push_back("Marge de sécurité et réserve de l'orchestrateur dépassent le plafond visé.");
+            errors.push_back("Marge de sécurité et réserve de l'orchestrateur dépassent la limite visée.");
         if (horizonSeconds(p.horizon) == 0) errors.push_back("Horizon illisible : « " + p.horizon + " ».");
     }
     if (s.mode == EconomyMode::Slow && s.slow.reviewer == "local")

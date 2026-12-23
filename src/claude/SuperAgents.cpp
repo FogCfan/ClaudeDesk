@@ -175,7 +175,7 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
     if (std::string why = rotationReasonFor(st, m.convId, h.now(), effectiveModel(m.model), m.effort); !why.empty()) {
         std::string nid = h.rotate(m.agent, m.convId);
         if (nid.empty()) return false;  // récap en cours
-        addLog(&h, "↻ " + m.agent + " (super agent) : contexte allégé (récap + nouvelle conversation) — " + why + ".");
+        addLog(&h, "↻ " + m.agent + " (chef d'équipe) : contexte allégé (résumé + nouvelle conversation) — " + why + ".");
         agentConv[m.agent] = m.convId = nid;
         st = h.status(nid);
         msg = "_(Contexte allégé : ta conversation précédente a été résumée ; son récap figure dans ton contexte. Ta "
@@ -208,7 +208,7 @@ void Orchestrator::endMission(OrchestratorHost& h, OrchTask& m, const std::strin
     m.report += "\n\n_(Mission menée par le super agent : " + std::to_string(m.subTasks) + " sous-tâche(s), " +
                 std::to_string(m.rounds) + " série(s) de comptes rendus de sa sous-équipe.)_";
     changed = true;
-    addLog(&h, (failed ? "✗ " : "✓ ") + m.agent + " (super agent) : mission " + (failed ? "en échec" : "terminée") + ".",
+    addLog(&h, (failed ? "✗ " : "✓ ") + m.agent + " (chef d'équipe) : mission " + (failed ? "en échec" : "terminée") + ".",
            true);
 }
 
@@ -425,7 +425,7 @@ void Orchestrator::pumpMissions(OrchestratorHost& h) {
                 t.reported = true;
                 who += (who.empty() ? "" : ", ") + t.agent;
             }
-        addLog(&h, "Comptes rendus (" + who + ") envoyés à " + m.agent + " (super agent).");
+        addLog(&h, "Comptes rendus (" + who + ") envoyés à " + m.agent + " (chef d'équipe).");
     }
 }
 
