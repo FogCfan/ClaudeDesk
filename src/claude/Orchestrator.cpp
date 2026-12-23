@@ -2103,6 +2103,9 @@ void Orchestrator::publishFail(OrchestratorHost& h, PublishFailure f, const std:
     publish_.message = message.empty() ? std::string(publishFailureText(f)) : message;
     publish_.detail = maskSecrets(util::truncateUtf8(util::trim(detail), 400));
     publish_.at = h.now();
+    // Le distant a avancé : une fois ses changements récupérés, la version à envoyer n'est plus la même. « Réessayer »
+    // refait alors la demande au lieu de renvoyer l'ancienne.
+    if (f == PublishFailure::RemoteAhead) publish_.approved = false;
     publishNote_ = "Publication en échec : " + publish_.message +
                    (publish_.detail.empty() ? std::string() : " (" + publish_.detail + ")") +
                    (f == PublishFailure::NoRemote ? " Ne la redemande pas : l'humain ajoutera un dépôt s'il le souhaite."
@@ -2336,9 +2339,11 @@ void Orchestrator::publishSend(OrchestratorHost& h, PublishRun& run) {
     };
 
     if (!(r = run.git({"merge-base", "--is-ancestor", p.sha, "refs/heads/" + p.branch}))) return;
-    if (!r->ok())
+    if (!r->ok()) {
+        p.approved = false;  // « Réessayer » refait la demande sur la branche telle qu'elle est
         return publishFail(h, PublishFailure::Other, "",
                            "La branche « " + p.branch + " » a changé depuis votre accord : demandez une nouvelle publication.");
+    }
     if (!(r = run.git({"config", "--get", "core.sshCommand"}))) return;
     run.env = quietGitEnv(!r->ok());
 

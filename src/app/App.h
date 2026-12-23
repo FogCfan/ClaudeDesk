@@ -27,6 +27,7 @@
 #include "claude/OneShot.h"
 #include "app/DashModel.h"
 #include "claude/OrchRuns.h"
+#include "ui/PublishCard.h"
 #include "claude/Orchestrator.h"
 #include "claude/ProjectKind.h"
 #include "claude/UsageTracker.h"
@@ -379,6 +380,12 @@ private:
     void answerFromBar(const DashRequest& r, const std::string& choice);
     void drawRunQuestion(const std::string& id);  // formulaire de la question d'une orchestration donnée
     std::map<std::string, std::string> askError_;  // réponse refusée : la raison, par orchestration
+    // Carte de publication (PublishCard.cpp), la même sur la page Orchestrateur, le volet « Voir » et le tableau.
+    void drawRunPublish(const std::string& id);
+    bool publishListedFor(const std::string& id, const claude::Orchestrator& e);
+    bool orchPublish(const std::string& id, PublishChoice choice, const std::string& shown);  // OrchestratorPanel.cpp
+    std::map<std::string, PublishCardState> publishUi_;
+    void demoPublish(const std::string& cas);  // --panel publier:<cas> (captures)
     void dashReadSaved();  // orchestrations enregistrées et nouvelles depuis le dernier passage (lu une fois)
     void drawDashList(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool narrow);
     void drawDashDetail(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool detached);

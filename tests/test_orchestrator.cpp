@@ -3110,6 +3110,14 @@ TEST_CASE("publication : dépôt distant en avance, puis absent") {
         CHECK(o.publishRequest().failure == PublishFailure::RemoteAhead);
         CHECK_FALSE(o.publishRequest().message.empty());
         CHECK(repo.remoteHead() == theirs);  // jamais forcé
+        // Les changements sont récupérés : « réessayer » propose la nouvelle version au lieu de renvoyer l'ancienne.
+        repo.git({"pull", "-q", "--rebase"});
+        const std::string rebased = repo.git({"rev-parse", "HEAD"});
+        REQUIRE(o.publishRetry(h));
+        REQUIRE(settle(o, h));
+        CHECK(o.publishRequest().state == PublishState::Pending);
+        CHECK(o.publishRequest().sha == rebased);
+        CHECK(repo.remoteHead() == theirs);
     }
     {
         PubRepo repo("sansdistant", false);

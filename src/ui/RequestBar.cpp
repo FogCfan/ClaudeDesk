@@ -60,6 +60,7 @@ std::vector<DashRequest> App::barRequests() {
         chefInView = true;
     }
     std::erase_if(all, [&](const DashRequest& r) {
+        // Questions et publications : la page Orchestrateur montre celles de son projet.
         return r.convId.empty() ? chefInView && r.orch == orchProject_ : std::find(inView.begin(), inView.end(), r.convId) != inView.end();
     });
     return all;
@@ -126,7 +127,9 @@ void App::drawRequestBar() {
     std::vector<std::string> options;
     bool permission = false, plan = false;
     const char* risk = nullptr;
-    if (const claude::Orchestrator* e = oc ? nullptr : orchEngine(r.orch); !oc && e) {
+    if (r.publish) {
+        what = r.what;  // la version envoyée se lit sur la carte : pas d'accord depuis la ligne
+    } else if (const claude::Orchestrator* e = oc ? nullptr : orchEngine(r.orch); !oc && e) {
         const auto& qs = e->questions;
         what = qs.empty() ? util::firstLine(e->humanQuestion, 400)
                           : (qs[0].title.empty() ? util::firstLine(qs[0].text, 400) : qs[0].title);
@@ -439,7 +442,9 @@ void App::drawRequestDrawer() {
     ImGui::SameLine(ImGui::GetContentRegionMax().x - ui::buttonWidth("Fermer"));
     bool close = ui::smallButton("Fermer");
     ImGui::Separator();
-    if (it->convId.empty()) {
+    if (it->publish) {
+        drawRunPublish(it->orch);
+    } else if (it->convId.empty()) {
         if (orchList().size() > 1) ImGui::TextDisabled("%s", it->who.c_str());
         drawRunQuestion(it->orch);
     } else if (const int i = indexOfConversation(it->convId); i >= 0) {

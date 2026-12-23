@@ -301,3 +301,122 @@ TEST_CASE("Déléguer : le refus des orchestrations passe avant les vérificatio
     c.hasProject = false;
     CHECK(app::delegateBlock(c, {false, "Ce projet n'existe plus.", ""}) == "Choisissez un projet.");
 }
+
+namespace {
+
+claude::PublishRequest pending(const std::string& sha, int commits = 3) {
+    claude::PublishRequest p;
+    p.state = claude::PublishState::Pending;
+    p.sha = sha;
+    p.branch = p.remoteBranch = "main";
+    p.remote = "origin";
+    p.remoteUrl = "https://github.com/exemple/boutique.git";
+    p.commitCount = commits;
+    return p;
+}
+
+using Choices = std::vector<app::PublishChoice>;
+using C = app::PublishChoice;
+
+}  // namespace
+
+TEST_CASE("publication : deux projets, chacun sa demande comptée et nommée") {
+    const auto list = app::listRequests(
+        {}, {}, {{"/boutique", "Boutique", app::publishListText(pending("a", 1))},
+                 {"/meteo", "Météo", app::publishListText(pending("b", 4))}});
+    REQUIRE(list.size() == 2);
+    CHECK(list[0].publish);
+    CHECK(list[0].who == "Boutique");
+    CHECK(list[0].what == "publication à valider : 1 modification");
+    CHECK(list[1].who == "Météo");
+    CHECK(list[1].what == "publication à valider : 4 modifications");
+    CHECK(list[0].key != list[1].key);
+    CHECK(list[0].orch == "/boutique");
+    CHECK(list[0].convId.empty());
+}
+
+TEST_CASE("publication : une version qui change avant le clic annule l'accord") {
+    claude::PublishRequest p = pending("aaaa");
+    const std::string shown = app::publishStamp(p);
+    CHECK(app::publishAllowed(p, C::Publish, shown));
+    p.sha = "bbbb";
+    CHECK_FALSE(app::publishAllowed(p, C::Publish, shown));
+    CHECK(app::publishAllowed(p, C::Publish, app::publishStamp(p)));
+
+    app::PublishGate gate;
+    gate.see(shown, 10);
+    CHECK_FALSE(gate.changed);
+    CHECK_FALSE(gate.inert(10));
+    gate.askConfirm(10);
+    gate.see(app::publishStamp(p), 20);  // la carte redemande, boutons inertes un instant
+    CHECK(gate.changed);
+    CHECK_FALSE(gate.confirm);
+    CHECK(gate.inert(20.1));
+    CHECK_FALSE(gate.inert(21));
+
+    // Une alerte apparue depuis : l'accord simple ne vaut plus.
+    const std::string before = app::publishStamp(p);
+    p.warnings = {{".env", "1234abcd", "fichier .env"}};
+    CHECK_FALSE(app::publishAllowed(p, C::Publish, before));
+    CHECK_FALSE(app::publishAllowed(p, C::PublishAnyway, before));
+    CHECK(app::publishAllowed(p, C::PublishAnyway, app::publishStamp(p)));
+    p.state = claude::PublishState::Sending;  // second clic
+    CHECK_FALSE(app::publishAllowed(p, C::PublishAnyway, app::publishStamp(p)));
+}
+
+TEST_CASE("publication : les boutons suivent l'état et l'échec") {
+    using F = claude::PublishFailure;
+    using S = claude::PublishState;
+    claude::PublishRequest p = pending("a");
+    CHECK(app::publishChoices(p, true) == Choices{C::Publish, C::Later});
+    p.warnings = {{"cle.pem", "1", "fichier de clé"}};
+    CHECK(app::publishChoices(p, true) == Choices{C::PublishAnyway, C::Later});
+    p.blocked = "Votre branche attend.";
+    CHECK(app::publishChoices(p, true) == Choices{C::Retry, C::Later});
+    p.state = S::Failed;
+    for (F f : {F::NoRemote, F::RemoteAhead, F::Network, F::Other}) {
+        p.failure = f;
+        CHECK(app::publishChoices(p, true) == Choices{C::Retry, C::Later});
+    }
+    p.failure = F::Auth;
+    CHECK(app::publishChoices(p, true) == Choices{C::CopyLogin, C::Retry, C::Later});
+    CHECK(app::publishChoices(p, false) == Choices{C::CopyInstall, C::Retry, C::Later});
+    p.state = S::Published;
+    CHECK(app::publishChoices(p, true) == Choices{C::Close});
+    for (S s : {S::None, S::Checking, S::Sending, S::Refused}) {
+        p.state = s;
+        CHECK(app::publishChoices(p, true).empty());
+    }
+}
+
+TEST_CASE("publication : ce qui compte dans « À vous »") {
+    using S = claude::PublishState;
+    claude::PublishRequest p = pending("a");
+    CHECK(app::publishListed(p, true, false));
+    CHECK_FALSE(app::publishListed(p, false, false));  // réglage « jamais »
+    for (S s : {S::Checking, S::Sending, S::Published}) {
+        p.state = s;
+        CHECK_FALSE(app::publishListed(p, true, false));
+        CHECK(app::publishListed(p, true, true));  // demandé ici : suivi jusqu'à « Fermer »
+    }
+    for (S s : {S::None, S::Refused}) {
+        p.state = s;
+        CHECK_FALSE(app::publishListed(p, true, true));
+    }
+}
+
+TEST_CASE("publication : accords et adresse du dépôt") {
+    CHECK(app::publishCountText(0) == "aucune nouvelle modification");
+    CHECK(app::publishCountText(1) == "1 modification");
+    CHECK(app::publishCountText(2) == "2 modifications");
+    CHECK(app::publishPendingText(0).empty());
+    CHECK(app::publishPendingText(1) == "1 fichier non enregistré ne part pas.");
+    CHECK(app::publishPendingText(3) == "3 fichiers non enregistrés ne partent pas.");
+    const std::string web = "https://github.com/exemple/boutique";
+    CHECK(app::repoWebUrl("https://github.com/exemple/boutique.git") == web);
+    CHECK(app::repoWebUrl("git@github.com:exemple/boutique.git") == web);
+    CHECK(app::repoWebUrl("ssh://git@github.com/exemple/boutique/") == web);
+    CHECK(app::repoWebUrl("/tmp/distant.git").empty());
+    CHECK(app::repoWebUrl("https://github.com.exemple.net/a/b").empty());
+    CHECK(app::repoLabel(pending("a")) == "exemple/boutique");
+}

@@ -162,6 +162,7 @@ add_executable(ClaudeDesk
     src/ui/RequestBar.cpp
     src/ui/Attention.cpp
     src/ui/OrchControl.cpp
+    src/ui/PublishCard.cpp
     src/app/Scenario.cpp
     src/ui/OrchestratorPanel.cpp
     src/ui/LocalModesPanel.cpp

@@ -921,6 +921,21 @@ void App::tickOrchestration(claude::OrchRun& run) {
     if (o.changed && (now_ - run.lastSave > 2.0 || !o.running())) saveOrchestrator(run);
 }
 
+bool App::orchPublish(const std::string& id, PublishChoice choice, const std::string& shown) {
+    claude::OrchRun* run = orchRuns_.find(id);
+    // Revérifié sur le moteur : un accord ne vaut que pour ce qui était affiché.
+    if (!run || !publishAllowed(run->engine.publishRequest(), choice, shown)) return false;
+    AppOrchHost h(*this, *run);
+    claude::Orchestrator& o = run->engine;
+    const bool ok = choice == PublishChoice::Publish         ? o.publishAccept(h)
+                    : choice == PublishChoice::PublishAnyway ? o.publishAcceptDespiteWarnings(h)
+                    : choice == PublishChoice::Later         ? o.publishRefuse(h)
+                    : choice == PublishChoice::Retry         ? o.publishRetry(h)
+                                                             : false;
+    if (ok) saveOrchestrator(*run);
+    return ok;
+}
+
 void App::tickOrchestrator() {
     ++orchFrame_;
     orchRuns_.sweep();
@@ -3942,11 +3957,13 @@ void App::drawOrchestratorPage() {
         // La question suit la ligne ; sa hauteur est bornée (défilement au-delà).
         if (orch_->state == claude::OrchState::WaitingHuman) drawRunQuestion(orchProject_);
         else if (orch_->cyclesExhausted() || orch_->directivesWaiting()) drawOrchestratorStalledNote();
+        drawRunPublish(orchProject_);
         drawOrchestratorHeaderNotes();
         // Demandes en attente : visibles quel que soit l'onglet ; rien à traiter, rien d'affiché.
         drawOrchestratorRequests();
         ImGui::Separator();
     } else {
+        drawRunPublish(orchProject_);
         drawOrchestratorRequests();
         drawOrchestratorRest();
         ImGui::Separator();

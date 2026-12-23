@@ -287,7 +287,11 @@ std::vector<DashRequest> App::dashRequests() {
     for (auto& c : pendingChefs(orchList()))
         if (const claude::Orchestrator* e = orchEngine(c.orch); e && e->state == claude::OrchState::WaitingHuman)
             chefs.push_back({c.orch, c.who, e->questionSeq});
-    return listRequests(sources, chefs);
+    std::vector<PendingPublish> publications;
+    for (auto& s : orchList())
+        if (const claude::Orchestrator* e = orchEngine(s.id); e && publishListedFor(s.id, *e))
+            publications.push_back({s.id, s.name, publishListText(e->publishRequest())});
+    return listRequests(sources, chefs, publications);
 }
 
 void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>& works) {
@@ -610,7 +614,11 @@ void App::drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& 
         if (open_[i]->session->localId == r.convId) index = i;
 
     ImGui::BeginDisabled(inert);
-    if (r.convId.empty()) {  // question du chef de projet : son formulaire
+    if (r.publish) {  // la carte commune ; réglée ou fermée, la demande sort de la liste
+        drawRunPublish(r.orch);
+        if (const claude::Orchestrator* e = orchEngine(r.orch); !e || !publishListedFor(r.orch, *e))
+            dashQueue_.answered(r.key, now_);
+    } else if (r.convId.empty()) {  // question du chef de projet : son formulaire
         heading(fontBold, r.who);
         drawRunQuestion(r.orch);
         if (const claude::Orchestrator* e = orchEngine(r.orch);
@@ -685,7 +693,7 @@ void App::drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& 
     if (ui::chip("Ouvrir", &pal.link)) {
         if (detached) SDL_RaiseWindow(window_);
         if (index >= 0) focusConversation(index);
-        else orchShow(r.orch, true);
+        else orchShow(r.orch, !r.publish);
     }
 }
 

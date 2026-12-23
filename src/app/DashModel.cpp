@@ -106,7 +106,8 @@ int activeOrchestrations(const std::vector<claude::OrchSummary>& orchestrations)
 }
 
 std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations,
-                                      const std::vector<PendingChef>& chefs) {
+                                      const std::vector<PendingChef>& chefs,
+                                      const std::vector<PendingPublish>& publications) {
     std::vector<DashRequest> out;
     for (auto& c : conversations)
         for (auto& i : c.items) {
@@ -129,7 +130,106 @@ std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversa
         r.questionSeq = c.questionSeq;
         out.push_back(std::move(r));
     }
+    for (auto& p : publications) {
+        DashRequest r;
+        r.key = "publication:" + p.orch;  // stable : une demande remplacée garde sa place
+        r.who = p.who;
+        r.what = p.what;
+        r.orch = p.orch;
+        r.publish = true;
+        out.push_back(std::move(r));
+    }
     return out;
+}
+
+std::vector<PublishChoice> publishChoices(const claude::PublishRequest& p, bool ghFound) {
+    using C = PublishChoice;
+    using S = claude::PublishState;
+    if (p.state == S::Published) return {C::Close};
+    if (p.state == S::Pending) {
+        if (!p.blocked.empty()) return {C::Retry, C::Later};
+        return {p.warnings.empty() ? C::Publish : C::PublishAnyway, C::Later};
+    }
+    if (p.state != S::Failed) return {};
+    if (p.failure == claude::PublishFailure::Auth) return {ghFound ? C::CopyLogin : C::CopyInstall, C::Retry, C::Later};
+    return {C::Retry, C::Later};
+}
+
+std::string publishStamp(const claude::PublishRequest& p) {
+    std::string s = p.sha + "|" + p.remote + "|" + p.remoteBranch + "|" + p.remoteUrl + "|" + p.blocked;
+    for (auto& w : p.warnings) s += "|" + w.file + "," + w.commit + "," + w.kind;
+    return s;
+}
+
+bool publishAllowed(const claude::PublishRequest& p, PublishChoice c, const std::string& shown) {
+    using S = claude::PublishState;
+    switch (c) {
+        case PublishChoice::Publish:
+            return p.sendable() && p.warnings.empty() && shown == publishStamp(p);
+        case PublishChoice::PublishAnyway:
+            return p.sendable() && !p.warnings.empty() && shown == publishStamp(p);
+        case PublishChoice::Later: return p.state == S::Pending || p.state == S::Failed;
+        case PublishChoice::Retry: return p.state == S::Failed || (p.state == S::Pending && !p.blocked.empty());
+        default: return true;
+    }
+}
+
+bool publishListed(const claude::PublishRequest& p, bool enabled, bool followed) {
+    using S = claude::PublishState;
+    if (p.state == S::Published) return followed;
+    if (!enabled) return false;
+    if (p.state == S::Pending || p.state == S::Failed) return true;
+    return followed && (p.state == S::Checking || p.state == S::Sending);
+}
+
+std::string publishCountText(int commits) {
+    if (commits <= 0) return "aucune nouvelle modification";
+    return std::to_string(commits) + (commits > 1 ? " modifications" : " modification");
+}
+
+std::string publishPendingText(int files) {
+    if (files <= 0) return {};
+    return files > 1 ? std::to_string(files) + " fichiers non enregistrés ne partent pas."
+                     : std::string("1 fichier non enregistré ne part pas.");
+}
+
+std::string publishListText(const claude::PublishRequest& p) {
+    using S = claude::PublishState;
+    switch (p.state) {
+        case S::Checking: return "publication : contrôle en cours";
+        case S::Sending: return "publication : envoi en cours";
+        case S::Published: return "publié";
+        case S::Failed: return "publication en échec";
+        case S::Pending:
+            if (!p.blocked.empty()) return "publication en attente de votre branche";
+            if (!p.warnings.empty()) return "publication retenue : contenu sensible possible";
+            return "publication à valider : " + publishCountText(p.commitCount);
+        default: return {};
+    }
+}
+
+std::string repoWebUrl(const std::string& remoteUrl) {
+    std::string path;
+    for (const char* prefix : {"https://github.com/", "http://github.com/", "ssh://git@github.com/", "git@github.com:"})
+        if (util::startsWith(remoteUrl, prefix)) path = remoteUrl.substr(std::string(prefix).size());
+    while (!path.empty() && path.back() == '/') path.pop_back();
+    if (path.size() > 4 && path.compare(path.size() - 4, 4, ".git") == 0) path.resize(path.size() - 4);
+    return path.empty() ? std::string() : "https://github.com/" + path;
+}
+
+std::string repoLabel(const claude::PublishRequest& p) {
+    if (p.createRepo) return "nouveau dépôt GitHub privé « " + p.repoName + " »";
+    const std::string web = repoWebUrl(p.remoteUrl);
+    if (!web.empty()) return web.substr(std::string("https://github.com/").size());
+    return p.remoteUrl.empty() ? p.remote : p.remoteUrl;
+}
+
+void PublishGate::see(const std::string& now_, double now) {
+    if (now_ == stamp) return;
+    changed = !stamp.empty();
+    stamp = now_;
+    confirm = false;
+    armedAt = changed ? now + kInert : 0;
 }
 
 const char* commandRisk(const std::string& command) {

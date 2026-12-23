@@ -20,6 +20,7 @@ struct DashRequest {
     bool question = false;
     std::string orch;
     int questionSeq = -1;
+    bool publish = false;  // publication à valider (convId vide, `orch` désigne le projet)
 };
 
 // Question en attente d'un chef de projet ; `who` porte le nom de son projet.
@@ -40,8 +41,43 @@ struct PendingSource {  // les demandes d'une conversation
 };
 
 // La liste unique des demandes : tableau de bord, barre de titre et ligne « À vous » lisent celle-ci.
+// Publication d'un projet à montrer dans la liste (`what` : publishListText).
+struct PendingPublish {
+    std::string orch, who, what;
+};
 std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations,
-                                      const std::vector<PendingChef>& chefs);
+                                      const std::vector<PendingChef>& chefs,
+                                      const std::vector<PendingPublish>& publications = {});
+
+// --- Carte de publication ---
+
+enum class PublishChoice { Publish, PublishAnyway, Later, Retry, CopyLogin, CopyInstall, Close };
+// Boutons offerts, l'action principale en tête ; vide : rien à faire.
+std::vector<PublishChoice> publishChoices(const claude::PublishRequest& p, bool ghFound);
+// Ce que la carte montre et qu'un accord engage : la version, la destination, les blocages et les alertes.
+std::string publishStamp(const claude::PublishRequest& p);
+// Le clic vaut-il encore ? `shown` : empreinte de la carte au moment du clic.
+bool publishAllowed(const claude::PublishRequest& p, PublishChoice c, const std::string& shown);
+// Compte dans « À vous » ? `followed` : l'envoi a été demandé ici et son résultat n'est pas encore fermé.
+bool publishListed(const claude::PublishRequest& p, bool enabled, bool followed);
+std::string publishListText(const claude::PublishRequest& p);
+std::string publishCountText(int commits);    // « 1 modification », « 3 modifications »
+std::string publishPendingText(int files);    // fichiers non enregistrés ; "" sans fichier
+// Page web d'un dépôt GitHub d'après son adresse, "" pour toute autre adresse.
+std::string repoWebUrl(const std::string& remoteUrl);
+std::string repoLabel(const claude::PublishRequest& p);  // « nom/dépôt », ou l'adresse
+
+// Accord en deux temps et protection contre un contenu qui change sous la souris.
+struct PublishGate {
+    static constexpr double kInert = 0.8;
+    std::string stamp;
+    double armedAt = 0;
+    bool changed = false;  // la demande a changé depuis qu'elle a été montrée
+    bool confirm = false;  // « Publier quand même » cliqué une première fois
+    void see(const std::string& now_, double now);
+    void askConfirm(double now) { confirm = true, armedAt = now + kInert; }
+    bool inert(double now) const { return now < armedAt; }
+};
 
 // Commande qui supprime ou envoie en ligne (ce qu'elle fait), sinon nullptr : jamais de bouton orange.
 const char* commandRisk(const std::string& command);

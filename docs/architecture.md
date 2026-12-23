@@ -96,6 +96,12 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
 - Interface : `publishRequest()`, `publishBusy()`, `publishAccept(h)` (refusé s'il reste un avertissement ou un blocage),
   `publishAcceptDespiteWarnings(h)`, `publishRefuse(h)`, `publishRetry(h)`. Elles valent aussi orchestration terminée ou
   en pause et ne réveillent pas le cerveau : le résultat (`publishNote_`) part avec son prochain message.
+- Carte (`src/ui/PublishCard.cpp`, `App::drawRunPublish`, 2026-12-23) : la même sur la page Orchestrateur, le volet
+  « Voir » de « À vous » et le tableau de bord. Règles pures et testées dans `app/DashModel` (`publishChoices`,
+  `publishAllowed`, `publishListed`). Un accord porte sur l'empreinte affichée (`publishStamp`) : si elle change, les
+  boutons restent inertes un instant et la carte le dit. Aucun accord depuis la ligne « À vous » elle-même ; avec une
+  alerte, « Publier quand même » demande une seconde confirmation. `--panel publier:<cas>` : demandes inventées.
+- Après « distant en avance » ou « la branche a changé », l'accord est retiré : « Réessayer » refait la demande.
 - Envoi : `git push <distant> <sha>:refs/heads/<branche>`, jamais forcé ; le sha est celui de la demande. Une nouvelle
   demande remplace la précédente ; la même redemandée seule fait attendre l'humain sans relancer le cerveau.
 - Isolation : seul part ce qui est vérifié et arrivé sur la branche de l'humain ; sinon `blocked` (avec `targetNote`),
