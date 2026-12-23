@@ -3609,8 +3609,9 @@ void Orchestrator::markReported() {
         if (t.done && !t.forParent) {  // celles des super agents leur reviennent
             if (!t.reported) {
                 std::string outcome = !t.stopNote.empty() ? "interrompue" : t.failed ? "échec" : !t.guardNote.empty() ? "coupée" : "réussie";
-                doneLog_.push_back("cycle " + std::to_string(t.cycle) + " · " + t.agent + " · " + outcome + " · " +
-                                   util::firstLine(t.task, 110));
+                const std::string what = outcome == "réussie" ? deliveredSummary(t.titleReport(), t.task, t.commit)
+                                                              : taskSummary(t.task);
+                doneLog_.push_back("cycle " + std::to_string(t.cycle) + " · " + t.agent + " · " + outcome + " · " + what);
                 while (doneLog_.size() > 40) doneLog_.pop_front();
             }
             t.reported = true;
@@ -5722,6 +5723,69 @@ std::string commitTitle(const std::string& report, const std::string& task) {
 
 namespace {
 
+constexpr size_t kSummaryChars = 140;
+
+size_t utf8Chars(const std::string& s) {
+    return (size_t)std::count_if(s.begin(), s.end(), [](unsigned char c) { return (c & 0xC0) != 0x80; });
+}
+
+// `max` caractères au plus (« … » compris), coupés entre deux mots.
+std::string cutAtWord(const std::string& s, size_t max) {
+    if (utf8Chars(s) <= max) return s;
+    size_t cut = 0, chars = 0;
+    for (; cut < s.size(); ++cut)
+        if (((unsigned char)s[cut] & 0xC0) != 0x80 && ++chars == max) break;
+    if (const size_t space = s.rfind(' ', cut); space != std::string::npos && space > 0) cut = space;
+    std::string r = s.substr(0, cut);
+    while (!r.empty() && std::string(" ,;:.(-").find(r.back()) != std::string::npos) r.pop_back();
+    return r + "…";
+}
+
+// Phrase qui ne dit rien du sujet : très courte, ou seulement un nombre de points ou d'appels.
+bool saysNothing(const std::string& sentence) {
+    if (utf8Chars(sentence) < 40) return true;
+    static const char* const filler[] = {"un", "deux", "trois", "quatre", "cinq", "six", "point", "points", "appel", "appels",
+                                         "d'appels", "au", "plus", "maximum", "indépendants", "à", "faire", "traiter", "en",
+                                         "tout", "environ", "et", "total"};
+    std::string word, all = util::toLower(sentence) + " ";
+    for (char c : all) {
+        if (!std::strchr(" ,;:.()!?", c)) { word += c; continue; }
+        if (!word.empty() && !std::all_of(word.begin(), word.end(), [](unsigned char d) { return std::isdigit(d); }) &&
+            std::find(std::begin(filler), std::end(filler), word) == std::end(filler))
+            return false;
+        word.clear();
+    }
+    return true;
+}
+
+}  // namespace
+
+std::string taskSummary(const std::string& task) {
+    std::string all, subject;
+    for (const std::string& line : util::splitLines(task)) {
+        const std::string l = bareLine(line);
+        for (size_t from = 0; from < l.size();) {
+            size_t end = from;
+            while (end < l.size() && !(std::strchr(".!?", l[end]) && (end + 1 == l.size() || l[end + 1] == ' '))) ++end;
+            const std::string sentence = util::trim(l.substr(from, end + 1 - from));
+            from = end + 1;
+            if (sentence.empty()) continue;
+            all += (all.empty() ? "" : " ") + sentence;
+            if (!subject.empty() || !saysNothing(sentence)) subject += (subject.empty() ? "" : " ") + sentence;
+        }
+        if (utf8Chars(subject) > kSummaryChars) break;
+    }
+    return cutAtWord(subject.empty() ? all : subject, kSummaryChars);  // tout est creux : le début tel quel
+}
+
+std::string deliveredSummary(const std::string& report, const std::string& task, const std::string& ref) {
+    std::string title = commitTitle(report, "");  // "" : le compte rendu ne dit pas ce qui a été livré
+    title = title.empty() ? taskSummary(task) : cutAtWord(title, kSummaryChars);
+    return ref.empty() ? title : title + " (" + ref + ")";
+}
+
+namespace {
+
 // Vrai si chaque ligne non vide de `first` se retrouve telle quelle dans `second` : il le redit en entier.
 bool repeatsAllLines(const std::string& second, const std::string& first) {
     std::vector<std::string> lines;
@@ -5786,11 +5850,13 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
             case AgentStage::Merging:
             case AgentStage::Verifying: break;
             case AgentStage::Integrated:
+                t.commit = l.commit;
                 finishTask(false, "**Intégration** : fusionnée dans `" + integ.integBranch + "` (commit " + l.commit + "), " +
                                       l.verifyNote + ".");
                 break;
             case AgentStage::NoChange: finishTask(false, "**Intégration** : aucune modification à intégrer."); break;
             case AgentStage::Branched:
+                t.commit = l.commit + ", branche " + l.workBranch + " non fusionnée";
                 finishTask(false, "**Branche** : travail committé sur `" + l.workBranch + "` (commit " + l.commit + ")" +
                                       (l.detail.empty() ? "" : ", " + l.detail) +
                                       ", NON fusionné. Pour l'adopter : délègue sa fusion (voir « Branches "
@@ -6667,7 +6733,7 @@ std::string Orchestrator::brainRefresher(bool withObjective) const {
     std::string open, queued;
     for (auto& t : tasks) {
         if (t.done || t.forParent) continue;
-        std::string line = "- " + t.agent + " · " + util::firstLine(t.task, 110) + "\n";
+        std::string line = "- " + t.agent + " · " + taskSummary(t.task) + "\n";
         (t.sent ? open : queued) += line;
     }
     if (doneLog_.empty() && open.empty() && queued.empty()) return r;
@@ -6704,7 +6770,7 @@ json Orchestrator::toJson() const {
                       {"escStep", t.escStep}, {"escAttempt", t.escAttempt}, {"extraLocalRounds", t.extraLocalRounds},
                       {"claudeAttempts", t.claudeAttempts}, {"frozenAtSend", t.frozenAtSend}, {"usageAtSend", t.usageAtSend},
                       {"lastFailure", t.lastFailure}, {"integrating", t.integrating}, {"fixRounds", t.fixRounds}, {"isolated", t.isolated},
-                      {"tests", t.tests}, {"integNote", t.integNote}, {"priorReport", t.priorReport},
+                      {"tests", t.tests}, {"integNote", t.integNote}, {"commit", t.commit}, {"priorReport", t.priorReport},
                       {"branch", t.branch}, {"lane", t.lane}, {"account", t.account}, {"freeAccount", t.freeAccount},
                       {"reserve", t.reserve}, {"reportFile", t.reportFile}, {"id", t.id}});
         if (!t.resources.empty()) jt.back()["resources"] = t.resources;
@@ -7080,6 +7146,7 @@ void Orchestrator::fromJson(const json& j) {
         t.freeAccount = jt.value("freeAccount", false);
         t.integNote = jt.value("integNote", "");
         t.priorReport = jt.value("priorReport", "");
+        t.commit = jt.value("commit", "");
         for (auto& f : jt.value("files", json::array()))
             if (f.is_array() && f.size() == 2 && f[0].is_string() && f[1].is_number_integer())
                 t.files.push_back({f[0].get<std::string>(), f[1].get<int64_t>()});

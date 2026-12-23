@@ -303,7 +303,8 @@ l'agent, `steeringAllowed`), ce renvoi garde le premier compte rendu (`priorRepo
 (`OrchTask::titleReport`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé
 (`retryEmptyReport`, compte gratuit sans commandes → `noShellAccounts_` → `SendOptions::avoidAccounts`), preuve
 absente signalée (`reportHasProof`), `clipReport` garde Reste/Vérifié/Décisions entiers, alerte `contextFilesNote`
-(`autoLoadedFiles` suit les imports `@`), état des tâches `doneLog_` dans `brainRefresher`).
+(`autoLoadedFiles` suit les imports `@`), état des tâches `doneLog_` dans `brainRefresher` :
+réussie = titre livré et commit intégré (`deliveredSummary`), sinon sujet de la consigne (`taskSummary`)).
 
 ### Arrêt des agents (StopAgents)
 

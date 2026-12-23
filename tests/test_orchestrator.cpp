@@ -2788,6 +2788,14 @@ TEST_CASE("isolation : conflit renvoyé à l'agent, puis intégré après sa cor
     const std::string& last = h.convs["brain"].received.back();
     CHECK(last.find("**Fait** : B") != std::string::npos);  // compte rendu initial gardé
     CHECK(last.find("Après correction demandée par ClaudeDesk (1)") != std::string::npos);
+    // Liste des tâches terminées : une seule ligne pour la tâche renvoyée, avec le résultat final et son commit.
+    REQUIRE(o.tasks.size() == 2);
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    const auto done = o.toJson().at("doneLog").get<std::vector<std::string>>();
+    REQUIRE(done.size() == 2);
+    CHECK(done[1].find("02 Build · réussie · B (" + o.tasks[1].commit + ")") != std::string::npos);
+    CHECK(o.tasks[1].commit.size() == 8);
     CHECK(last.find("**Intégration** : fusionnée") != std::string::npos);
     const auto noted = summarizeFrictions(readFrictions(o.frictionFile));
     CHECK(noted.byType.at("conflit") == 1);
@@ -4919,4 +4927,48 @@ TEST_CASE("orchestrateur : les interdits du projet sont joints au contexte de l'
     CHECK(p.find("commande-499") == std::string::npos);
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("orchestrateur : la liste des tâches terminées dit ce qui a été livré") {
+    const std::string task = "Deux points indépendants. 30 appels au plus.\n\nStabiliser le test des copies de travail, "
+                             "puis harmoniser le vocabulaire des textes du moteur.";
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\n" + task + "\n@@FIN\n@@DELEGUER 02\n" + task + "\n@@FIN\n@@DELEGUER 03\n" + task +
+                          "\n@@FIN");
+    o.tick(h);
+    // En cours : le début creux de la consigne est sauté.
+    o.conversationReplaced("brain", "neuf");
+    h.convs["neuf"].st.exists = true;
+    h.answer("conv:01 Modèle", "**Message de commit** : `fix(essais): test des copies de travail stabilisé`");
+    o.tick(h);
+    REQUIRE(h.convs["neuf"].received.size() == 1);
+    CHECK(h.convs["neuf"].received[0].find("- 02 Build · Stabiliser le test des copies") != std::string::npos);
+    h.answer("neuf", "@@ATTENDRE\nJ'attends les deux autres.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:02 Build", "Terminé.");
+    h.convs["conv:03 Check"].st.busy = false;  // arrêté avant la fin de son tour
+    for (int i = 0; i < 5; ++i) o.tick(h);
+    const auto log = o.toJson().at("doneLog").get<std::vector<std::string>>();
+    REQUIRE(log.size() == 3);  // une ligne par tâche
+    CHECK(log[0] == "cycle 1 · 01 Modèle · réussie · fix(essais): test des copies de travail stabilisé");
+    CHECK(log[1].find("02 Build · réussie · Stabiliser le test") != std::string::npos);  // sans message
+    CHECK(log[2].find("03 Check · échec · Stabiliser le test") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : résumés de la liste des tâches, et ancienne liste relue") {
+    CHECK(taskSummary("Deux points indépendants. 30 appels au plus.") == "Deux points indépendants. 30 appels au plus.");
+    std::string longue = "Vérifier";
+    for (int i = 0; i < 40; ++i) longue += " réglages";
+    const std::string s = taskSummary(longue);
+    CHECK(s.substr(s.size() - std::string(" réglages…").size()) == " réglages…");  // coupé entre deux mots
+    CHECK(deliveredSummary("**Fait** : panneau des limites", "consigne", "abc12345") == "panneau des limites (abc12345)");
+
+    const std::string old = "cycle 11 · 02 · réussie · Deux points indépendants. 30 appels au plus.";
+    Orchestrator o;
+    o.fromJson(nlohmann::json{{"doneLog", {old}}});
+    CHECK(o.toJson().at("doneLog") == nlohmann::json{old});
 }

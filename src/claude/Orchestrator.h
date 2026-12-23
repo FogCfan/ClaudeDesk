@@ -639,6 +639,10 @@ extern const char* const kRetouchTitle;
 std::string clipReport(const std::string& report, size_t cap);
 // Titre du commit d'intégration d'une tâche (ligne **Fait** du compte rendu, sinon la tâche sans son « Contexte : »).
 std::string commitTitle(const std::string& report, const std::string& task);
+// Ligne de la liste des tâches redonnée à l'orchestrateur (140 caractères au plus, coupée entre deux mots) : ce qu'une
+// tâche réussie a livré (`ref` : commit intégré, "" = inconnu), sinon le sujet lu dans la consigne.
+std::string deliveredSummary(const std::string& report, const std::string& task, const std::string& ref);
+std::string taskSummary(const std::string& task);
 // Commandes de consultation permises au cerveau en lecture seule (règles --allowedTools).
 const std::vector<std::string>& brainReadCommands();
 // Écriture du cerveau en lecture seule : documents de coordination seulement (brainEditDocs).
@@ -762,6 +766,7 @@ struct OrchTask {
     bool integrating = false;
     int fixRounds = 0;
     std::string tests, integNote;
+    std::string commit;         // commit intégré (sha court), "" = aucun
     std::string branch;         // branche nommée de la tâche (expérience) : committée là, pas fusionnée
     std::string lane;           // compte d'IA demandé (`voie=`)
     std::string account;        // compte qui a servi (affichage, compte rendu)
