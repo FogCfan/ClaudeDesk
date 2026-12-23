@@ -1098,7 +1098,7 @@ BudgetNow budgetNow(claude::Orchestrator& o, const claude::RateWindow* five, boo
 }  // namespace
 
 // Carte « Budget » : chiffres lisibles, jauge, quota du compte, relance.
-void App::drawOrchestratorBudgetCard(bool sub) {
+void App::drawOrchestratorBudgetCard(bool sub, bool withBar) {
     const auto& pal = ui::palette();
     auto& o = *orch_;
     AppOrchHost host(*this, *shownRun());
@@ -1185,7 +1185,7 @@ void App::drawOrchestratorBudgetCard(bool sub) {
             stat("Limite", "Aucune", pal.dim, colW, true);
             ImGui::TextDisabled(sub ? "Seuls les plafonds d'usage arrêtent l'orchestration ; elle enchaîne les sessions."
                                     : "Aucune limite de dépense.");
-            if (u >= 0) {
+            if (u >= 0 && withBar) {
                 SessionBarEdit e;
                 drawSessionBar(u, u, 0, 0, 0, ceil, -1, fs * 1.35f, &e);
                 applySessionBarEdit(e, u, 0, 0);
@@ -1195,10 +1195,12 @@ void App::drawOrchestratorBudgetCard(bool sub) {
             const double alloc = o.allowanceFor(u);
             sessionStat(colW);
             stat("Alloué pour cette session", "≈ " + pctText(alloc), pal.accent, colW, true);
-            SessionBarEdit e;
-            e.limited = true;
-            drawSessionBar(u, u, 0, alloc, tol, ceil, -1, fs * 1.35f, &e);
-            applySessionBarEdit(e, u, alloc, tol);
+            if (withBar) {
+                SessionBarEdit e;
+                e.limited = true;
+                drawSessionBar(u, u, 0, alloc, tol, ceil, -1, fs * 1.35f, &e);
+                applySessionBarEdit(e, u, alloc, tol);
+            }
             if (o.settings.budgetEnd >= 0)
                 ImGui::TextDisabled("Fin du budget fixée à %s de la session (repère déplacé à la main)",
                                     pctText(o.settings.budgetEnd).c_str());
@@ -1235,7 +1237,7 @@ void App::drawOrchestratorBudgetCard(bool sub) {
             // la prochaine mesure (dès qu'un agent ou l'orchestrateur répond, ou à l'actualisation de l'usage).
             ImGui::TextColored(pal.link, "Nouvelle session de 5 h : le budget sera recalculé dès la prochaine mesure.");
             drawSessionBar(0, 0, 0, allowance, tol, ceil, -1, fs * 1.35f);
-        } else if (u >= 0) {
+        } else if (u >= 0 && withBar) {
             SessionBarEdit e;
             e.limited = limited && !capped;
             drawSessionBar(u, base, spent, limited && !capped ? allowance : 0, tol, ceil, -1, fs * 1.35f, &e);
@@ -1416,31 +1418,13 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
         if (itemActive && handle != HNone) {
             double v = std::round(std::clamp((double)((mx - p0.x) / width), 0.0, 1.0) * 100.0) / 100.0;
             edit->others = others;
-            // Ordre imposé, sans chevauchement (écart minimal kGap) : consommé ≤ budget < tolérance < plafond.
-            // Chaque repère est un seuil fixe dans la session : il ne bouge que si un autre le pousse au contact
-            // (budget → tolérance vers la droite ; tolérance → budget vers la gauche ; plafond → les deux).
-            constexpr double kGap = 0.01;
-            const bool hasTol = allowance > 0;
-            const double lo = std::max(used, others + 0.01);  // le budget ne descend jamais sous le consommé
-            if (handle == HBudget) {
-                double hi = std::max(lo, ceiling - (hasTol ? 2 * kGap : kGap));
-                v = std::clamp(v, lo, hi);
-                edit->budgetEnd = v;
-                if (hasTol && tolEnd < v + kGap) edit->tolEnd = v + kGap;  // la tolérance est poussée vers la droite
-            } else if (handle == HTol) {
-                double tlo = std::min(lo + kGap, ceiling - kGap), thi = std::max(tlo, ceiling - kGap);
-                v = std::clamp(v, tlo, thi);
-                edit->tolEnd = v;
-                if (zoneEnd > v - kGap) edit->budgetEnd = std::max(lo, v - kGap);  // le budget recule au contact
-            } else {
-                double clo = std::min(1.0, lo + (hasTol ? 2 * kGap : kGap));
-                v = std::clamp(v, clo, 1.0);
-                edit->ceiling = v;
-                if (hasTol) {  // au contact du plafond, la tolérance recule, puis le budget
-                    if (tolEnd > v - kGap) edit->tolEnd = v - kGap;
-                    if (zoneEnd > v - 2 * kGap) edit->budgetEnd = std::max(lo, v - 2 * kGap);
-                }
-            }
+            const auto which = handle == HBudget ? claude::BudgetMarker::Budget
+                               : handle == HTol  ? claude::BudgetMarker::Tolerance
+                                                 : claude::BudgetMarker::Ceiling;
+            const auto m = claude::moveBudgetMarker(which, v, used, others, zoneEnd, tolEnd, ceiling, allowance > 0);
+            edit->budgetEnd = m.budgetEnd;
+            edit->tolEnd = m.tolEnd;
+            edit->ceiling = m.ceiling;
         }
         if (itemReleased && handle != HNone) edit->released = true;
         // Positions réellement saisissables (et non « allowance > 0 »), pour que le test scripté
@@ -1600,7 +1584,9 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
 // valeur (part de la session) une seconde avant la capture, par les événements d'ImGui (jamais l'écran de l'utilisateur).
 void App::scriptSessionBarDrag() {
     const std::string pre = "orchestrator:glisser:";
-    if (optPanel_.rfind(pre, 0) != 0 || sessionBarGeom_.w <= 0) return;
+    if (optPanel_.rfind(pre, 0) != 0) return;
+    if (now_ < optAfter_ - 3.0) orchBudgetOpen_ = true;  // au repos, la barre est sous « Détail »
+    if (sessionBarGeom_.w <= 0) return;
     std::string rest = optPanel_.substr(pre.size());
     size_t c = rest.find(':');
     if (c == std::string::npos) return;
@@ -1638,31 +1624,125 @@ void App::scriptSessionBarDrag() {
 
 void App::applySessionBarEdit(const SessionBarEdit& e, double roomBase, double allowance, double tolerance) {
     if (!orch_ || (!e.any() && !e.released)) return;
-    auto& s = orch_->settings;
-    // La barre place ses zones depuis son propre « hors orchestration » (others) ; le moteur depuis roomBase.
-    auto toEngine = [&](double v) { return roomBase + (v - e.others); };
-    if (e.budgetEnd >= 0 || e.tolEnd >= 0) {
-        // Repère posé à la main : fins ABSOLUES dans la session (elles ne suivent plus l'usage global).
-        // Les deux seuils deviennent fixes à leur position actuelle ; seul le repère glissé change (la barre a déjà
-        // imposé l'ordre budget < tolérance < plafond).
-        if (s.budgetEnd < 0) s.budgetEnd = roomBase + allowance;
-        if (s.toleranceEnd < 0) s.toleranceEnd = roomBase + allowance * (1.0 + std::max(0.0, tolerance));
-        if (e.budgetEnd >= 0) s.budgetEnd = toEngine(e.budgetEnd);
-        if (e.tolEnd >= 0) s.toleranceEnd = toEngine(e.tolEnd);
-        s.toleranceEnd = std::max(s.toleranceEnd, s.budgetEnd);
-        if (s.sessionShare <= 0) s.sessionShare = 0.5;  // « limité » (la part n'est plus utilisée)
+    if (e.any()) {
+        claude::applyBudgetMarkers(orch_->settings, {e.budgetEnd, e.tolEnd, e.ceiling}, e.others, roomBase, allowance,
+                                   tolerance);
+        // Un repère glissé : le budget est désormais « Personnalisé ».
+        budgetChoice_[orchProject_].custom = true;
+        if (auto it = delegate_.drafts.find(orchProject_); it != delegate_.drafts.end()) {
+            it->second.preset = -1;
+            it->second.budget.reset();
+        }
+        orch_->changed = true;
     }
-    if (e.ceiling >= 0) {
-        s.usagePause = e.ceiling;
-        if (s.budgetEnd >= 0) {
-            s.budgetEnd = std::min(s.budgetEnd, e.ceiling);
-        } else if (allowance > 0) {  // part proportionnelle : le budget garde sa taille
-            double room = e.ceiling - roomBase;
-            if (room > 1e-6) s.sessionShare = std::clamp(allowance / room, 0.01, 1.0);
+    if (e.released) saveOrchestrator();
+}
+
+// Budget « Personnalisé » : la barre de session et, dessous, un curseur nommé par repère (réglable au clavier).
+bool App::drawBudgetCustom(claude::OrchestratorSettings& s, const claude::Orchestrator* live, float width,
+                           bool& released, bool* typing) {
+    const float fs = ImGui::GetFontSize();
+    bool changed = false;
+    released = false;
+    auto track = [&] {
+        if (ImGui::IsItemDeactivatedAfterEdit()) released = true;
+        if (typing && ImGui::IsItemActive() && ImGui::GetIO().WantTextInput) *typing = true;
+    };
+    // Nom à gauche s'il reste de la place pour le curseur, sinon au-dessus.
+    const float labelW = ImGui::CalcTextSize("Fin de la tolérance").x + fs;
+    const bool beside = width >= labelW + fs * 12;
+    auto row = [&](const char* name) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(name);
+        if (beside) ImGui::SameLine(0, labelW - ImGui::CalcTextSize(name).x);  // relatif : on est dans un groupe
+        ImGui::SetNextItemWidth(beside ? width - labelW : width);
+    };
+    ImGui::PushID("budgetperso");
+    ImGui::BeginGroup();
+    if (!claude::Orchestrator::resolveSubscription(s, subscriptionBilling())) {
+        float usd = (float)s.maxCostUsd;
+        row("Montant maximal");
+        if (ImGui::SliderFloat("##usd", &usd, 0.0f, std::max(200.0f, usd), usd <= 0 ? "sans limite" : "%.2f $",
+                               ImGuiSliderFlags_AlwaysClamp)) {
+            s.maxCostUsd = usd;
+            changed = true;
+        }
+        track();
+        double exact = s.maxCostUsd;
+        row("Saisie en $");
+        if (ImGui::InputDouble("##usdexact", &exact, 1.0, 10.0, "%.2f")) {
+            s.maxCostUsd = std::max(0.0, exact);
+            changed = true;
+        }
+        track();
+    } else {
+        const claude::RateWindow* five = usage_.find("five_hour");
+        const int64_t nowT = util::nowUnix();
+        const double u = five ? five->current(nowT) : -1;
+        const bool running = live && live->state != claude::OrchState::Idle && live->state != claude::OrchState::Finished &&
+                             live->windowBase >= 0 && five && !live->windowStale(five->resetsAt, nowT);
+        claude::Orchestrator calc;
+        calc.settings = s;
+        const bool limited = s.sessionShare > 0;
+        const double ceiling = calc.ceiling();
+        const double base = running ? live->windowBase : std::max(0.0, u);
+        const double spent = running ? std::min(live->windowSpent, std::max(0.0, u)) : 0.0;
+        const double allowance = !limited ? 0.0 : running ? live->sessionAllowance() : calc.allowanceFor(base);
+        const double tol = running ? live->tolerance() : calc.toleranceFor(base);
+        SessionBarEdit e;
+        if (u >= 0) {
+            e.limited = limited;
+            drawSessionBar(u, base, spent, allowance, tol, ceiling, width, fs * 1.35f, &e);
+            if (e.any()) {
+                claude::applyBudgetMarkers(s, {e.budgetEnd, e.tolEnd, e.ceiling}, e.others, base, allowance, tol);
+                changed = true;
+            }
+            released |= e.released;
+        } else {
+            ImGui::TextDisabled("Quota mesuré au démarrage.");
+        }
+        // Curseurs : mêmes valeurs que les repères, en % de la fenêtre de 5 h.
+        const double others = std::max(0.0, u - spent);
+        const double zoneEnd = others + allowance, tolEnd = others + allowance * (1.0 + tol);
+        auto marker = [&](const char* name, const char* id, claude::BudgetMarker which, double value, const char* format) {
+            int v = (int)std::lround(std::clamp(value, 0.0, 1.0) * 100);
+            row(name);
+            if (ImGui::SliderInt(id, &v, 0, 100, format, ImGuiSliderFlags_AlwaysClamp)) {
+                const auto m = claude::moveBudgetMarker(which, v / 100.0, u, others, zoneEnd, tolEnd, ceiling,
+                                                        allowance > 0);
+                claude::applyBudgetMarkers(s, m, others, base, allowance, tol);
+                changed = true;
+            }
+            track();
+        };
+        if (u >= 0) {
+            marker("Fin du budget", "##fin", claude::BudgetMarker::Budget, limited ? zoneEnd : 0.0,
+                   limited ? "%d %%" : "sans limite");
+            if (allowance > 0) marker("Fin de la tolérance", "##tol", claude::BudgetMarker::Tolerance, tolEnd, "%d %%");
+            marker("Plafond", "##plafond", claude::BudgetMarker::Ceiling, ceiling, "%d %%");
+        } else {
+            // Sans mesure, pas de position dans la session : la part et le plafond seulement.
+            int share = (int)std::lround(s.sessionShare * 100);
+            row("Part du restant");
+            if (ImGui::SliderInt("##part", &share, 0, 100, share == 0 ? "sans limite" : "%d %%",
+                                 ImGuiSliderFlags_AlwaysClamp)) {
+                s.sessionShare = share / 100.0;
+                s.budgetEnd = s.toleranceEnd = -1;
+                changed = true;
+            }
+            track();
+            int cap = (int)std::lround(ceiling * 100);
+            row("Plafond");
+            if (ImGui::SliderInt("##plafond", &cap, 1, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp)) {
+                s.usagePause = cap / 100.0;
+                changed = true;
+            }
+            track();
         }
     }
-    if (e.any()) orch_->changed = true;
-    if (e.released) saveOrchestrator();
+    ImGui::EndGroup();
+    ImGui::PopID();
+    return changed;
 }
 
 // Avancement + budget, côte à côte quand la place le permet.
@@ -1926,35 +2006,60 @@ void App::drawOrchestratorRest() {
         o.changed = true;
         if (kept != delegate_.drafts.end()) kept->second.typed = false;
     }
-    const int preset = draft.preset;
-
     ImGui::Spacing();
     ImGui::AlignTextToFramePadding();
     heading("Budget");
     ImGui::SameLine(0, fs);
-    const int picked = launchBudgetCombo(o.settings, preset, std::min(fs * 20, ImGui::GetContentRegionAvail().x));
-    if (picked >= 0) {
-        if (!claude::budgetPresetMatches(o.settings, claude::kBudgetPresets[picked])) {
-            claude::applyBudgetPreset(o.settings, claude::kBudgetPresets[picked]);
+    claude::OrchestratorSettings shown = draftSettings(o.settings, draft);
+    claude::BudgetChoice& choice = budgetChoice_[project];
+    if (draft.preset >= 0) choice.custom = false;
+    else if (draft.custom) choice.custom = true;
+    // Un choix ou un réglage sur cette page écrit le projet et remplace le budget du brouillon.
+    auto keep = [&] {
+        if (!claude::sameBudget(shown, o.settings)) {
+            claude::copyBudget(shown, o.settings);
             o.changed = true;
         }
-        if (auto it = delegate_.drafts.find(project); it != delegate_.drafts.end()) it->second.preset = -1;
+        if (auto it = delegate_.drafts.find(project); it != delegate_.drafts.end()) {
+            it->second.preset = -1;
+            it->second.custom = false;
+            it->second.budget.reset();
+        }
+    };
+    const int picked = launchBudgetCombo(shown, budgetIndex(shown, choice.custom),
+                                         std::min(fs * 20, ImGui::GetContentRegionAvail().x));
+    if (picked >= 0) {
+        if (picked < 4) claude::chooseBudgetPreset(shown, choice, claude::kBudgetPresets[picked]);
+        else claude::chooseCustomBudget(shown, choice);
+        keep();
     }
+    const bool custom = budgetIndex(shown, choice.custom) == 4;
+    if (picked >= 0 || !ImGui::IsMouseDown(0)) rest_.custom = custom;
     const char* detail = orchBudgetOpen_ ? "Détail ▴###restbudget" : "Détail ▾###restbudget";
     ui::sameLineIfFits(ui::buttonWidth("Détail ▾"));
     if (ui::chip(detail)) orchBudgetOpen_ = !orchBudgetOpen_;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Limite, repères de la session, équivalent API.");
-    if (const std::string hint = budgetHint(o.settings, picked < 0 ? preset : -1); !hint.empty()) {
+    if (const std::string hint = budgetHint(shown, custom); !hint.empty()) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
         ImGui::TextDisabled("%s", hint.c_str());
         ImGui::PopTextWrapPos();
+    }
+    if (rest_.custom) {
+        bool released = false;
+        if (drawBudgetCustom(shown, nullptr, width, released)) {
+            choice.custom = true;
+            keep();
+        }
+        if (released) saveOrchestrator();
     }
     if (orchBudgetOpen_) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.cardBg);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ImGui::GetStyle().FrameRounding + 3);
         ImGui::BeginChild("##orchbudget", ImVec2(width, 0),
                           ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
-        drawOrchestratorBudgetCard(claude::Orchestrator::resolveSubscription(o.settings, subscriptionBilling()));
+        // La barre n'est dessinée qu'une fois : au-dessus quand le budget est personnalisé.
+        drawOrchestratorBudgetCard(claude::Orchestrator::resolveSubscription(o.settings, subscriptionBilling()),
+                                   !rest_.custom);
         ImGui::EndChild();
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
@@ -2015,7 +2120,7 @@ void App::drawOrchestratorRest() {
     ImGui::Spacing();
     if (go && block.empty()) {
         rest_.error.clear();
-        if (launchOrchestration(proj, text, preset, rest_.error)) delegate_.drafts.erase(project);
+        if (launchOrchestration(proj, text, draft, rest_.error)) delegate_.drafts.erase(project);
     }
 }
 
@@ -2421,27 +2526,34 @@ void App::drawOrchestratorSettings() {
                 // Cartes des niveaux
                 float avail = ImGui::GetContentRegionAvail().x;
                 float gap = ImGui::GetStyle().ItemSpacing.x;
-                int cols = avail > ImGui::GetFontSize() * 46 ? 4 : 2;
+                int cols = avail > ImGui::GetFontSize() * 58 ? 5 : avail > ImGui::GetFontSize() * 34 ? 3 : 2;
                 float cw = (avail - gap * (cols - 1)) / cols;
                 ImVec2 pad = ImGui::GetStyle().FramePadding;
+                // Quatre niveaux, puis « Personnalisé ».
+                const std::string proj = orchProject_;
+                claude::BudgetChoice& choice = budgetChoice_[proj];
+                const int current = budgetIndex(o.settings, choice.custom);
+                const std::string customSum =
+                    claude::budgetCustomSummary(o.settings, subNow, five ? five->current(nowT) : -1.0);
+                auto summaryOf = [&](int i) {
+                    return i < 4 ? claude::budgetPresetSummary(claude::kBudgetPresets[i], subNow, five ? rem : -1.0)
+                                 : customSum;
+                };
                 // Hauteur commune : celle du résumé le plus long une fois renvoyé à la ligne.
                 float ch = 0;
-                for (claude::BudgetPreset p : claude::kBudgetPresets) {
-                    std::string sum = claude::budgetPresetSummary(p, subNow, five ? rem : -1.0);
+                for (int i = 0; i < 5; ++i) {
+                    const std::string sum = summaryOf(i);
                     float th = fontUi->CalcTextSizeA(ImGui::GetFontSize() * 0.92f, FLT_MAX, cw - pad.x * 3, sum.c_str()).y;
                     ch = std::max(ch, th);
                 }
                 ch += ImGui::GetTextLineHeightWithSpacing() * 1.15f + pad.y * 5;
-                bool anyMatch = false;
-                int idx = 0;
-                for (claude::BudgetPreset p : claude::kBudgetPresets) {
-                    if (idx % cols) ImGui::SameLine(0, gap);
-                    ImGui::PushID(idx++);
+                for (int i = 0; i < 5; ++i) {
+                    if (i % cols) ImGui::SameLine(0, gap);
+                    ImGui::PushID(i);
                     ImVec2 p0 = ImGui::GetCursorScreenPos();
                     bool clicked = ImGui::InvisibleButton("##preset", ImVec2(cw, ch));
                     bool hov = ImGui::IsItemHovered();
-                    bool active = claude::budgetPresetMatches(o.settings, p);
-                    anyMatch |= active;
+                    bool active = i == current;
                     ImVec2 p1(p0.x + cw, p0.y + ch);
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     ImVec4 bg = active ? ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.20f) : pal.cardBg;
@@ -2450,21 +2562,38 @@ void App::drawOrchestratorSettings() {
                     dl->AddRect(p0, p1, ui::col(active ? pal.accent : hov ? pal.dim : ImGui::GetStyleColorVec4(ImGuiCol_Border)), 8.0f, 0,
                                 active ? 2.0f : 1.0f);
                     ImVec2 tp(p0.x + pad.x * 1.5f, p0.y + pad.y * 2);
-                    std::string title = std::string(active ? "● " : "") + claude::budgetPresetLabel(p, subNow);
+                    std::string title = std::string(active ? "● " : "") +
+                                        (i < 4 ? claude::budgetPresetLabel(claude::kBudgetPresets[i], subNow) : "Personnalisé");
                     dl->AddText(fontBold, ImGui::GetFontSize(), tp, ui::col(active ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)),
                                 title.c_str());
-                    std::string sum = claude::budgetPresetSummary(p, subNow, five ? rem : -1.0);
+                    const std::string sum = summaryOf(i);
                     dl->AddText(fontUi, ImGui::GetFontSize() * 0.92f, ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f),
                                 ui::col(pal.dim), sum.c_str(), nullptr, cw - pad.x * 3);
-                    if (hov) ImGui::SetTooltip("%s\nCliquez pour appliquer ce niveau.", sum.c_str());
+                    if (hov)
+                        ImGui::SetTooltip("%s\n%s", sum.c_str(), i < 4 ? "Cliquez pour appliquer ce niveau."
+                                                                     : "Régler vous-même le budget avec les barres.");
                     if (clicked) {
-                        claude::applyBudgetPreset(o.settings, p);
+                        if (i < 4) claude::chooseBudgetPreset(o.settings, choice, claude::kBudgetPresets[i]);
+                        else claude::chooseCustomBudget(o.settings, choice);
+                        if (auto it = delegate_.drafts.find(proj); it != delegate_.drafts.end()) {
+                            it->second.preset = -1;
+                            it->second.custom = false;
+                            it->second.budget.reset();
+                        }
                         o.changed = true;
                     }
                     ImGui::PopID();
                 }
-                if (!anyMatch)
-                    ImGui::TextColored(pal.link, "Réglages personnalisés. Cliquez un niveau pour y revenir.");
+                if (current == 4) {
+                    claude::OrchestratorSettings edited = o.settings;
+                    bool released = false;
+                    if (drawBudgetCustom(edited, &o, ImGui::GetContentRegionAvail().x, released)) {
+                        claude::copyBudget(edited, o.settings);
+                        choice.custom = true;
+                        o.changed = true;
+                    }
+                    if (released) saveOrchestrator();
+                }
 
             }
             if (query.empty()) {
@@ -2483,8 +2612,10 @@ void App::drawOrchestratorSettings() {
                                    !o.windowStale(five->resetsAt, nowT);  // comptes d'une session passée : ignorés
                     double base = running ? o.windowBase : u5;
                     double allowance = o.settings.sessionShare > 0 ? (running ? o.sessionAllowance() : o.allowanceFor(u5)) : 0;
-                    drawSessionBar(u5, base, running ? o.windowSpent : 0, allowance, running ? o.tolerance() : o.toleranceFor(u5),
-                                   o.ceiling(), -1, ImGui::GetFontSize() * 1.35f);
+                    if (budgetIndex(o.settings, budgetChoice_[orchProject_].custom) < 4)  // sinon déjà dessinée au-dessus
+                        drawSessionBar(u5, base, running ? o.windowSpent : 0, allowance,
+                                       running ? o.tolerance() : o.toleranceFor(u5), o.ceiling(), -1,
+                                       ImGui::GetFontSize() * 1.35f);
                     if (rem < 0.05)
                         ImGui::TextColored(pal.warn, "Il ne reste que %s avant le plafond de %s : l'orchestration se mettra vite en "
                                                      "pause, puis reprendra seule à la réinitialisation%s.",

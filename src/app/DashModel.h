@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -86,12 +87,19 @@ struct DelegatePreview {
 };
 DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const std::string& live = {});
 
-// Saisie gardée pendant la session, par projet. `preset` < 0 : budget laissé tel quel.
+// Saisie gardée pendant la session, par projet. Budget : un niveau (`preset` ≥ 0), des valeurs personnalisées
+// (`budget`), sinon celui du projet laissé tel quel. `custom` : « Personnalisé » choisi.
 struct DelegateDraft {
     std::string objective;
     bool typed = false;
     int preset = -1;
+    bool custom = false;
+    std::optional<claude::OrchestratorSettings> budget;
 };
+// Réglages tels que montrés : ceux du projet, avec le budget du brouillon.
+claude::OrchestratorSettings draftSettings(const claude::OrchestratorSettings& saved, const DelegateDraft& d);
+// Au lancement seulement : écrit le budget du brouillon dans les réglages du projet.
+void applyDraftBudget(claude::OrchestratorSettings& s, claude::BudgetChoice& choice, const DelegateDraft& d);
 // Texte du champ : ce qui a été tapé, sinon l'objectif enregistré.
 std::string delegateObjective(const DelegateDraft& d, const std::string& saved);
 // Projet proposé : le premier de `wanted` qui figure dans `projects`, sinon le premier projet ("" sans projet).

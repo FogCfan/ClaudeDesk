@@ -302,6 +302,12 @@ int App::run(int argc, char** argv) {
         dashReadSaved();
         dashCollect(requests, works);
         openDelegateForm(false, works);
+        // Captures : une mesure de quota inventée, pour que les barres s'affichent.
+        if (optPanel_ == "dashboard:deleguer-perso") {
+            usage_.onRateLimitEvent(
+                {{"rateLimitType", "five_hour"}, {"utilization", 0.31}, {"resetsAt", util::nowUnix() + 7200}});
+            delegate_.drafts[delegate_.project].custom = true;
+        }
         if (optPanel_ != "dashboard:deleguer") {
             DelegateDraft& d = delegate_.drafts[delegate_.project];
             d.objective = "Une page qui liste les recettes de la semaine, avec les tests qui passent.";
@@ -346,6 +352,12 @@ int App::run(int argc, char** argv) {
                     break;
                 }
         if (optPanel_ == "orchestrator:demandes") demoRequests();
+        // --panel orchestrator:perso, orchestrator:glisser:… : quota inventé, « Personnalisé » choisi pour le premier.
+        if (optPanel_ == "orchestrator:perso" || optPanel_.rfind("orchestrator:glisser:", 0) == 0) {
+            usage_.onRateLimitEvent(
+                {{"rateLimitType", "five_hour"}, {"utilization", 0.31}, {"resetsAt", util::nowUnix() + 7200}});
+            if (optPanel_ == "orchestrator:perso") budgetChoice_[orchProject_].custom = true;
+        }
         // --panel orchestrator:encours[:budget] : orchestration d'exemple avec une question, sans rien lancer.
         if (orch_ && optPanel_.rfind("orchestrator:encours", 0) == 0) {
             const int64_t t = util::nowUnix();

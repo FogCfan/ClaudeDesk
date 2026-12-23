@@ -339,16 +339,25 @@ private:
     } delegate_;
     // Lancement : champs et règle communs au formulaire et à la page Orchestrateur au repos (DelegateForm.cpp).
     bool launchObjectiveField(const char* id, std::string& text, float width, int lines, bool focus);
-    int launchBudgetCombo(const claude::OrchestratorSettings& s, int preset, float width, bool* open = nullptr);
+    // `current` : niveau coché, 4 = « Personnalisé ». Rend le choix fait à cette image, sinon -1.
+    int launchBudgetCombo(const claude::OrchestratorSettings& s, int current, float width, bool* open = nullptr);
+    int budgetIndex(const claude::OrchestratorSettings& s, bool custom) const;
     double budgetRemaining(const claude::OrchestratorSettings& s) const;  // part du quota encore libre, -1 inconnue
-    std::string budgetHint(const claude::OrchestratorSettings& s, int preset) const;
+    std::string budgetHint(const claude::OrchestratorSettings& s, bool custom) const;
+    // Barres du budget « Personnalisé », sur une copie des réglages. `live` : orchestration en cours (compteurs),
+    // sinon vue d'avant le départ. Vrai si `s` a changé ; `released` : fin du geste (enregistrer) ; `typing` : saisie.
+    bool drawBudgetCustom(claude::OrchestratorSettings& s, const claude::Orchestrator* live, float width, bool& released,
+                          bool* typing = nullptr);
+    std::map<std::string, claude::BudgetChoice> budgetChoice_;  // par projet, en mémoire pour la session
     LaunchCheck launchCheckFor(ws::Folder* project);
-    bool launchOrchestration(ws::Folder* project, const std::string& objective, int preset, std::string& error);
+    bool launchOrchestration(ws::Folder* project, const std::string& objective, const DelegateDraft& budget,
+                             std::string& error);
     // Page au repos : blocage relu au plus une fois par seconde, refus du dernier clic.
     struct RestState {
         std::string project, error;
         LaunchCheck check;
         double readAt = -10;
+        bool custom = false;  // barres affichées ; figé tant que la souris est tenue (un glisser ne doit pas sauter)
     } rest_;
     bool subscriptionBilling() const;  // abonnement ou API : la règle du moteur, aussi pour le formulaire
     void delegateRefresh();  // relit le projet choisi et la raison de blocage
@@ -383,7 +392,7 @@ private:
     void drawOrchestratorHeaderNotes();  // sous la ligne et la question : alertes
     void drawOrchestratorActivity();          // équipe, intégration, dernier événement
     bool integrationBlocked() const;
-    void drawOrchestratorBudgetCard(bool subscription);
+    void drawOrchestratorBudgetCard(bool subscription, bool withBar = true);
     void drawBudgetGauge(double fraction, double tolerance, float width, float height);
     // Session de 5 h du compte (0 → 100 %) : usage hors orchestration, part de l'orchestration, budget alloué, plafond.
     // Repères déplaçables de la barre de session (carte Budget) : valeurs demandées pendant le glisser, en part de la

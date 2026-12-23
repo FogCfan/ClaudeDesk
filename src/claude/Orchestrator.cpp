@@ -1482,21 +1482,133 @@ void applyBudgetPreset(OrchestratorSettings& s, BudgetPreset p) {
     s.maxCycles = v.cycles;
 }
 
-bool budgetPresetMatches(const OrchestratorSettings& s, BudgetPreset p) {
-    OrchestratorSettings ref = s;
-    applyBudgetPreset(ref, p);
+void copyBudget(const OrchestratorSettings& from, OrchestratorSettings& to) {
+    to.sessionShare = from.sessionShare;
+    to.budgetEnd = from.budgetEnd;
+    to.toleranceEnd = from.toleranceEnd;
+    to.maxCostUsd = from.maxCostUsd;
+    to.usagePause = from.usagePause;
+    to.weeklyPause = from.weeklyPause;
+    to.strictBudget = from.strictBudget;
+    to.allowedModels = from.allowedModels;
+    to.maxEffort = from.maxEffort;
+    to.defaultWorkerModel = from.defaultWorkerModel;
+    to.defaultWorkerEffort = from.defaultWorkerEffort;
+    to.brainModel = from.brainModel;
+    to.brainEffort = from.brainEffort;
+    to.maxParallel = from.maxParallel;
+    to.maxCycles = from.maxCycles;
+}
+
+bool sameBudget(const OrchestratorSettings& s, const OrchestratorSettings& ref) {
     auto sameModels = [](std::vector<std::string> a, std::vector<std::string> b) {
         std::sort(a.begin(), a.end());
         std::sort(b.begin(), b.end());
         return a == b;
     };
     auto near = [](double a, double b) { return std::abs(a - b) < 1e-6; };
-    return near(s.sessionShare, ref.sessionShare) && near(s.maxCostUsd, ref.maxCostUsd) &&
+    return near(s.sessionShare, ref.sessionShare) && near(s.budgetEnd, ref.budgetEnd) &&
+           near(s.toleranceEnd, ref.toleranceEnd) && near(s.maxCostUsd, ref.maxCostUsd) &&
            near(s.usagePause, ref.usagePause) && near(s.weeklyPause, ref.weeklyPause) && s.strictBudget == ref.strictBudget &&
            sameModels(s.allowedModels, ref.allowedModels) && s.maxEffort == ref.maxEffort &&
            s.defaultWorkerModel == ref.defaultWorkerModel && s.defaultWorkerEffort == ref.defaultWorkerEffort &&
            s.brainModel == ref.brainModel && s.brainEffort == ref.brainEffort && s.maxParallel == ref.maxParallel &&
            s.maxCycles == ref.maxCycles;
+}
+
+bool budgetPresetMatches(const OrchestratorSettings& s, BudgetPreset p) {
+    OrchestratorSettings ref = s;
+    applyBudgetPreset(ref, p);  // efface les repères : un repère posé à la main ne correspond à aucun niveau
+    return sameBudget(s, ref);
+}
+
+bool isCustomBudget(const OrchestratorSettings& s, const BudgetChoice& c) {
+    if (c.custom) return true;
+    for (BudgetPreset p : kBudgetPresets)
+        if (budgetPresetMatches(s, p)) return false;
+    return true;
+}
+
+void chooseBudgetPreset(OrchestratorSettings& s, BudgetChoice& c, BudgetPreset p) {
+    if (isCustomBudget(s, c)) c.kept = s;
+    c.custom = false;
+    if (!budgetPresetMatches(s, p)) applyBudgetPreset(s, p);
+}
+
+void chooseCustomBudget(OrchestratorSettings& s, BudgetChoice& c) {
+    // Depuis un niveau : les derniers réglages personnalisés ; sinon les valeurs en cours restent.
+    if (!isCustomBudget(s, c) && c.kept) copyBudget(*c.kept, s);
+    c.custom = true;
+}
+
+BudgetMarkers moveBudgetMarker(BudgetMarker which, double v, double used, double others, double zoneEnd, double tolEnd,
+                               double ceiling, bool hasTol) {
+    // Chaque repère est un seuil fixe dans la session : il ne bouge que si un autre le pousse au contact.
+    constexpr double kGap = 0.01;
+    BudgetMarkers m;
+    v = std::clamp(v, 0.0, 1.0);
+    const double lo = std::max(used, others + 0.01);  // le budget ne descend jamais sous le consommé
+    if (which == BudgetMarker::Budget) {
+        v = std::clamp(v, lo, std::max(lo, ceiling - (hasTol ? 2 * kGap : kGap)));
+        m.budgetEnd = v;
+        if (hasTol && tolEnd < v + kGap) m.tolEnd = v + kGap;  // la tolérance est poussée vers la droite
+    } else if (which == BudgetMarker::Tolerance) {
+        const double tlo = std::min(lo + kGap, ceiling - kGap);
+        v = std::clamp(v, tlo, std::max(tlo, ceiling - kGap));
+        m.tolEnd = v;
+        if (zoneEnd > v - kGap) m.budgetEnd = std::max(lo, v - kGap);  // le budget recule au contact
+    } else {
+        v = std::clamp(v, std::min(1.0, lo + (hasTol ? 2 * kGap : kGap)), 1.0);
+        m.ceiling = v;
+        if (hasTol) {  // au contact du plafond, la tolérance recule, puis le budget
+            if (tolEnd > v - kGap) m.tolEnd = v - kGap;
+            if (zoneEnd > v - 2 * kGap) m.budgetEnd = std::max(lo, v - 2 * kGap);
+        }
+    }
+    return m;
+}
+
+void applyBudgetMarkers(OrchestratorSettings& s, const BudgetMarkers& m, double others, double roomBase, double allowance,
+                        double tolerance) {
+    // La barre place ses zones depuis son propre « hors orchestration » (others) ; le moteur depuis roomBase.
+    auto toEngine = [&](double v) { return roomBase + (v - others); };
+    if (m.budgetEnd >= 0 || m.tolEnd >= 0) {
+        // Repère posé à la main : fins ABSOLUES dans la session (elles ne suivent plus l'usage global).
+        if (s.budgetEnd < 0) s.budgetEnd = roomBase + allowance;
+        // Sans allocation (budget « sans limite »), la tolérance reste une part du budget.
+        if (s.toleranceEnd < 0 && allowance > 0) s.toleranceEnd = roomBase + allowance * (1.0 + std::max(0.0, tolerance));
+        if (m.budgetEnd >= 0) s.budgetEnd = toEngine(m.budgetEnd);
+        if (m.tolEnd >= 0) s.toleranceEnd = toEngine(m.tolEnd);
+        if (s.toleranceEnd >= 0) s.toleranceEnd = std::max(s.toleranceEnd, s.budgetEnd);
+        if (s.sessionShare <= 0) s.sessionShare = 0.5;  // « limité » (la part n'est plus utilisée)
+    }
+    if (m.ceiling >= 0) {
+        s.usagePause = m.ceiling;
+        if (s.budgetEnd >= 0) {
+            s.budgetEnd = std::min(s.budgetEnd, m.ceiling);
+        } else if (allowance > 0) {  // part proportionnelle : le budget garde sa taille
+            const double room = m.ceiling - roomBase;
+            if (room > 1e-6) s.sessionShare = std::clamp(allowance / room, 0.01, 1.0);
+        }
+    }
+}
+
+std::string budgetCustomSummary(const OrchestratorSettings& s, bool subscription, double used) {
+    if (!subscription) return s.maxCostUsd > 0 ? util::formatUsd(s.maxCostUsd) + " maximum" : "Sans limite de dépense";
+    const std::string cap = s.usagePause > 0 ? "plafond " + pct(s.usagePause) : "sans plafond";
+    if (s.sessionShare <= 0) return "Sans limite · " + cap;
+    if (s.budgetEnd >= 0) {
+        std::string out = "Budget jusqu'à " + pct(s.budgetEnd) + " de la session";
+        if (used >= 0) out += " (≈ " + pct(std::max(0.0, s.budgetEnd - used)) + " pour l'orchestration)";
+        if (s.toleranceEnd > s.budgetEnd + 1e-9) out += " · tolérance " + pct(std::min(1.0, s.toleranceEnd));
+        return out + " · " + cap;
+    }
+    std::string out = pct(s.sessionShare) + " de ce qui reste dans la session";
+    if (used >= 0) {
+        const double ceiling = s.usagePause > 0 ? s.usagePause : 1.0;
+        out += " (≈ " + pct(s.sessionShare * std::max(0.0, ceiling - used)) + " de la fenêtre)";
+    }
+    return out + " · " + cap;
 }
 
 // ---------------------------------------------------------------------------

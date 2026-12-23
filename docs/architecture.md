@@ -280,7 +280,11 @@ de demande ; suppression ou envoi en ligne (`commandRisk`) : pas de bouton orang
 `loadOrchestrator` et `orchestratorStart`. ⚠ Avant « Commencer », ne jamais appeler `loadOrchestrator` (il enregistre et
 archive les consignes préparées) : l'aperçu passe par `delegatePreview` (DashModel, lecture seule). La raison de blocage
 `launchBlock` sert aussi au bouton « Démarrer » de la page Orchestrateur. La saisie est gardée par projet pendant la
-session. Captures : `--panel dashboard:deleguer[-saisi|-commencer]` (`-commencer` lance vraiment : `claudeExe` factice).
+session. Captures : `--panel dashboard:deleguer[-saisi|-commencer|-perso]` (`-commencer` lance vraiment : `claudeExe` factice).
+Budget « Personnalisé » (liste, et 5e carte des réglages) : `drawBudgetCustom` (barre de session + curseurs, $ en API) ;
+logique dans `Orchestrator` (`BudgetChoice`, `applyBudgetMarkers`), retenue par projet en mémoire. Un repère posé à la main ne
+correspond à aucun niveau. Dans « Déléguer », les valeurs restent dans le brouillon (`applyDraftBudget` au lancement).
+Captures : `--panel orchestrator:perso`.
 
 Les hooks PreToolUse et les refus du classifieur du mode auto restent des refus. ⚠ « Auto mode is
 unavailable » (vérification du mode auto indisponible pour la session) = refus côté CLI, intermittent : aucun réglage

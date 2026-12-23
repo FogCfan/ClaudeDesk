@@ -58,15 +58,12 @@ bool App::launchObjectiveField(const char* id, std::string& text, float width, i
     return changed;
 }
 
-// Liste des budgets préréglés. `preset` < 0 : celui des réglages. Rend le choix fait à cette image, sinon -1.
-// `open` : la liste est déroulée.
-int App::launchBudgetCombo(const claude::OrchestratorSettings& s, int preset, float width, bool* open) {
+// Liste des budgets : les quatre niveaux et « Personnalisé » (4).
+int App::launchBudgetCombo(const claude::OrchestratorSettings& s, int current, float width, bool* open) {
     const bool sub = claude::Orchestrator::resolveSubscription(s, subscriptionBilling());
     const double rem = budgetRemaining(s);
-    int current = preset, picked = -1;
-    for (int i = 0; current < 0 && i < 4; ++i)
-        if (claude::budgetPresetMatches(s, claude::kBudgetPresets[i])) current = i;
-    const std::string shown = current < 0 ? std::string("Réglages actuels (personnalisés)")
+    int picked = -1;
+    const std::string shown = current > 3 ? std::string("Personnalisé")
                                           : claude::budgetPresetLabel(claude::kBudgetPresets[current], sub);
     ImGui::SetNextItemWidth(width);
     if (ImGui::BeginCombo("##budget", shown.c_str())) {
@@ -76,9 +73,17 @@ int App::launchBudgetCombo(const claude::OrchestratorSettings& s, int preset, fl
             if (ImGui::Selectable(claude::budgetPresetLabel(p, sub), i == current)) picked = i;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", claude::budgetPresetSummary(p, sub, rem).c_str());
         }
+        if (ImGui::Selectable("Personnalisé", current == 4)) picked = 4;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Régler vous-même le budget avec les barres.");
         ImGui::EndCombo();
     }
     return picked;
+}
+
+int App::budgetIndex(const claude::OrchestratorSettings& s, bool custom) const {
+    for (int i = 0; !custom && i < 4; ++i)
+        if (claude::budgetPresetMatches(s, claude::kBudgetPresets[i])) return i;
+    return 4;
 }
 
 double App::budgetRemaining(const claude::OrchestratorSettings& s) const {
@@ -86,13 +91,15 @@ double App::budgetRemaining(const claude::OrchestratorSettings& s) const {
     return five ? std::max(0.0, (s.usagePause > 0 ? s.usagePause : 1.0) - five->current(util::nowUnix())) : -1.0;
 }
 
-// « ≈ part de la session » du budget choisi (ou des réglages s'ils correspondent à un préréglage).
-std::string App::budgetHint(const claude::OrchestratorSettings& s, int preset) const {
-    for (int i = 0; preset < 0 && i < 4; ++i)
-        if (claude::budgetPresetMatches(s, claude::kBudgetPresets[i])) preset = i;
-    if (preset < 0) return {};
+// Résumé du budget choisi, en une ligne.
+std::string App::budgetHint(const claude::OrchestratorSettings& s, bool custom) const {
     const bool sub = claude::Orchestrator::resolveSubscription(s, subscriptionBilling());
-    return util::firstLine(claude::budgetPresetSummary(claude::kBudgetPresets[preset], sub, budgetRemaining(s)), 200);
+    const int i = budgetIndex(s, custom);
+    if (i > 3) {
+        const claude::RateWindow* five = usage_.find("five_hour");
+        return claude::budgetCustomSummary(s, sub, five ? five->current(util::nowUnix()) : -1.0);
+    }
+    return util::firstLine(claude::budgetPresetSummary(claude::kBudgetPresets[i], sub, budgetRemaining(s)), 200);
 }
 
 // Ce que la règle de blocage lit du projet (dont un accès disque) ; l'objectif et l'état restent à remplir.
@@ -111,17 +118,15 @@ LaunchCheck App::launchCheckFor(ws::Folder* f) {
     return c;
 }
 
-// Lancement, commun à « Commencer » et « Démarrer ». `preset` < 0 : budget laissé tel quel.
-bool App::launchOrchestration(ws::Folder* f, const std::string& objective, int preset, std::string& error) {
+// Lancement, commun à « Commencer » et « Démarrer ». `budget` : le budget du brouillon.
+bool App::launchOrchestration(ws::Folder* f, const std::string& objective, const DelegateDraft& budget,
+                              std::string& error) {
     if (!loadOrchestrator(f)) {
         error = "Ce projet n'a pas pu être chargé.";
         return false;
     }
     orch_->settings.objective = objective;
-    if (preset >= 0) {
-        const auto p = claude::kBudgetPresets[preset];
-        if (!claude::budgetPresetMatches(orch_->settings, p)) claude::applyBudgetPreset(orch_->settings, p);
-    }
+    applyDraftBudget(orch_->settings, budgetChoice_[util::pathToUtf8(f->path)], budget);
     orch_->changed = true;
     if (!orchestratorStart()) {  // le moteur dit pourquoi dans son journal
         error = orch_->log.empty() ? "Le lancement a été refusé." : orch_->log.back().text;
@@ -202,7 +207,7 @@ void App::delegateStart() {
     ws::Folder* f = workspace_.findFolderByPath(util::pathFromUtf8(delegate_.project));
     const DelegateDraft draft = delegate_.drafts[delegate_.project];
     const std::string objective = delegateObjective(draft, delegate_.preview.settings.objective);
-    if (!launchOrchestration(f, objective, draft.preset, delegate_.error)) return;
+    if (!launchOrchestration(f, objective, draft, delegate_.error)) return;
     delegate_.drafts.erase(delegate_.project);
     delegate_.open = false;
     dashReadSaved();
@@ -269,12 +274,39 @@ void App::drawDelegateForm(bool detached) {
         }
 
         label(fontBold, "Combien dépenser ?");
-        const int picked = launchBudgetCombo(s, draft.preset, -FLT_MIN, &delegate_.combo);
-        if (picked >= 0) draft.preset = picked;
-        if (const std::string sum = budgetHint(s, draft.preset); !sum.empty()) {
+        // Tout se passe sur une copie : le projet n'est écrit qu'au lancement.
+        claude::OrchestratorSettings shown = draftSettings(s, draft);
+        claude::BudgetChoice& kept = budgetChoice_[delegate_.project];
+        claude::BudgetChoice choice{draft.preset < 0 && (draft.custom || kept.custom), kept.kept};
+        const int picked =
+            launchBudgetCombo(shown, budgetIndex(shown, choice.custom), -FLT_MIN, &delegate_.combo);
+        if (picked >= 0 && picked < 4) {
+            claude::chooseBudgetPreset(shown, choice, claude::kBudgetPresets[picked]);
+            draft.preset = picked;
+            draft.custom = false;
+            draft.budget.reset();
+        } else if (picked == 4) {
+            claude::chooseCustomBudget(shown, choice);
+            draft.preset = -1;
+            draft.custom = true;
+            draft.budget.reset();
+            if (!claude::sameBudget(shown, s)) draft.budget = shown;
+        }
+        kept.kept = choice.kept;
+        const bool custom = budgetIndex(shown, choice.custom) == 4;
+        if (const std::string sum = budgetHint(shown, custom); !sum.empty()) {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextDisabled("%s", sum.c_str());
             ImGui::PopTextWrapPos();
+        }
+        if (custom) {
+            bool released = false, typing = false;
+            if (drawBudgetCustom(shown, nullptr, ImGui::GetContentRegionAvail().x, released, &typing)) {
+                draft.preset = -1;
+                draft.custom = true;
+                draft.budget = shown;
+            }
+            if (typing) delegate_.combo = true;  // Échap sort d'abord de la saisie
         }
 
         ImGui::Spacing();

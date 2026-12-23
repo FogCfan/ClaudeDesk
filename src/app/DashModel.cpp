@@ -168,6 +168,25 @@ DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const s
 
 std::string delegateObjective(const DelegateDraft& d, const std::string& saved) { return d.typed ? d.objective : saved; }
 
+claude::OrchestratorSettings draftSettings(const claude::OrchestratorSettings& saved, const DelegateDraft& d) {
+    claude::OrchestratorSettings s = saved;
+    if (d.preset >= 0) {
+        if (!claude::budgetPresetMatches(s, claude::kBudgetPresets[d.preset]))
+            claude::applyBudgetPreset(s, claude::kBudgetPresets[d.preset]);
+    } else if (d.budget)
+        claude::copyBudget(*d.budget, s);
+    return s;
+}
+
+void applyDraftBudget(claude::OrchestratorSettings& s, claude::BudgetChoice& choice, const DelegateDraft& d) {
+    if (d.preset >= 0) {
+        claude::chooseBudgetPreset(s, choice, claude::kBudgetPresets[d.preset]);
+        return;
+    }
+    if (d.budget) claude::copyBudget(*d.budget, s);
+    if (d.custom) choice.custom = true;
+}
+
 std::string delegateDefault(const std::vector<std::string>& wanted, const std::vector<std::string>& projects) {
     for (auto& w : wanted)
         for (auto& p : projects)

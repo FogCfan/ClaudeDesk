@@ -17,6 +17,7 @@
 #include <functional>
 #include <deque>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -588,7 +589,35 @@ const char* budgetPresetLabel(BudgetPreset p, bool subscription);   // « Bas bu
 // Ce que le niveau implique, en deux lignes. `remaining` : part de la session encore utilisable (0..1), -1 si inconnue.
 std::string budgetPresetSummary(BudgetPreset p, bool subscription, double remaining = -1);
 void applyBudgetPreset(OrchestratorSettings& s, BudgetPreset p);     // ne touche ni à l'objectif ni aux modes
-bool budgetPresetMatches(const OrchestratorSettings& s, BudgetPreset p);
+bool budgetPresetMatches(const OrchestratorSettings& s, BudgetPreset p);  // faux dès qu'un repère est posé à la main
+
+// --- Budget « personnalisé » ----------------------------------------------------
+// Ce qu'un niveau remplace (budget, repères, plafonds, modèles, effort, agents, cycles), et rien d'autre.
+void copyBudget(const OrchestratorSettings& from, OrchestratorSettings& to);
+bool sameBudget(const OrchestratorSettings& a, const OrchestratorSettings& b);
+// Gardé en mémoire par projet : « Personnalisé » choisi, et les derniers réglages personnalisés.
+struct BudgetChoice {
+    bool custom = false;
+    std::optional<OrchestratorSettings> kept;
+};
+bool isCustomBudget(const OrchestratorSettings& s, const BudgetChoice& c);
+void chooseBudgetPreset(OrchestratorSettings& s, BudgetChoice& c, BudgetPreset p);
+void chooseCustomBudget(OrchestratorSettings& s, BudgetChoice& c);  // rend les derniers réglages personnalisés
+
+// Barre de session : repères demandés (part de la fenêtre de 5 h, -1 : inchangé).
+struct BudgetMarkers {
+    double budgetEnd = -1, tolEnd = -1, ceiling = -1;
+};
+enum class BudgetMarker { Budget, Tolerance, Ceiling };
+// Repère `which` amené en `v` sans chevauchement : consommé ≤ budget < tolérance < plafond. `others` : usage hors
+// orchestration ; `zoneEnd`, `tolEnd` : fins actuelles ; `hasTol` : le budget a une allocation (et donc une tolérance).
+BudgetMarkers moveBudgetMarker(BudgetMarker which, double v, double used, double others, double zoneEnd, double tolEnd,
+                               double ceiling, bool hasTol);
+// Écrit les repères dans les réglages. `others` : celui de la barre ; `roomBase` : celui du moteur.
+void applyBudgetMarkers(OrchestratorSettings& s, const BudgetMarkers& m, double others, double roomBase, double allowance,
+                        double tolerance);
+// Une ligne sous la liste. `used` : usage de la fenêtre de 5 h, -1 inconnu.
+std::string budgetCustomSummary(const OrchestratorSettings& s, bool subscription, double used = -1);
 
 struct OrchTask {
     std::string agent, task, convId;

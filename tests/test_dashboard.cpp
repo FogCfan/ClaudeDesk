@@ -169,3 +169,64 @@ TEST_CASE("déléguer : lire un projet n'écrit rien avant « Commencer »") {
     CHECK(app::delegatePreview(dir).unreadable);
     fs::remove_all(dir);
 }
+
+TEST_CASE("budget personnalisé : un repère posé à la main ne correspond plus à aucun niveau") {
+    claude::OrchestratorSettings s;
+    for (auto p : claude::kBudgetPresets) {
+        claude::applyBudgetPreset(s, p);
+        claude::applyBudgetMarkers(s, {0.6, -1, -1}, 0.3, 0.3, 0.3, 0.15);
+        for (auto other : claude::kBudgetPresets) CHECK_FALSE(claude::budgetPresetMatches(s, other));
+        CHECK(claude::isCustomBudget(s, {}));
+        claude::applyBudgetPreset(s, p);  // un niveau efface les repères
+        CHECK(s.budgetEnd < 0);
+        CHECK(s.toleranceEnd < 0);
+        CHECK(claude::budgetPresetMatches(s, p));
+    }
+    // Depuis « sans limite », poser une fin de budget laisse la tolérance en part du budget.
+    claude::applyBudgetPreset(s, claude::BudgetPreset::Max);
+    claude::applyBudgetMarkers(s, {0.6, -1, -1}, 0.3, 0.3, 0.0, 0.15);
+    CHECK(s.budgetEnd == doctest::Approx(0.6));
+    CHECK(s.toleranceEnd < 0);
+    CHECK(s.sessionShare > 0);
+}
+
+TEST_CASE("budget personnalisé : aller-retour avec un niveau") {
+    claude::OrchestratorSettings s;
+    claude::BudgetChoice c;
+    claude::applyBudgetPreset(s, claude::BudgetPreset::Medium);
+    claude::chooseCustomBudget(s, c);
+    CHECK(claude::budgetPresetMatches(s, claude::BudgetPreset::Medium));  // rien ne saute
+    CHECK(claude::isCustomBudget(s, c));                                  // et le choix reste
+    claude::applyBudgetMarkers(s, {0.55, 0.62, 0.8}, 0.3, 0.3, 0.3, 0.15);
+    const claude::OrchestratorSettings mine = s;
+    claude::chooseBudgetPreset(s, c, claude::BudgetPreset::Low);
+    CHECK_FALSE(claude::isCustomBudget(s, c));
+    CHECK(s.budgetEnd < 0);
+    claude::chooseCustomBudget(s, c);
+    CHECK(claude::sameBudget(s, mine));
+}
+
+TEST_CASE("budget personnalisé : la tolérance est poussée et le plafond borne les repères") {
+    auto m = claude::moveBudgetMarker(claude::BudgetMarker::Budget, 0.99, 0.3, 0.3, 0.5, 0.55, 0.9, true);
+    CHECK(m.budgetEnd == doctest::Approx(0.88));
+    CHECK(m.tolEnd == doctest::Approx(0.89));
+    m = claude::moveBudgetMarker(claude::BudgetMarker::Budget, 0.0, 0.3, 0.3, 0.5, 0.55, 0.9, true);
+    CHECK(m.budgetEnd == doctest::Approx(0.31));
+}
+
+TEST_CASE("budget personnalisé : un brouillon n'est appliqué qu'au lancement") {
+    claude::OrchestratorSettings saved;
+    claude::applyBudgetPreset(saved, claude::BudgetPreset::Medium);
+    const claude::OrchestratorSettings before = saved;
+    app::DelegateDraft d;
+    d.custom = true;
+    d.budget = saved;
+    d.budget->usagePause = 0.7;
+    const auto shown = app::draftSettings(saved, d);
+    CHECK(shown.usagePause == doctest::Approx(0.7));
+    CHECK(claude::sameBudget(saved, before));
+    claude::BudgetChoice c;
+    app::applyDraftBudget(saved, c, d);
+    CHECK(saved.usagePause == doctest::Approx(0.7));
+    CHECK(c.custom);
+}
