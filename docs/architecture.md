@@ -586,6 +586,17 @@ afficher) ; `date` (`2026-12-23T14:05:00+0100`). Proposer le redémarrage sur `e
 changements est dans `build/lanceur/nouveautes.txt`. Un `preparation` resté après une coupure est repris par le
 `--preparer` suivant. Détail : `journal.log` (compilation, essai) et `fond.log` (modes sans fenêtre).
 
+**Côté application** (`app/VersionSwitch.{h,cpp}`, dessin dans `AppMenus.cpp`) : présente seulement si l'exécutable est
+dans un dépôt avec `outils/lanceur.sh`, jamais en Debug ni avec `--data-dir`. Un élément à droite de la barre du haut
+(« Préparer », « Préparation… », « Redémarrer », « Réessayer » ; rien sinon). Le commit qui tourne est lu dans le fichier
+`commit` voisin de l'exécutable ; compilation faite à la main : date du commit de `main` comparée à celle de
+l'exécutable. Détection sans réseau, hors du fil d'interface, au démarrage puis toutes les 5 min ; `bascule.txt` relu au
+plus toutes les 2 s. « Redémarrer » avec des agents au travail : « Quand ils auront fini » (10 s sans aucun travail) ou
+« Maintenant » (« Sauvegarder l'état et fermer »). `--basculer` non lancé : l'application reste ouverte. Réglage
+`prepareUpdates` (désactivé ; jamais sur batterie). Captures : `--panel
+version:disponible|preparation|prete|echec|agents|attente|reglage` ; `version:redemarrer:<dépôt jetable>` lance pour de
+bon son `outils/lanceur.sh` (essai avec un faux lanceur).
+
 ## src/util, tests
 
 - `src/util` — chemins, chaînes, fichiers

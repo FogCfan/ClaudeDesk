@@ -309,7 +309,7 @@ bool TerminalProcess::running() const { return false; }
 bool TerminalProcess::tracked() const { return false; }
 
 bool launchDetached(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
-                    std::string* error) {
+                    std::string* error, bool /*horsDuJob*/) {
     std::vector<std::string> argvStore;
     argvStore.push_back(exe);
     for (auto& a : args) argvStore.push_back(a);
@@ -317,9 +317,19 @@ bool launchDetached(const std::string& exe, const std::vector<std::string>& args
     for (auto& a : argvStore) argv.push_back(a.data());
     argv.push_back(nullptr);
     // Double fork : le petit-enfant est rattaché à init (pas de zombie), dans sa propre session, sans nos descripteurs.
+    // Tube fermé par un exec réussi ; en cas d'échec, l'enfant y écrit un octet.
+    int report[2];
+    if (!makePipe(report)) {
+        if (error) *error = std::string("tube impossible : ") + std::strerror(errno);
+        return false;
+    }
+    setCloexec(report[0]);
+    setCloexec(report[1]);
     pid_t pid = ::fork();
     if (pid < 0) {
         if (error) *error = std::string("fork a échoué : ") + std::strerror(errno);
+        closeFd(report[0]);
+        closeFd(report[1]);
         return false;
     }
     if (pid == 0) {
@@ -334,14 +344,23 @@ bool launchDetached(const std::string& exe, const std::vector<std::string>& args
         }
         long maxFd = ::sysconf(_SC_OPEN_MAX);
         if (maxFd <= 0 || maxFd > 65536) maxFd = 65536;  // macOS peut annoncer une limite énorme
-        for (long fd = 3; fd < maxFd; ++fd) ::close((int)fd);
-        if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) ::_exit(126);
-        ::execvp(argv[0], argv.data());
+        for (long fd = 3; fd < maxFd; ++fd)
+            if (fd != report[1]) ::close((int)fd);
+        ::signal(SIGPIPE, SIG_DFL);  // ignoré par l'application, ce serait hérité
+        if (cwd.empty() || ::chdir(cwd.c_str()) == 0) ::execvp(argv[0], argv.data());
+        const char failed = 1;
+        (void)!::write(report[1], &failed, 1);
         ::_exit(127);
     }
+    closeFd(report[1]);
     int status = 0;
     ::waitpid(pid, &status, 0);
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    char failed = 0;
+    ssize_t n;
+    do n = ::read(report[0], &failed, 1);
+    while (n < 0 && errno == EINTR);
+    closeFd(report[0]);
+    if (n > 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         if (error) *error = "lancement impossible : " + exe;
         return false;
     }

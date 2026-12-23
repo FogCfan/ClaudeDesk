@@ -113,7 +113,8 @@ add_library(desk_core STATIC
     src/util/DocText.cpp
     src/app/Settings.cpp
     src/app/DashModel.cpp
-    src/app/OrchSettingsModel.cpp)
+    src/app/OrchSettingsModel.cpp
+    src/app/VersionSwitch.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
 if(WIN32)
     target_sources(desk_core PRIVATE src/claude/Process.cpp)
@@ -252,7 +253,8 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_gateway_e2e.cpp
         tests/test_oneshot_fallback.cpp
         tests/test_theme.cpp
-        tests/test_glyphs.cpp)
+        tests/test_glyphs.cpp
+        tests/test_version_switch.cpp)
     # test_glyphs lit les textes de src/ et les polices fournies.
     target_compile_definitions(desk_tests PRIVATE CLAUDEDESK_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(desk_tests PRIVATE Freetype::Freetype)

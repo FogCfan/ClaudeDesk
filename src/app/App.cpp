@@ -122,6 +122,7 @@ int App::run(int argc, char** argv) {
                 ui::requestDictation();
             }
     }
+    initVersion();
     if (optPanel_ == "quitter") showQuitDialog_ = true;  // fenêtre de fermeture (capture)
     // Connexion : --panel login (connexion expirée) | login:attente (connexion en cours) | login:ok | login:conv (carte)
     if (optPanel_.rfind("login", 0) == 0) {
@@ -1061,6 +1062,7 @@ void App::frame() {
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
 
     handleGlobalShortcuts();
+    tickVersion();
     drawMenuBar();
     drawStatusBar();
     if (page_ == 1 && dash_) page_ = 0;  // tableau de bord déjà dans sa propre fenêtre
@@ -1145,6 +1147,7 @@ void App::frame() {
     drawLoginWindow();
     drawApiLimitWindow();
     drawQuitDialog();
+    drawRestartDialog();
     drawAgentStopDialog();
     drawDesignerExchange();
     drawArtifactGallery();

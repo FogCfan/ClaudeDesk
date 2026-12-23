@@ -941,6 +941,7 @@ void App::drawConfigAdvanced(claude::ClaudeSession* s) {
 void App::drawConfigGeneral() {
     const auto& pal = ui::palette();
     const float fs = ImGui::GetFontSize();
+    drawUpdateSetting();
     ImGui::SeparatorText("Claude Code");
     if (claudeExe_.empty()) {
         ImGui::TextColored(pal.err, "Claude Code introuvable.");

@@ -101,7 +101,9 @@ private:
 // Lance un programme DÉTACHÉ : aucun handle hérité, pas de fenêtre, sorties ignorées, fin non suivie. Pour démarrer un
 // serveur de longue durée (llama-server, via son script) : lancé par un Process, il garderait ouverts les tubes du
 // lanceur et bloquerait ses threads de lecture tant qu'il tourne. `cwd` vide = répertoire courant.
+// `horsDuJob` (Windows) : le sortir du « job » éventuel de l'application, pour qu'il survive à sa fermeture.
+// false si le programme n'a pas pu être exécuté.
 bool launchDetached(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd,
-                    std::string* error = nullptr);
+                    std::string* error = nullptr, bool horsDuJob = false);
 
 }  // namespace claude

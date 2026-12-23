@@ -108,6 +108,7 @@ struct Settings {
     claude::ModelAccessBook modelAccess;
     // Mises à jour de Claude Code : "auto" (quand rien ne travaille), "notify" ou "off" (claude/CliUpdate.h).
     std::string cliUpdates = "auto";
+    bool prepareUpdates = false;        // préparer les nouvelles versions de l'application en arrière-plan
     std::string cliUpdateFailed;        // version dont l'installation a échoué : plus d'essai automatique
     claude::CliCatalog cliCatalog;      // modèles connus de la CLI installée, relus à chaque lancement
     int autosaveSeconds = 5;

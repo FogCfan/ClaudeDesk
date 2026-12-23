@@ -15,6 +15,7 @@
 #include <imgui.h>
 
 #include "app/Settings.h"
+#include "app/VersionSwitch.h"
 #include "claude/Artifacts.h"
 #include "claude/Auth.h"
 #include "claude/ChildEnv.h"
@@ -656,6 +657,15 @@ private:
     WorkSummary workSummary() const;
     bool isOrchConversation(const std::string& id) const;
     void requestQuit();
+    // --- Nouvelle version de l'application (app/VersionSwitch.h ; dessin : AppMenus.cpp) ---
+    void initVersion();
+    void tickVersion();
+    float versionItemWidth(bool court) const;  // 0 : rien à montrer
+    void drawVersionItem(bool court);
+    void askRestart();                         // clic sur « Redémarrer »
+    bool restartNow(bool interrupt);           // lance la bascule, puis ferme ; false : rien n'a été fermé
+    void drawRestartDialog();
+    void drawUpdateSetting();                  // réglage général (ConfigPanel.cpp)
     void stopAgents(AgentStop mode, bool closing, bool shownOnly = false);  // shownOnly : orchestration affichée
     void orchestratorStopAgents(AgentStop mode, bool closing, bool shownOnly = false, const std::string& only = {});
     void drawQuitDialog();
@@ -952,6 +962,9 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     bool running_ = true;
     bool showQuitDialog_ = false;
+    std::unique_ptr<version::Suivi> version_;  // vide : pas de dépôt, ou version de développement
+    version::Attente versionWait_;             // « Quand ils auront fini »
+    bool showRestartDialog_ = false;
     std::string agentStopTarget_;   // agent à interrompre : fenêtre de confirmation ouverte tant qu'il est non vide
     std::string agentStopProject_;  // son projet : deux projets peuvent avoir un agent du même nom
     char agentStopReason_[400] = {};

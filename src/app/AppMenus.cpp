@@ -1,6 +1,7 @@
 // Barre de menus, barre d'état, fenêtres d'aide et journal.
 #include <array>
 #include <cmath>
+#include <cstdio>
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -39,7 +40,17 @@ void App::drawMenuBar() {
     for (const char* m : {"Fichier", "Session", "Affichage", "Aide"}) need += ImGui::CalcTextSize(m).x + spx * 2;
     for (const char* p : {"Cockpit", "Tableau de bord", "Orchestrateur", "Designer", "Comptes"})
         need += ImGui::CalcTextSize(p).x + ImGui::GetStyle().FramePadding.x * 2 + spx;
-    const bool compact = need > ImGui::GetWindowWidth();
+    // Nouvelle version : libellé long si la place le permet, sinon le bouton seul.
+    const float shortV = versionItemWidth(true), longV = versionItemWidth(false);
+    const float gapV = shortV > 0 ? ImGui::GetFontSize() : 0;
+    const bool compact = need + shortV + gapV > ImGui::GetWindowWidth();
+    float taken = need + gapV;
+    if (compact) {
+        for (const char* m : {"Fichier", "Session", "Affichage", "Aide"}) taken -= ImGui::CalcTextSize(m).x + spx * 2;
+        taken += ImGui::CalcTextSize("≡").x + spx * 2;
+    }
+    const bool shortVersion = taken + longV > ImGui::GetWindowWidth();
+    const float versionW = shortVersion ? shortV : longV;
     const bool burger = compact && ImGui::BeginMenu("≡###burger");
     if (compact) {
         ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -180,7 +191,8 @@ void App::drawMenuBar() {
         std::snprintf(fiveBuf, sizeof fiveBuf, "%d %%", (int)(fiveW->current(util::nowUnix()) * 100 + 0.5));
         ringW = narrow() ? lhR : lhR + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(fiveBuf).x;
     }
-    const float rightW = ringW + (showSwitch ? billingSwitchWidth() + (ringW > 0 ? gapR : 0) : 0);
+    const float usageW = ringW + (showSwitch ? billingSwitchWidth() + (ringW > 0 ? gapR : 0) : 0);
+    const float rightW = usageW + (versionW > 0 ? versionW + (usageW > 0 ? gapR : 0) : 0);
     float dragTo = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - controlsW;
     if (rightW > 0) {
         const float x = std::max(ImGui::GetCursorPosX() + gapR,
@@ -190,6 +202,10 @@ void App::drawMenuBar() {
     }
     titleDrag_[1][0] = dragFrom;
     titleDrag_[1][1] = std::max(dragFrom, dragTo);
+    if (versionW > 0) {
+        drawVersionItem(shortVersion);
+        if (usageW > 0) ImGui::SameLine(0, gapR);
+    }
     if (showSwitch) {
         drawBillingSwitch();
         if (ringW > 0) ImGui::SameLine(0, gapR);
@@ -268,6 +284,234 @@ void App::drawWindowControls(float barX1, float barY0, float barY1) {
             else requestQuit();
         }
     }
+}
+
+// --- Nouvelle version de l'application ----------------------------------------------------------
+// Un seul élément dans la barre du haut ; rien quand il n'y a rien à dire.
+namespace {
+struct VersionItem {
+    std::string text;              // vide : bouton seul
+    const char* button = nullptr;  // nullptr : texte seul
+    bool primary = false, warning = false;
+};
+
+VersionItem versionItem(const version::Suivi* v, bool waiting, bool shortForm) {
+    VersionItem it;
+    if (!v) return it;
+    const version::Affichage a = v->affichage();
+    if (waiting) {
+        it.text = shortForm ? "En attente" : "Redémarrage à la fin des agents";
+        it.button = "Annuler";
+    } else if (a == version::Affichage::Disponible) {
+        if (!shortForm) it.text = "Nouvelle version";
+        it.button = "Préparer";
+    } else if (a == version::Affichage::Preparation) {
+        it.text = "Préparation…";
+    } else if (a == version::Affichage::Prete) {
+        if (!shortForm) it.text = "Nouvelle version prête";
+        it.button = "Redémarrer";
+        it.primary = true;
+    } else if (a == version::Affichage::Echec) {
+        it.text = shortForm ? "⚠" : "⚠ " + util::truncateUtf8(v->message(), 48);
+        it.button = "Réessayer";
+        it.warning = true;
+    }
+    return it;
+}
+}  // namespace
+
+float App::versionItemWidth(bool shortForm) const {
+    const VersionItem it = versionItem(version_.get(), versionWait_.active, shortForm);
+    float w = it.text.empty() ? 0 : ImGui::CalcTextSize(it.text.c_str()).x;
+    if (it.button)
+        w += ImGui::CalcTextSize(it.button).x + ImGui::GetStyle().FramePadding.x * 2 +
+             (w > 0 ? ImGui::GetStyle().ItemSpacing.x : 0);
+    return w;
+}
+
+void App::drawVersionItem(bool shortForm) {
+    const VersionItem it = versionItem(version_.get(), versionWait_.active, shortForm);
+    const auto& pal = ui::palette();
+    ImGui::BeginGroup();
+    if (!it.text.empty()) {
+        ImGui::TextColored(it.warning ? pal.warn : pal.dim, "%s", it.text.c_str());
+        if (it.button) ImGui::SameLine();
+    }
+    bool clicked = false;
+    if (it.button) {
+        if (it.primary) {
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.accentFill);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accentFillHover);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.onAccent);
+        }
+        ImGui::PushID("##version");
+        clicked = ImGui::SmallButton(it.button);
+        ImGui::PopID();
+        if (it.primary) ImGui::PopStyleColor(3);
+    }
+    ImGui::EndGroup();
+    if (ImGui::IsItemHovered()) {
+        std::string tip = versionWait_.active ? "Redémarrera quand conversations et agents auront fini."
+                          : it.warning         ? version_->message()
+                                               : std::string("Nouvelle version de ClaudeDesk");
+        if (!version_->nouveautes().empty()) tip += "\n\n" + util::truncateUtf8(version_->nouveautes(), 700);
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+        ImGui::TextUnformatted(tip.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+    if (!clicked) return;
+    if (versionWait_.active) {
+        versionWait_.annuler();
+    } else if (version_->affichage() == version::Affichage::Prete) {
+        askRestart();
+    } else {
+        std::string error;
+        if (!version_->preparer(now_, &error)) toast("Préparation impossible : " + error);
+    }
+}
+
+void App::initVersion() {
+    // --panel version:<cas> : états inventés (captures). version:redemarrer:<dépôt> : essai de la bascule réelle sur un
+    // dépôt jetable (faux lanceur).
+    if (optPanel_.rfind("version:", 0) == 0) {
+        const std::string what = optPanel_.substr(8);
+        if (what.rfind("redemarrer:", 0) == 0) {
+            const fs::path repo = util::pathFromUtf8(what.substr(11));
+            version_ = std::make_unique<version::Suivi>(repo, repo / "build" / "lanceur" / "application" / "ClaudeDesk",
+                                                        false);
+            return;
+        }
+        version::Bascule b{version::Etat::Prete, "exemple", "Nouvelle version prête.", ""};
+        if (what == "disponible") b.etat = version::Etat::Rien, b.commit.clear();
+        if (what == "preparation") b.etat = version::Etat::Preparation;
+        if (what == "echec")
+            b.etat = version::Etat::Echec, b.message = "La compilation de la nouvelle version a échoué.";
+        version_ = version::Suivi::invente(b, "- barre de budget visible dans l'en-tête\n- plusieurs orchestrations",
+                                           "exemple");
+        showRestartDialog_ = what == "agents";
+        if (what == "attente") versionWait_.demarrer();
+        if (what == "reglage") showConfig_ = true, configTab_ = 5;
+        return;
+    }
+#ifdef NDEBUG
+    // Version de développement (Debug, données à part) : jamais de proposition.
+    if (!optDataDir_.empty()) return;
+    const char* base = SDL_GetBasePath();
+    if (!base) return;
+    const fs::path dir = util::pathFromUtf8(base);
+    const fs::path repo = version::trouverDepot(dir);
+#ifdef _WIN32
+    const char* name = "ClaudeDesk.exe";
+#else
+    const char* name = "ClaudeDesk";
+#endif
+    if (!repo.empty()) version_ = std::make_unique<version::Suivi>(repo, dir / name);
+#endif
+}
+
+void App::tickVersion() {
+    if (!version_) return;
+    static double measured = -1e9;
+    static bool battery = false;
+    if (now_ - measured >= 30) {
+        measured = now_;
+        int secs = 0, pct = 0;
+        battery = SDL_GetPowerInfo(&secs, &pct) == SDL_POWERSTATE_ON_BATTERY;
+    }
+    version_->suivre(now_, settings_.prepareUpdates && !battery);
+    if (optPanel_.rfind("version:redemarrer:", 0) == 0) {  // essai : le clic, deux secondes après l'ouverture
+        static bool done = false;
+        if (!done && now_ > 2 && version_->affichage() == version::Affichage::Prete) done = true, askRestart();
+    }
+    if (backgroundQuit_) versionWait_.annuler();  // la fenêtre est fermée : plus de redémarrage
+    if (versionWait_.active &&
+        versionWait_.suivre(now_, workSummary().any(), version_->affichage() == version::Affichage::Prete))
+        restartNow(false);
+}
+
+void App::askRestart() {
+    if (workSummary().any()) showRestartDialog_ = true;
+    else restartNow(false);
+}
+
+bool App::restartNow(bool interrupt) {
+    showRestartDialog_ = false;
+    versionWait_.annuler();
+    std::string error;
+    if (!version_ || !version_->basculer(&error)) {
+        toast("Redémarrage impossible : " + error + ". ClaudeDesk reste ouvert.");
+        return false;
+    }
+    // Chemins de fermeture habituels : « Sauvegarder l'état et fermer » si des agents travaillent encore.
+    if (interrupt && workSummary().any()) stopAgents(AgentStop::Save, true);
+    else requestQuit();
+    return true;
+}
+
+void App::drawRestartDialog() {
+    if (!showRestartDialog_) return;
+    const auto& pal = ui::palette();
+    const float em = ImGui::GetFontSize();
+    const char* title = "Redémarrer ClaudeDesk";
+    if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.45f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(em * 30, vp->WorkSize.x - 32), 0));
+    bool open = true;
+    if (!ImGui::BeginPopupModal(title, &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        if (!open) showRestartDialog_ = false;
+        return;
+    }
+    const WorkSummary w = workSummary();
+    const bool example = optPanel_ == "version:agents";
+    const int tasks = example ? 2 : w.orchTasks, convs = example ? 1 : w.convs;
+    const bool brain = !example && w.brainBusy, busy = example || w.any();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(busy ? "Du travail est en cours." : "Plus rien ne tourne.");
+    if (tasks > 0) ImGui::TextColored(pal.dim, "%d %s au travail", tasks, tasks > 1 ? "agents" : "agent");
+    if (brain) ImGui::TextColored(pal.dim, "L'orchestrateur réfléchit");
+    if (convs > 0) ImGui::TextColored(pal.dim, "%d %s en cours", convs, convs > 1 ? "réponses" : "réponse");
+    if (busy) {
+        ImGui::Spacing();
+        ImGui::TextColored(pal.dim, "« Maintenant » les interrompt : le travail est gardé et reprend au redémarrage.");
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    auto primary = [&](const char* label) {
+        ImGui::PushStyleColor(ImGuiCol_Button, pal.accentFill);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accentFillHover);
+        ImGui::PushStyleColor(ImGuiCol_Text, pal.onAccent);
+        const bool r = ImGui::Button(label);
+        ImGui::PopStyleColor(3);
+        return r;
+    };
+    bool wait = false, now = false;
+    if (busy) {
+        wait = primary("Quand ils auront fini");
+        ui::sameLineIfFits(ui::buttonWidth("Maintenant"));
+        now = ImGui::Button("Maintenant");
+    } else {
+        now = primary("Redémarrer");
+    }
+    ui::sameLineIfFits(ui::buttonWidth("Annuler"));
+    const bool cancel = ImGui::Button("Annuler") || ImGui::IsKeyPressed(ImGuiKey_Escape);
+    if (wait || now || cancel || !open) {
+        showRestartDialog_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+    if (wait) versionWait_.demarrer();
+    if (now) restartNow(true);
+}
+
+void App::drawUpdateSetting() {
+    if (!version_) return;  // pas de dépôt : la fonction n'existe pas
+    ImGui::SeparatorText("Nouvelles versions de ClaudeDesk");
+    ui::checkboxWrapped("Préparer les nouvelles versions en arrière-plan", &settings_.prepareUpdates,
+                        "Compilation en priorité basse, jamais sur batterie. Le redémarrage attend toujours votre clic.");
 }
 
 void App::drawStatusBar() {
