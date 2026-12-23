@@ -142,3 +142,32 @@ Sources : mesures du banc d'écrans et du tableau de bord (Debug), historique gi
 - Une tâche porte sur un seul sujet, avec quatre ou cinq fichiers au plus.
 - Le plafond d'appels est un repère, pas une garantie.
 - Toute référence de mesure est copiée sous un autre nom avant de lancer un outil qui peut la réécrire.
+
+## 2026-12-23 (prototypes D et E)
+
+Sources : code des deux prototypes (branches `exp/ui-d` et `exp/ui-e`), comptage des clics dans le code, historique git. « M » mesuré, « S » supposé.
+
+**Clics pour une action (M, comptés dans le code)**
+| Action | Aujourd'hui | D |
+|---|---|---|
+| Lancer un travail | 1 | 1 |
+| Déléguer | 4 à 6 | 2 |
+| Répondre à une autorisation | 4 | 1 (autorisation) ou 2 (choix) |
+| Répondre librement | 4 | 3 |
+| Changer de modèle | 2 | 2 |
+| Retrouver un travail | 4 | 1 ou 2 |
+
+**Prototype D**
+- Points forts (S) : tout ce qui attend est au même endroit, avec son projet ; un travail se confie sans changer de page.
+- Points faibles (S) : les cartes de demande sont hautes, deux remplissent l'écran ; le titre et l'état sont répétés dans le travail déplié ; une colonne unique se parcourt mal avec beaucoup d'éléments.
+
+**Prototype E**
+- Points forts (S) : réponses numérotées ; aucune réponse présélectionnée sur une autorisation.
+- Points faibles (S) : pas de vue d'ensemble ; une notification peut recouvrir le titre ; le texte réel est plus petit que les 24 px visés.
+- Avis de son auteur : un mode d'accessibilité plutôt qu'une interface.
+
+**Friction relevée (M)** : les comptes rendus affichaient des appels d'API, alors que les plafonds des consignes portent sur les appels d'outils (18 affichés pour 35 outils annoncés par l'agent). Corrigé dans `65d19fa`.
+
+**Hypothèse à tester** : « avec le nombre d'outils affiché, les plafonds deviennent vérifiables ». **Réfutée** si, sur les 10 prochaines tâches après la compilation de la Release, le nombre affiché et celui annoncé par l'agent diffèrent de plus de 10 %.
+
+**Mise en garde** : les relevés « appels → contexte » des sections précédentes viennent de sources non recomptées. Ne pas les comparer à des nombres d'outils sans vérification.
