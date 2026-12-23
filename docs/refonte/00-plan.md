@@ -93,7 +93,7 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Version retenue : A « Épurée », choisie par l'humain après essai et fusionnée dans la base commune (`65ce5e6`). Elle comprend A-02, A-03, A-06, A-07, A-09, B-03, B-04, C-01, C-02, C-07.
 - Versions B et C arrêtées ; branches `exp/ui-b` et `exp/ui-c` conservées pour mémoire.
 - Budget « Personnalisé » (barre et curseurs) ajouté à la demande de l'humain : page Orchestrateur, « Déléguer » et réglages (`5e2f7a4`).
-- Orchestrations multiples : étapes 1 à 8 intégrées (`9c22e71`, `7113e13`). Banc de bout en bout `banc-multi/` : 7 scénarios réussis avec un faux `claude` ; scénarios worktrees, limite d'usage et autorisation en cours.
+- Orchestrations multiples : étapes 1 à 8 intégrées (`9c22e71`, `7113e13`). Banc de bout en bout `banc-multi/` : 11 scénarios réussis sur 11 avec un faux `claude`.
 - Limites connues : l'arbitre `OrchArbiter` a été essayé dans l'application avec un faux `claude`, pas encore avec le vrai ; une orchestration mise en pause par une déconnexion puis quittée ne reprend pas seule au lancement suivant (la cause de la pause n'est pas enregistrée), sauf si elle a été fermée par « Sauvegarder ». Lu dans le code, non couvert par un test.
 - Versions expérimentales D et E : prototypes non commencés.
 - Barre de session dans l'en-tête d'une orchestration, visible même sans limite (`802771c`).
@@ -112,13 +112,19 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Journal des refus d'outils et de commandes, secrets masqués (`d36c5e5`). Total des coûts par lancement dans l'audit (`d753f1f`).
 - Compte rendu conservé quand une retouche est redemandée avant la fusion (`cb7b136`).
 - Curseurs : valeur affichée à côté de la barre, jamais dessous (`c07922a`). Ligne « Réglages » lisible en entier, à la ligne au besoin (`c07922a`).
+- Tableau de bord : ouverture immédiate, orchestrations relues en tâche de fond (`bbb94e1`).
+- Écrans coupés à droite : 372 coupés et 34 défauts avant ; 2 coupés et 1 défaut après (`565cc94`, `721f162`, `a36b915`). Balayage partiel écrit à part, dans `_captures/balayage-partiel/` (`a36b915`).
+- Outil de balayage de tous les écrans à quatre tailles, avec détection de ce qui est coupé à droite (`ad3e0e7`, `46b1c71`).
+- Liste des tâches terminées : titre et commit de ce qui a été livré (`db2f51a`).
+- Titre de commit tiré du message proposé ; coupure entre deux mots corrigée (`1d450e8`).
+- Page Outils en fenêtre étroite : raccourcissement de texte sans blocage (`89b209a`).
 
 **En cours**
 - Aucun.
 
 **À faire**
-- Décision : « orchestration » et « contexte » sont gardés.
 - Essais réels non faits : « Me proposer des améliorations » ; Release et effet réel des corrections du moteur ; Windows ; « Préparer » puis « Redémarrer » ; première publication depuis la carte ; deux vraies orchestrations en même temps.
+- Prototypes D et E : accord donné, non commencés.
 
 **Décisions de l'humain**
 - Version A « Épurée » retenue (2026-12-23).
@@ -127,6 +133,7 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Lanceur pour les utilisateurs : macOS et Windows, mises à jour prises sur `main` à chaque push, recompilation sur place, retour à la version précédente en cas d'échec.
 - Mode de qualité « Excellence » : nom retenu à titre provisoire, réglage indépendant du niveau de budget, développé dans la base commune. Chaque agent tourne en Opus au minimum, avec un effort ajustable.
 - Versions expérimentales : accord pour des prototypes totalement expérimentaux s'ils servent l'ergonomie et l'accessibilité ; commencer par D et E seulement, pour ménager le quota.
+- « Orchestration » et « contexte » sont gardés (2026-12-23).
 
 #### Choix qui attendent l'humain
 - Le nom « Excellence », à confirmer.

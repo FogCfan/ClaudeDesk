@@ -120,3 +120,25 @@ Le script annonce 9 tâches et non 8 : il compte une ligne « mesure » citée e
 7. **Outils et commandes refusés** : notés dans le journal des frictions (`d36c5e5`), secrets masqués. Essayé dans l'application avec un faux `claude` (`d3cb154`) : l'essai échoue si l'on coupe le branchement. Non essayés dans l'application : le refus par le bouton, et `permission_denials` reçu seul. Le masquage est heuristique : un mot de passe sans nom ni option reconnaissable reste visible.
 8. **Compte rendu perdu quand une retouche est redemandée avant la fusion** : corrigé (`cb7b136`). Effet à constater après la prochaine compilation de la Release.
 9. **Test instable** (`tests/test_worktrees.cpp`) : il lisait le titre du dernier commit dès l'apparition d'un fichier, alors que git écrit les fichiers avant de déplacer la branche. Corrigé dans `856025b` : le test attend désormais le titre du commit, vérifié dans `git log` et dans le fichier.
+
+## 2026-12-23 (audit de fin de session) — écrans coupés, tableau de bord, rappel des tâches terminées
+
+Sources : mesures du banc d'écrans et du tableau de bord (Debug), historique git, comptes rendus de tâches. « M » mesuré, « S » supposé.
+
+**Frictions relevées et traitées**
+1. **Tableau de bord lent à chaque ouverture** (signalé par l'utilisateur). Cause mesurée (M) : les orchestrations enregistrées de tous les projets étaient relues et décodées à chaque clic, sur le fil d'affichage. Première image : 5870 ms → 9,2 ms (Debug, 32 Mo de données inventées). Désormais, elles sont relues en tâche de fond, et seulement si elles ont changé (`bbb94e1`). Reste : l'attente au démarrage, une seule fois, non mesurée à part (S).
+2. **Contenus coupés à droite**, trouvés jusque-là un par un sur des captures. Un outil ouvre désormais tous les écrans à quatre tailles et mesure ce qui dépasse (`ad3e0e7`, `46b1c71`). Sur 768 cas (M) : 372 coupés et 34 défauts avant ; 2 coupés et 1 défaut après (`565cc94`, `721f162`, `a36b915`).
+3. **Référence écrasée.** Un balayage partiel a réécrit la liste complète et les images, car `_captures/` est commun à toutes les copies de travail. La liste a été restaurée ; les images d'avant sont perdues. Un balayage partiel écrit maintenant dans `_captures/balayage-partiel/` (`a36b915`).
+4. **Rappel trompeur.** Après l'allègement de son contexte, le moteur d'orchestration recevait la liste des tâches finies par le début de leur consigne (« Deux points indépendants. 30 appels au plus. »). Son récapitulatif annonçait comme non délégués des travaux déjà livrés. La liste donne maintenant le titre de ce qui a été livré et le commit (`db2f51a`).
+
+**Hypothèses jugées**
+- « Mesurer tous les écrans d'un coup trouve des défauts que les captures choisies ne montrent pas » : **confirmée** (34 défauts, dont un présent dans 262 cas).
+- « Le tableau de bord est ralenti par la relecture des orchestrations » : **confirmée** par la mesure (5849 ms sur 5870).
+- « Un plafond d'appels écrit dans la consigne est respecté » : **réfutée**. Six tâches, appels faits pour un plafond demandé : 14 pour 30, 16 pour 30, 31 pour 30, 34 pour 30, 25 pour 20, 35 pour 30. Quatre dépassements sur six.
+- « Moins d'appels donne un contexte plus petit » : **encore contredite**. 14 appels ont fini à 136 000 jetons ; 25 appels à 77 000.
+- « Le titre livré évite de croire non fait un travail fini » : testée sur des cas construits ; effet réel à constater après la prochaine compilation de la Release.
+
+**Conduite retenue**
+- Une tâche porte sur un seul sujet, avec quatre ou cinq fichiers au plus.
+- Le plafond d'appels est un repère, pas une garantie.
+- Toute référence de mesure est copiée sous un autre nom avant de lancer un outil qui peut la réécrire.
