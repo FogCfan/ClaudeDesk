@@ -3452,7 +3452,7 @@ TEST_CASE("orchestrateur : commandes de consultation listées, worktrees lisible
 
 TEST_CASE("orchestrateur : tâche de fond suivie par ClaudeDesk, résultat au compte rendu") {
     namespace fs = std::filesystem;
-    fs::path dir = fs::temp_directory_path() / "claudedesk_test_fond";
+    fs::path dir = fs::temp_directory_path() / ("claudedesk_test_fond_" + util::newUuid().substr(0, 8));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -3502,7 +3502,7 @@ TEST_CASE("orchestrateur : tâche de fond suivie par ClaudeDesk, résultat au co
 
 TEST_CASE("orchestrateur : compte rendu long enregistré en entier, extrait transmis") {
     namespace fs = std::filesystem;
-    fs::path dir = fs::temp_directory_path() / "claudedesk_test_cr";
+    fs::path dir = fs::temp_directory_path() / ("claudedesk_test_cr_" + util::newUuid().substr(0, 8));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -3530,7 +3530,7 @@ TEST_CASE("orchestrateur : compte rendu long enregistré en entier, extrait tran
 
 TEST_CASE("compte rendu : ligne de mesure en tête, valeurs inconnues omises") {
     namespace fs = std::filesystem;
-    fs::path dir = fs::temp_directory_path() / "claudedesk_test_mesure";
+    fs::path dir = fs::temp_directory_path() / ("claudedesk_test_mesure_" + util::newUuid().substr(0, 8));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -3568,7 +3568,7 @@ TEST_CASE("compte rendu : ligne de mesure en tête, valeurs inconnues omises") {
 
 TEST_CASE("util : lien de dossier (jonction sous Windows)") {
     namespace fs = std::filesystem;
-    fs::path root = fs::temp_directory_path() / "claudedesk_test_lien";
+    fs::path root = fs::temp_directory_path() / ("claudedesk_test_lien_" + util::newUuid().substr(0, 8));
     std::error_code ec;
     fs::remove(root / "wt" / "_captures", ec);  // le lien d'abord : remove_all pourrait le traverser
     fs::remove_all(root, ec);
@@ -4022,7 +4022,7 @@ TEST_CASE("audit : preuve, traces de pilotage, message de commit") {
 
 TEST_CASE("audit : traces de pilotage renvoyées une fois à l'agent avant le compte rendu") {
     namespace fs = std::filesystem;
-    fs::path dir = fs::temp_directory_path() / "cd_test_traces";
+    fs::path dir = fs::temp_directory_path() / ("cd_test_traces_" + util::newUuid().substr(0, 8));
     fs::remove_all(dir);
     fs::create_directories(dir / "docs");
     util::writeFileAtomic(dir / "docs" / "HISTORIQUE.md", "# Historique\nv6.7 mesurée au cycle 172 : 91 %\n");
@@ -4053,7 +4053,7 @@ TEST_CASE("audit : traces de pilotage renvoyées une fois à l'agent avant le co
 
 TEST_CASE("audit : fichiers de consignes trop lourds signalés au départ (imports @ compris)") {
     namespace fs = std::filesystem;
-    fs::path dir = fs::temp_directory_path() / "cd_test_ctxfiles";
+    fs::path dir = fs::temp_directory_path() / ("cd_test_ctxfiles_" + util::newUuid().substr(0, 8));
     fs::remove_all(dir);
     fs::create_directories(dir);
     util::writeFileAtomic(dir / "CLAUDE.md", "# Règles\n> voir @AGENTS.md.\n```\n@pas_un_import.md\n```\n");

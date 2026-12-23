@@ -10,6 +10,7 @@
 #include "claude/LocalRuntime.h"
 #include "fake_local.h"
 #include "util/Paths.h"
+#include "util/Strings.h"
 
 using namespace claude;
 using nlohmann::json;
@@ -22,7 +23,7 @@ bool has(const std::string& s, const std::string& w) { return s.find(w) != std::
 struct Repo {
     fs::path path;
     Repo() {
-        path = fs::temp_directory_path() / ("cd_lane_" + std::to_string(std::rand()) + std::to_string(std::rand()));
+        path = fs::temp_directory_path() / ("cd_lane_" + util::newUuid().substr(0, 8));
         write("src/twice.cpp", "int twice(int x) { return x; }\n");
         write("tests/test_twice.cpp", "int main() { return 0; }\n");
         write(".claudedesk/acceptance/CMakeLists.txt", "# caché\n");

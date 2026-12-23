@@ -11,6 +11,7 @@
 #include "claude/LocalWorker.h"
 #include "fake_local.h"
 #include "util/Paths.h"
+#include "util/Strings.h"
 
 using namespace claude;
 using nlohmann::json;
@@ -21,7 +22,7 @@ namespace {
 struct Repo {
     fs::path path;
     Repo() {
-        path = fs::temp_directory_path() / ("cd_worker_" + std::to_string(std::rand()) + std::to_string(std::rand()));
+        path = fs::temp_directory_path() / ("cd_worker_" + util::newUuid().substr(0, 8));
         fs::create_directories(path);
         write("src/twice.cpp", "int twice(int x) { return x; }\n");
         write("src/twice.hpp", "int twice(int x);\n");

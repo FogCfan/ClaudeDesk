@@ -6,6 +6,7 @@
 
 #include "claude/RoutingStats.h"
 #include "util/Paths.h"
+#include "util/Strings.h"
 
 using namespace claude;
 using nlohmann::json;
@@ -104,7 +105,7 @@ TEST_CASE("statistiques : calibration depuis le benchmark") {
 }
 
 TEST_CASE("statistiques : journal JSONL et bilan") {
-    fs::path dir = fs::temp_directory_path() / ("cd_stats_" + std::to_string(std::rand()));
+    fs::path dir = fs::temp_directory_path() / ("cd_stats_" + util::newUuid().substr(0, 8));
     std::string path = util::pathToUtf8(dir / "local-modes" / "attempts.jsonl");
     {
         RoutingStats s(path);

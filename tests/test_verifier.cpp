@@ -10,6 +10,7 @@
 #include "claude/Designer.h"
 #include "claude/Verifier.h"
 #include "util/Paths.h"
+#include "util/Strings.h"
 
 using namespace claude;
 namespace fs = std::filesystem;
@@ -19,7 +20,7 @@ namespace {
 struct TempDir {
     fs::path path;
     TempDir() {
-        path = fs::temp_directory_path() / ("cd_verif_" + std::to_string(std::rand()) + std::to_string(std::rand()));
+        path = fs::temp_directory_path() / ("cd_verif_" + util::newUuid().substr(0, 8));
         fs::create_directories(path);
     }
     ~TempDir() {

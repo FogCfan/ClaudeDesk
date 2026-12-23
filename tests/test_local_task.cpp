@@ -7,6 +7,7 @@
 #include "claude/LocalTask.h"
 #include "claude/Orchestrator.h"
 #include "util/Paths.h"
+#include "util/Strings.h"
 
 using namespace claude;
 namespace fs = std::filesystem;
@@ -172,7 +173,7 @@ TEST_CASE("tâches typées : prompt du cerveau et message d'agent") {
     CHECK(has(msg, "PROJECT_DIR"));
     CHECK_FALSE(has(msg, "Tests figés"));
 
-    fs::path dir = fs::temp_directory_path() / ("cd_task_" + std::to_string(std::rand()));
+    fs::path dir = fs::temp_directory_path() / ("cd_task_" + util::newUuid().substr(0, 8));
     fs::create_directories(dir / "tests");
     CHECK_FALSE(frozenTestsExist(util::pathToUtf8(dir), {"tests/"}));
     util::writeFileAtomic(dir / "tests" / "t.cpp", "x");

@@ -8,6 +8,7 @@
 #include "claude/ChildEnv.h"
 #include "claude/Process.h"
 #include "util/Paths.h"
+#include "util/Strings.h"
 
 using namespace claude;
 
@@ -50,7 +51,7 @@ TEST_CASE("facturation : affichage et forme de la clé") {
 }
 
 TEST_CASE("facturation : clé enregistrée (chiffrée sous Windows)") {
-    fs::path dir = fs::temp_directory_path() / "claudedesk_test_billing";
+    fs::path dir = fs::temp_directory_path() / ("claudedesk_test_billing_" + util::newUuid().substr(0, 8));
     fs::remove_all(dir);
     std::string path = util::pathToUtf8(dir / "api_key.bin");
     const std::string key = "sk-ant-api03-test-0123456789abcdef";
