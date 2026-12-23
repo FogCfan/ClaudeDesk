@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Audit chiffré d'une orchestration de ClaudeDesk, sans appeler aucun modèle (docs/refonte/01-amelioration-continue.md).
 
+  python3 outils/audit_orchestrateur.py --lancements [--jour=AAAA-MM-JJ]   coût par lancement (comptes rendus)
+  python3 outils/audit_orchestrateur.py --volumes [--jour=AAAA-MM-JJ]       lu/écrit par tâche, depuis les transcriptions
   python3 outils/audit_orchestrateur.py                 projet ClaudeDesk dont le dossier de travail est ce dépôt
   python3 outils/audit_orchestrateur.py <_orchestrateur.json | dossier du projet>
   options : --noter (garde la mesure, pour la comparer la fois suivante)   --json
@@ -43,6 +45,7 @@ def find():
 MESURE = re.compile(r"^<!-- mesure (\{.*\}) -->\s*$", re.M)
 TETE = 5  # la mesure suit le titre ; plus bas, ce n'est qu'une citation dans le texte
 TITRE = re.compile(r"^# (.+?) — cycle (\d+)", re.M)
+NOM = re.compile(r"^c(\d+)-\d+-.+-(\d+)\.md$")  # c<cycle>-<rang>-<rôle>-<date Unix>.md
 
 
 def comptes(dossier):
@@ -55,7 +58,9 @@ def comptes(dossier):
             mes = json.loads(mes[1]) if mes else None
         except ValueError:
             mes = None
-        out.append({"fichier": f.name, "agent": titre[1] if titre else "?", "etape": int(titre[2]) if titre else 0, "mesure": mes})
+        nom = NOM.match(f.name)
+        out.append({"fichier": f.name, "agent": titre[1] if titre else "?", "etape": int(titre[2]) if titre else 0, "mesure": mes,
+                    "unix": int(nom[2]) if nom else None})
     return out
 
 
@@ -180,7 +185,146 @@ def leads(m, s):
     return p
 
 
+def lancements(rs):
+    """Regroupe les comptes rendus datés par lancement. Méthode : les comptes rendus n'ont pas d'identifiant de lancement ;
+    un numéro de cycle plus petit que le précédent (ordre des dates Unix du nom) ouvre un nouveau lancement.
+    Renvoie (groupes, comptes rendus sans date lisible)."""
+    dates = sorted((r for r in rs if r.get("unix")), key=lambda r: (r["unix"], r["fichier"]))
+    groupes = []
+    for r in dates:
+        if not groupes or r["etape"] < groupes[-1][-1]["etape"]:
+            groupes.append([])
+        groupes[-1].append(r)
+    return groupes, [r for r in rs if not r.get("unix")]
+
+
+def tableau_lancements(rs):
+    """Coût par lancement. Un compte rendu sans mesure est compté à part : son coût n'est jamais supposé."""
+    groupes, sans_date = lancements(rs)
+    lignes = ["| Lancement | Début (heure locale) | Comptes rendus | Mesurés | Sans mesure | Coût mesuré ($) | Par modèle : tâches, coût ($) |",
+              "|---|---|---|---|---|---|---|"]
+    for i, g in enumerate(groupes, 1):
+        mes = [r["mesure"] for r in g if r["mesure"]]
+        cout = round(sum(m["cout"] for m in mes if "cout" in m), 4)
+        par = defaultdict(lambda: [0, 0.0, 0])
+        for m in mes:
+            p = par[m.get("modele", "?")]
+            p[0] += 1
+            if "cout" in m:
+                p[1] += m["cout"]
+            else:
+                p[2] += 1
+        det = "; ".join(f"{k} {v[0]}, {round(v[1], 4)} $" + (f" ({v[2]} sans coût)" if v[2] else "")
+                        for k, v in sorted(par.items())) or "—"
+        debut = time.strftime("%Y-%m-%d %H:%M", time.localtime(g[0]["unix"]))
+        lignes.append(f"| {i} | {debut} | {len(g)} | {len(mes)} | {len(g) - len(mes)} | {cout} | {det} |")
+    pied = (f"\nMéthode : lancement = suite de comptes rendus dont le cycle ne redescend pas (ordre des dates Unix du nom). "
+            f"Aucun identifiant de lancement n'existe ailleurs. {len(sans_date)} compte(s) rendu(s) sans date lisible, non rangés.")
+    return "\n".join(lignes) + pied
+
+
+CONSIGNE = re.compile(r"(?:cycle|numéro) (\d+)\]")
+TRANSCRIPTIONS = Path.home() / ".claude" / "projects"
+
+
+def consigne_cycle(f):
+    """Cycle inscrit dans la première consigne d'une transcription d'agent, ou None."""
+    try:
+        with open(f, encoding="utf-8", errors="replace") as h:
+            for l in h:
+                try:
+                    e = json.loads(l)
+                except ValueError:
+                    continue
+                if e.get("type") == "user":
+                    c = (e.get("message") or {}).get("content")
+                    texte = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
+                    m = CONSIGNE.search(texte[:300])
+                    return int(m[1]) if m else None
+    except OSError:
+        pass
+    return None
+
+
+def transcriptions():
+    """(numéro d'agent, cycle, date de modification, chemin) pour chaque transcription des dossiers d'agents ClaudeDesk."""
+    out = []
+    for d in TRANSCRIPTIONS.glob("*-ClaudeDesk-agents-*"):
+        num = re.search(r"-agents-(\d+)-", d.name)
+        for f in d.glob("*.jsonl"):
+            cyc = consigne_cycle(f) if num else None
+            if cyc:
+                out.append((num[1], cyc, f.stat().st_mtime, f))
+    return out
+
+
+def volume(f):
+    """Tailles en caractères sérialisés : résultats d'outils (tout, et Read seul), contenus écrits (Write, Edit), appels.
+    Aucun contenu n'est gardé."""
+    noms, lu, lu_read, ecrit, appels = {}, 0, 0, 0, 0
+    with open(f, encoding="utf-8", errors="replace") as h:
+        for l in h:
+            try:
+                e = json.loads(l)
+            except ValueError:
+                continue
+            c = (e.get("message") or {}).get("content")
+            if not isinstance(c, list):
+                continue
+            for x in c:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("type") == "tool_use":
+                    appels += 1
+                    noms[x.get("id")] = x.get("name", "")
+                    if x.get("name") in ("Write", "Edit"):
+                        ecrit += len(json.dumps(x.get("input"), ensure_ascii=False))
+                elif x.get("type") == "tool_result":
+                    n = len(json.dumps(x.get("content"), ensure_ascii=False))
+                    lu += n
+                    if noms.get(x.get("tool_use_id")) == "Read":
+                        lu_read += n
+    return {"lu": lu, "luRead": lu_read, "ecrit": ecrit, "appels": appels}
+
+
+def tableau_volumes(rs, jour=None):
+    """Par tâche mesurée : appels, contexte final, volume lu et écrit. Relie le compte rendu à la transcription de même
+    agent et de même cycle la plus proche de sa date ; « candidats » dit combien il y en avait (plus d'un = lien incertain)."""
+    idx = transcriptions()
+    lignes = ["| Étape | Agent | Modèle | Appels (mesure) | Outils appelés (transcription) | Contexte final | Lu (car.) | dont Read (car.) | Écrit (car.) | Candidats |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in sorted((r for r in rs if r["mesure"] and r.get("unix")), key=lambda r: r["unix"]):
+        if jour and time.strftime("%Y-%m-%d", time.localtime(r["unix"])) != jour:
+            continue
+        m = r["mesure"]
+        num = re.match(r"(\d+)", r["agent"])
+        cands = [t for t in idx if num and t[0] == num[1] and t[1] == r["etape"]]
+        if not cands:
+            lignes.append(f"| {r['etape']} | {r['agent']} | {m.get('modele', '—')} | {m.get('appels', '—')} | — | {m.get('contexte', '—')} | — | — | — | 0 |")
+            continue
+        v = volume(min(cands, key=lambda t: abs(t[2] - r["unix"]))[3])
+        lignes.append(f"| {r['etape']} | {r['agent']} | {m.get('modele', '—')} | {m.get('appels', '—')} | {v['appels']} | "
+                      f"{m.get('contexte', '—')} | {v['lu']} | {v['luRead']} | {v['ecrit']} | {len(cands)} |")
+    return "\n".join(lignes)
+
+
+def rapport_comptes(argv):
+    dossier, jour = REPO / ".claudedesk" / "comptes-rendus", None
+    for a in argv:
+        if a.startswith("--comptes="):
+            dossier = Path(a.split("=", 1)[1])
+        if a.startswith("--jour="):
+            jour = a.split("=", 1)[1]
+    rs = comptes(dossier) if dossier.is_dir() else []
+    if "--lancements" in argv:
+        print("## Coût par lancement\n\n" + (tableau_lancements(rs) if rs else "Aucun compte rendu."))
+    if "--volumes" in argv:
+        print("\n## Volumes par tâche (transcriptions locales, tailles seulement)\n\n" + tableau_volumes(rs, jour))
+
+
 def main():
+    if "--lancements" in sys.argv or "--volumes" in sys.argv:
+        return rapport_comptes(sys.argv[1:])
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     src = Path(args[0]) if args else find()
     if not src:
