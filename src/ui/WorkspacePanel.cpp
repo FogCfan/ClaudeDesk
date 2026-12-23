@@ -463,7 +463,8 @@ void App::drawOrchestratorNode(ws::Folder* project) {
             brainSessions = c.size();
             break;
         }
-    // État, en quelques mots
+    // État : un mot sur la ligne (les mêmes que le sélecteur de projet), la phrase dans les infobulles.
+    const char* word = "au repos";
     const char* state = brainId.empty() ? "pas encore lancé" : "à l'arrêt";
     ImVec4 stateCol = pal.dim;
     bool active = false;
@@ -476,6 +477,14 @@ void App::drawOrchestratorNode(ws::Folder* project) {
             case claude::OrchState::Paused: state = "en pause", stateCol = pal.warn; break;
             case claude::OrchState::UsagePause: state = "pause : limite d'usage", stateCol = pal.warn; break;
             case claude::OrchState::Finished: state = "terminé", stateCol = pal.ok; break;
+        }
+        for (const claude::OrchSummary& o : orchList()) {
+            if (o.id != ppath) continue;
+            word = claude::stateWord(o);
+            if (o.questions > 0) state = "attend votre réponse", stateCol = pal.warn;
+            else if (o.approvals > 0) state = "attend votre autorisation", stateCol = pal.warn;
+            else if (o.draining) state = "finit les tâches en cours", stateCol = pal.accent;
+            break;
         }
     }
     const int agents = (int)project->agents().size();
@@ -499,7 +508,7 @@ void App::drawOrchestratorNode(ws::Folder* project) {
         ImGui::TextUnformatted("Orchestrateur du projet");
         ImGui::TextDisabled("Il répartit le travail entre les agents rangés dessous et suit leurs résultats.");
         ImGui::TextColored(stateCol, "État : %s", state);
-        ImGui::TextDisabled("%d agent(s)%s", agents,
+        ImGui::TextDisabled("%d agent%s%s", agents, agents > 1 ? "s" : "",
                             brainSessions > 1 ? (" · sa discussion en est à la session " + std::to_string(brainSessions)).c_str() : "");
         if (!brainRecap.empty()) {
             ImGui::Separator();
@@ -512,10 +521,16 @@ void App::drawOrchestratorNode(ws::Folder* project) {
         ImGui::EndTooltip();
     }
     ImGui::OpenPopupOnItemClick("##orchctx");  // sur la ligne, avant le badge
+    // Rien ne sort du panneau : la pastille passe dessous s'il le faut, le nombre d'agents (déjà dans
+    // l'infobulle) ne s'affiche que s'il tient en entier.
     ImGui::SameLine();
-    ui::badge(state, stateCol);
+    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(word).x + 12) ImGui::NewLine();
+    ui::badge(word, stateCol);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", state);
+    const std::string team = std::to_string(agents) + (agents > 1 ? " agents" : " agent");
     ImGui::SameLine();
-    ImGui::TextDisabled("%d agent%s", agents, agents > 1 ? "s" : "");
+    if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize(team.c_str()).x) ImGui::TextDisabled("%s", team.c_str());
+    else ImGui::NewLine();
     if (ImGui::BeginPopup("##orchctx")) {
         if (ImGui::MenuItem("Ouvrir la page Orchestrateur")) openProjectOrchestrator(project);
         if (ImGui::MenuItem("Ouvrir sa discussion", nullptr, false, !brainId.empty())) {

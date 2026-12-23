@@ -428,7 +428,6 @@ private:
     void scriptProjectsClick();  // --panel projets:clic : clics simulés sur une conversation avec badge
     ImVec4 scriptBadgeBox_{0, 0, 0, 0};
     void scriptDesignerExchangeTest();  // --panel designer:echange-cache
-    void drawOrchestratorQuestion();
     void drawOrchestratorPauseNote();  // pause décidée par l'orchestrateur (@@PAUSE)
     // Plus aucun cycle disponible, ou travail confié pendant une pause : rien ne part tant qu'on ne reprend pas.
     void drawOrchestratorStalledNote();

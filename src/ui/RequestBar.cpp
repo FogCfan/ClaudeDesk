@@ -372,9 +372,9 @@ void App::drawRunQuestion(const std::string& id) {
     });
     placeholder(form->extra, "Une consigne pour la suite, une contrainte, un contexte…");
     ImGui::BeginDisabled(!anyAnswer);
-    ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+    ui::pushAccentButton();
     bool submit = ImGui::Button("Envoyer la réponse");
-    ImGui::PopStyleColor();
+    ui::popAccentButton();
     ImGui::EndDisabled();
     if (anyAnswer && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::GetIO().KeyCtrl &&
         ImGui::IsKeyPressed(ImGuiKey_Enter, false))

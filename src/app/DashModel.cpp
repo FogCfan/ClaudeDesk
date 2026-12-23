@@ -123,7 +123,7 @@ std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversa
         DashRequest r;
         r.key = "question:" + c.orch + "\n" + std::to_string(c.questionSeq);
         r.who = c.who;
-        r.what = "question, projet arrêté";
+        r.what = "question, en attente de vous";
         r.question = true;
         r.orch = c.orch;
         r.questionSeq = c.questionSeq;

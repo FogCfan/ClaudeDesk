@@ -78,14 +78,6 @@ std::string agentBrief(const std::string& notes) {
     return (sp != std::string::npos && sp > 40 ? t.substr(0, sp) : t) + "…";
 }
 
-// Texte indicatif dans un champ multiligne vide (ImGui n'en propose que pour une ligne).
-void placeholder(const std::string& value, const char* hint) {
-    if (!value.empty() || ImGui::IsItemActive()) return;
-    ImVec2 p = ImGui::GetItemRectMin();
-    ImVec2 pad = ImGui::GetStyle().FramePadding;
-    ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + pad.x, p.y + pad.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), hint);
-}
-
 std::string clockOf(int64_t t) {
     std::string iso = util::isoFromUnix(t);
     return iso.size() >= 16 ? iso.substr(11, 5) : iso;
@@ -116,6 +108,9 @@ struct Alias {
     const char* label;
 };
 const Alias kModels[] = {{"haiku", "Haiku"}, {"sonnet", "Sonnet"}, {"opus", "Opus"}, {"fable", "Fable"}};
+
+// « 1 agent », « 3 agents » : le nom s'accorde avec son nombre.
+std::string counted(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n > 1 ? many : one); }
 
 }  // namespace
 
@@ -1785,7 +1780,7 @@ void App::drawOrchestratorProjectCombo(float width) {
     for (const OrchSummary& o : orchList()) {
         if (o.name == "Divers") continue;
         loaded.insert(o.id);
-        Row r{o.id, o.name, claude::stateWord(o), std::to_string(o.agents) + " agents"};
+        Row r{o.id, o.name, claude::stateWord(o), counted(o.agents, "agent", "agents")};
         r.rank = o.questions > 0 || o.approvals > 0 ? 0 : o.active ? 1 : 2;
         if (o.cycle > 0) r.tip += " · cycle " + std::to_string(o.cycle);
         if (!o.budgetLabel.empty()) r.tip += "\n" + o.budgetLabel;
@@ -1800,7 +1795,7 @@ void App::drawOrchestratorProjectCombo(float width) {
         if (p->name == "Divers" || loaded.count(id)) continue;
         const auto it = orchSavedWords_.find(id);
         const std::string word = it != orchSavedWords_.end() && !it->second.empty() ? it->second : "au repos";
-        Row r{id, p->name, word, std::to_string(p->agents().size()) + " agents"};
+        Row r{id, p->name, word, counted((int)p->agents().size(), "agent", "agents")};
         r.rank = word == "question" ? 0 : 3;
         rows.push_back(std::move(r));
     }
@@ -2006,12 +2001,12 @@ void App::drawOrchestratorActivity() {
             if (v.task && v.task->done) (v.task->failed ? failed : done)++;
             if (v.task && !v.task->sent && !v.task->done) ++queued;
         }
-    std::string team = std::to_string(proj ? proj->agents().size() : 0) + " agents";
+    std::string team = counted(proj ? (int)proj->agents().size() : 0, "agent", "agents");
     if (working) team += " · " + std::to_string(working) + " au travail";
-    if (waiting) team += " · " + std::to_string(waiting) + " vous attendent";
+    if (waiting) team += " · " + std::to_string(waiting) + (waiting > 1 ? " vous attendent" : " vous attend");
     if (queued) team += " · " + std::to_string(queued) + " en file";
-    if (done) team += " · " + std::to_string(done) + " terminé(s)";
-    if (failed) team += " · " + std::to_string(failed) + " échec(s)";
+    if (done) team += " · " + std::to_string(done) + (done > 1 ? " terminés" : " terminé");
+    if (failed) team += " · " + std::to_string(failed) + (failed > 1 ? " échecs" : " échec");
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("Équipe : %s", team.c_str());
     ImGui::PopTextWrapPos();
@@ -2125,7 +2120,7 @@ void App::drawOrchestratorRest() {
     std::string names;
     const auto agents = proj->agents();
     for (auto* a : agents) names += (names.empty() ? " : " : ", ") + a->name;
-    const std::string team = std::to_string(agents.size()) + (agents.size() > 1 ? " agents" : " agent") + names;
+    const std::string team = counted((int)agents.size(), "agent", "agents") + names;
     auto oneLine = [&](std::string line, float room) {
         const std::string full = line;
         while (line.size() > 8 && ImGui::CalcTextSize(line.c_str()).x > room) line = util::truncateUtf8(line, line.size() - 6);
@@ -2322,141 +2317,6 @@ void App::drawOrchestratorStalledNote() {
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
-}
-
-// Carte de réponse aux questions @@HUMAIN.
-void App::drawOrchestratorQuestion() {
-    const auto& pal = ui::palette();
-    AppOrchHost host(*this, *shownRun());
-    auto& o = *orch_;
-    ws::Folder* proj = orchProjectFolder();
-    (void)proj;
-    (void)pal;
-    // --- Question de l'orchestrateur ---------------------------------------------------------
-    if (o.state == claude::OrchState::WaitingHuman) {
-        std::vector<claude::HumanQuestion> qs = o.questions;
-        if (qs.empty()) {
-            claude::HumanQuestion q;
-            q.title = q.text = o.humanQuestion;
-            qs.push_back(q);
-        }
-        claude::OrchForm& form = shownRun()->form;
-        form.sync(o.questionSeq, qs);
-        float pulse = settings_.animations ? 0.6f + 0.4f * (float)std::sin(now_ * 3.0) : 1.0f;
-        if (settings_.animations) ui::anim::markBusy();
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, pulse));
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, 0.07f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 2.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
-        // Hauteur limitée (défilement au-delà) : l'équipe et la discussion restent visibles en dessous.
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 10,
-                                                                                  ImGui::GetMainViewport()->WorkSize.y * 0.47f)));
-        ImGui::BeginChild("##question", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-        ImGui::PushFont(fontBold, 0.0f);
-        ImGui::TextColored(pal.warn, qs.size() > 1 ? "❓ L'orchestrateur a %d questions pour vous" : "❓ L'orchestrateur a besoin de vous",
-                           (int)qs.size());
-        ImGui::PopFont();
-        ImGui::TextDisabled("L'orchestration est en attente. Elle reprend dès votre réponse.");
-        ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
-        bool anyAnswer = !util::trim(form.extra).empty();
-        for (size_t i = 0; i < qs.size(); ++i) {
-            ImGui::PushID((int)i);
-            ImGui::Spacing();
-            if (qs.size() > 1) {
-                if (i > 0) ImGui::Separator();
-                ImGui::TextColored(pal.accent, "Question %d / %d", (int)i + 1, (int)qs.size());
-            }
-            ui::renderMarkdown(ui::parseMarkdown(qs[i].text), md, 880000 + (int)i);
-            int& sel = form.sel[i];
-            for (size_t k = 0; k < qs[i].options.size(); ++k) {
-                bool on = sel == (int)k;
-                bool rec = util::containsInsensitive(qs[i].options[k], "recommand");
-                ImGui::PushID((int)k);
-                if (on) ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.35f));
-                std::string label = std::string(on ? "◉  " : "○  ") + qs[i].options[k];
-                if (ImGui::Selectable(label.c_str(), on, ImGuiSelectableFlags_None)) sel = (int)k;
-                if (on) ImGui::PopStyleColor();
-                if (rec && !on && ImGui::IsItemHovered()) ImGui::SetTooltip("Option recommandée par l'orchestrateur");
-                ImGui::PopID();
-            }
-            if (!qs[i].options.empty()) {
-                bool other = sel == -2;
-                if (ImGui::Selectable(other ? "◉  Autre :" : "○  Autre :", other, ImGuiSelectableFlags_None,
-                                      ImVec2(ImGui::CalcTextSize("○  Autre :").x, 0)))
-                    sel = -2;
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(-1);
-                if (ui::withMic("##other", ImGui::CalcItemWidth(), [&](float w) {
-                        ImGui::SetNextItemWidth(w);
-                        return ImGui::InputTextWithHint("##other", "votre propre réponse", &form.other[i]);
-                    }))
-                    sel = -2;
-            } else {
-                // Réponses suggérées dans la question (« réponds « … » ») : un clic remplit la réponse.
-                for (size_t k = 0; k < qs[i].suggestions.size(); ++k) {
-                    ImGui::PushID(500 + (int)k);
-                    std::string b = "Répondre « " + qs[i].suggestions[k] + " »";
-                    if (ImGui::Button(b.c_str())) form.other[i] = qs[i].suggestions[k];
-                    ImGui::PopID();
-                    ImGui::SameLine();
-                }
-                if (!qs[i].suggestions.empty()) ImGui::NewLine();
-                ui::withMic("##free", 0, [&](float w) {
-                    return ImGui::InputTextMultiline("##free", &form.other[i], ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
-                                                     ImGuiInputTextFlags_WordWrap);
-                });
-                placeholder(form.other[i], "Votre réponse…");
-                if (!util::trim(form.other[i]).empty()) sel = -2;
-            }
-            if (sel >= 0 || (sel == -2 && !util::trim(form.other[i]).empty())) anyAnswer = true;
-            ImGui::PopID();
-        }
-        ImGui::Spacing();
-        ImGui::TextDisabled("Précisions pour l'orchestrateur (facultatif)");
-        ui::withMic("##extra", 0, [&](float w) {
-            return ImGui::InputTextMultiline("##extra", &form.extra, ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
-                                             ImGuiInputTextFlags_WordWrap);
-        });
-        placeholder(form.extra, "Une consigne pour la suite, une contrainte, un contexte…");
-        bool submit = false;
-        ImGui::BeginDisabled(!anyAnswer);
-        ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
-        submit = ImGui::Button("Envoyer la réponse");
-        ImGui::PopStyleColor();
-        ImGui::EndDisabled();
-        if (anyAnswer && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::GetIO().KeyCtrl &&
-            ImGui::IsKeyPressed(ImGuiKey_Enter, false))
-            submit = true;
-        ImGui::SameLine();
-        ImGui::TextDisabled("Ctrl+Entrée");
-        ImGui::SameLine();
-        if (ImGui::Button("Laisse-le décider"))
-            if (o.answerHuman(host, "Je te laisse décider : choisis l'option la plus prudente (ou celle que tu "
-                                    "recommandes), justifie-la en une phrase, et continue."))
-                saveOrchestrator();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("L'orchestrateur tranche lui-même et continue.");
-        ImGui::SameLine();
-        if (ImGui::Button("Voir la discussion"))
-            openOrchestratorPage(true);
-        if (submit) {
-            std::string answer;
-            for (size_t i = 0; i < qs.size(); ++i) {
-                std::string a = form.sel[i] >= 0 ? qs[i].options[form.sel[i]] : util::trim(form.other[i]);
-                std::string title = qs[i].title.empty() ? util::firstLine(qs[i].text, 140) : qs[i].title;
-                if (qs.size() > 1) answer += "**" + std::to_string(i + 1) + ". " + title + "**\n";
-                else if (!qs[i].options.empty()) answer += "**" + title + "**\n";
-                answer += (a.empty() ? "(pas de réponse : décide)" : a) + "\n\n";
-            }
-            if (!util::trim(form.extra).empty()) answer += "Précisions : " + util::trim(form.extra) + "\n";
-            if (o.answerHuman(host, util::trim(answer))) saveOrchestrator();
-            else toast("Réponse impossible pour l'instant : la conversation de l'orchestrateur est occupée.", true);
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor(2);
-    }
-
 }
 
 // Réglages : page simple (niveaux de budget) ou avancée (onglets).
@@ -3473,7 +3333,7 @@ void App::drawIntegrationLine() {
     ImGui::TextDisabled("%s", s.c_str());
     ImGui::SameLine(0, 0);
     if (in.pendingForTarget > 0) {
-        std::string m = "« " + tgt + " » attend " + std::to_string(in.pendingForTarget) + " intégration(s)" +
+        std::string m = "« " + tgt + " » attend " + counted(in.pendingForTarget, "intégration", "intégrations") +
                         (in.targetNote.empty() ? "" : " : " + in.targetNote);
         ImGui::TextColored(in.targetBlocked ? pal.err : pal.warn, "%s", m.c_str());
         ImGui::SameLine();
@@ -3520,7 +3380,7 @@ App::AgentView App::agentView(const std::string& name) {
             case claude::AgentStage::Queued: {
                 v.label = "En file de fusion", v.icon = "◌", v.color = pal.link;
                 int pos = o.integ.queuePosition(name);
-                v.detail = pos <= 1 ? "prochaine fusion" : std::to_string(pos - 1) + " fusion(s) avant la sienne";
+                v.detail = pos <= 1 ? "prochaine fusion" : counted(pos - 1, "fusion", "fusions") + " avant la sienne";
                 break;
             }
             case claude::AgentStage::Merging: spin("Fusion dans orch/integration", pal.link); break;
@@ -3552,7 +3412,7 @@ App::AgentView App::agentView(const std::string& name) {
         else if (t->awaiting) v.label = "Attend sa sous-équipe", v.icon = "◌", v.color = pal.link, v.working = subs > 0;
         else v.label = "Mission interrompue (repartira à la reprise)", v.icon = "⏸", v.color = pal.warn;
         v.since = t->sentAt;
-        v.detail = "mission · " + std::to_string(t->subTasks) + " sous-tâche(s), " + std::to_string(subs) + " en cours · série " +
+        v.detail = "mission · " + counted(t->subTasks, "sous-tâche", "sous-tâches") + ", " + std::to_string(subs) + " en cours · série " +
                    std::to_string(t->rounds) + "/" + std::to_string(o.settings.superMaxRounds);
     } else if (t && t->sent && !t->done && !t->stopNote.empty()) {
         spin("Interruption…", pal.warn);
@@ -3720,10 +3580,10 @@ void App::drawOrchestratorTeam(bool compact) {
         if (v.task && v.task->calls > 0) {
             ImGui::SameLine();
             bool guard = !v.task->guardNote.empty();
-            ImGui::TextColored(guard ? pal.warn : pal.dim, "· %d appels", v.task->calls);
+            ImGui::TextColored(guard ? pal.warn : pal.dim, v.task->calls > 1 ? "· %d appels" : "· %d appel", v.task->calls);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Cette tâche : %d appels API · %s relus en cache · %s écrits · %s générés%s%s",
-                                  v.task->calls, claude::kTokens(v.task->cacheRead).c_str(),
+                ImGui::SetTooltip("Cette tâche : %d appel%s API · %s relus en cache · %s écrits · %s générés%s%s",
+                                  v.task->calls, v.task->calls > 1 ? "s" : "", claude::kTokens(v.task->cacheRead).c_str(),
                                   claude::kTokens(v.task->cacheWrite).c_str(), claude::kTokens(v.task->output).c_str(),
                                   guard ? "\nInterrompue : " : "", guard ? v.task->guardNote.c_str() : "");
         }
@@ -3999,7 +3859,7 @@ void App::drawOrchestratorPage() {
         const bool sub = orch_->subscription;
         drawOrchestratorHeaderLine(sub);
         // La question suit la ligne ; sa hauteur est bornée (défilement au-delà).
-        if (orch_->state == claude::OrchState::WaitingHuman) drawOrchestratorQuestion();
+        if (orch_->state == claude::OrchState::WaitingHuman) drawRunQuestion(orchProject_);
         else if (orch_->cyclesExhausted() || orch_->directivesWaiting()) drawOrchestratorStalledNote();
         drawOrchestratorHeaderNotes();
         // Demandes en attente : visibles quel que soit l'onglet ; rien à traiter, rien d'affiché.

@@ -768,7 +768,7 @@ void App::drawDashConversation(OpenConversation& oc, int index) {
     ImGui::BeginChild("##body", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.3f));
     const TodoProgress tp = todoProgress(s);
     if (tp.total > 0) {
-        ImGui::TextDisabled("%d / %d tâches", tp.done, tp.total);
+        ImGui::TextDisabled("%d / %d %s", tp.done, tp.total, tp.total > 1 ? "tâches" : "tâche");
         if (!tp.current.empty()) dimWrapped("◐ " + tp.current);
     }
     const claude::Entry* last = nullptr;
