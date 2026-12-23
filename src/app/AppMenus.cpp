@@ -28,6 +28,15 @@ void App::drawMenuBar() {
     OpenConversation* oc = active();
     claude::ClaudeSession* s = oc ? oc->session.get() : nullptr;
     if (!ImGui::BeginMainMenuBar()) return;
+    if (step_.on && !step_.away) {  // mode simplifié avec barre de titre intégrée : déplacement et boutons seuls
+        const ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
+        menuBarRect_[0] = p.x, menuBarRect_[1] = p.y, menuBarRect_[2] = p.x + sz.x, menuBarRect_[3] = p.y + sz.y;
+        titleDrag_[0][0] = p.x, titleDrag_[0][1] = p.x + sz.x - windowControlsWidth();
+        titleDrag_[1][0] = titleDrag_[1][1] = 0;
+        drawWindowControls(p.x + sz.x, p.y, p.y + sz.y);
+        ImGui::EndMainMenuBar();
+        return;
+    }
     {
         ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
         menuBarRect_[0] = p.x, menuBarRect_[1] = p.y, menuBarRect_[2] = p.x + sz.x, menuBarRect_[3] = p.y + sz.y;
@@ -135,6 +144,7 @@ void App::drawMenuBar() {
     if (ImGui::BeginMenu("Affichage")) {
         const std::string paletteKeys = util::shortcutText("Ctrl+K");
         if (ImGui::MenuItem("Palette de commandes…", paletteKeys.c_str())) palette_.query.clear(), palette_.request = true;
+        if (ImGui::MenuItem("Mode simplifié", nullptr, step_.on)) setSimpleMode(!step_.on);
         ImGui::Separator();
         const bool projects = showWorkspace_ && !projectsCollapsed();
         if (ImGui::MenuItem("Projets", nullptr, projects)) {

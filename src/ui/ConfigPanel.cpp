@@ -1088,6 +1088,11 @@ void App::drawConfigGeneral() {
 // --- Apparence ---------------------------------------------------------------------------------------------------------
 void App::drawConfigAppearance() {
     const float fs = ImGui::GetFontSize();
+    bool simple = step_.on;
+    if (ui::checkboxWrapped("Mode simplifié", &simple)) setSimpleMode(simple);
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
+    ImGui::TextWrapped("Un choix par écran, en grands caractères, réponses numérotées et tout au clavier.");
+    ImGui::PopStyleColor();
     ui::fitSeparator("Thème");
     const char* themes[] = {"Sombre", "Clair", "Crépuscule"};
     if (ui::segmented("##theme", &settings_.theme, themes, 3)) applyTheme();

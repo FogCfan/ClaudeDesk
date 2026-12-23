@@ -502,6 +502,22 @@ par `App::titleHitTest` (SDL_SetWindowHitTest, bords de redimensionnement) ; bou
 élément dans la barre de menus doit rester hors de ces zones, sinon il ne reçoit plus la souris (clic = déplacement).
 La fenêtre détachée du tableau de bord garde sa barre native.
 
+### Mode simplifié (`ui/StepPage.cpp`, `ui/StepFlows.cpp`, `app/StepModel.h`)
+Écrans à un seul choix ou un seul contenu, dessinés à la place du dockspace (menu, barre d'état et « À vous » masqués,
+raccourcis globaux coupés ; avec la barre de titre intégrée, seuls le déplacement et les boutons de fenêtre restent).
+Réglage `simpleMode` (`settings.json`, désactivé par défaut) : case dans Configuration › Apparence, menu Affichage,
+palette ; `setSimpleMode` agit à l'image suivante et garde la discussion ouverte. Sortie : Accueil › Régler ›
+« Revenir à l'interface complète » (rappelée par F1).
+Chiffres : `stepDigit` (jamais pendant une saisie) ; 9 choix au plus, puis « Page suivante ».
+La discussion est `drawConversation(oc, true)` : fil et demandes, sans saisie. ⚠ Échap est lu avant le champ de saisie,
+sinon ImGui annule le texte. Les parcours non repris ouvrent la page complète (`leaveStepPage`), Échap ramène.
+Autorisations et départs : `requestSummary`, `requestAlways`, `delegateBlockFor`, communs à l'interface complète.
+⚠ Tailles : `step::textSize` donne la taille ImGui d'un corps en pixels (24 au moins), d'après la capitale mesurée.
+Les notifications ont une bande réservée au-dessus du pied d'écran (la dernière seule).
+`--panel etape:[accueil|projet|ecrire|lecture|options|modele|aide|repondre|confier|retrouver|regler]` ouvre le mode sans
+modifier les réglages ; les autres `--panel` ouvrent l'interface complète. Essais au clavier : scénarios `m`, `n`, `o`
+de `docs/refonte/banc-multi/banc.py`.
+
 ### Pages plein écran (`beginPage`)
 
 Pages 1 à 3 (fenêtres plein écran) : un clic dans la page ou son retour à l'écran la passait DEVANT les fenêtres

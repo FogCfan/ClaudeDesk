@@ -172,6 +172,21 @@ void App::drawRequestDetail(const claude::PermissionRequest& p) {
     }
 }
 
+std::string requestSummary(const claude::PermissionRequest& p) {
+    std::string sum;
+    for (const char* k : {"description", "command", "file_path", "notebook_path", "path", "url", "pattern"})
+        if (!(sum = jstr(p.input, k)).empty()) break;
+    if (sum.empty() && p.toolName != "ExitPlanMode") sum = p.description.empty() ? p.toolName : p.description;
+    return sum;
+}
+
+std::string requestAlways(const claude::PermissionRequest& p) {
+    std::string all;
+    if (p.suggestions.is_array())
+        for (auto& sg : p.suggestions) all += (all.empty() ? "" : " · ") + describeSuggestion(sg);
+    return all;
+}
+
 void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionRequest& p, const std::string& who,
                              bool dashboard) {
     const auto& pal = ui::palette();
@@ -199,10 +214,7 @@ void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionReque
         else if (skip) answerRequest(oc, p.requestId, false, false, "L'utilisateur a préféré ne pas répondre.");
     } else {
         // Résumé d'une ligne : description de la commande, sinon commande, fichier ou adresse.
-        std::string sum;
-        for (const char* k : {"description", "command", "file_path", "notebook_path", "path", "url", "pattern"})
-            if (!(sum = jstr(p.input, k)).empty()) break;
-        if (sum.empty() && !plan) sum = p.description.empty() ? p.toolName : p.description;
+        const std::string sum = requestSummary(p);
         const std::string command = dashboard ? jstr(p.input, "command") : std::string();
         if (!command.empty()) {  // la commande à autoriser se lit avant de répondre
             auto lines = util::splitLines(command);

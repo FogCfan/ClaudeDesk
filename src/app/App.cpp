@@ -1,4 +1,5 @@
 #include "app/App.h"
+#include "ui/StepUi.h"
 #include "app/ClickProbe.h"
 #include "ui/OverflowProbe.h"
 
@@ -181,6 +182,7 @@ int App::run(int argc, char** argv) {
         dashCollect(requests, works);
         if (opensOnDashboard(requests.size(), dashSaved_.size() + orchRuns_.size(), open_.size())) page_ = 1;
     }
+    openStepPanel();
     if (optPanel_ == "dashboard" || optPanel_.rfind("dashboard:", 0) == 0) page_ = 1;
     if (optPanel_ == "detached") openDashboardWindow();
     if (optPanel_.rfind("guide", 0) == 0) {
@@ -1073,12 +1075,13 @@ void App::frame() {
     ImGui::NewFrame();
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
 
-    handleGlobalShortcuts();
+    const bool step = stepPageShown();
+    if (!step) handleGlobalShortcuts();
     tickVersion();
-    drawMenuBar();
-    drawStatusBar();
+    if (!step || customTitleBar_) drawMenuBar();  // barre de titre intégrée : boutons de fenêtre gardés
+    if (!step) drawStatusBar();
     if (page_ == 1 && dash_) page_ = 0;  // tableau de bord déjà dans sa propre fenêtre
-    drawRequestBar();                    // « À vous », sous la barre de menus
+    if (!step) drawRequestBar();         // « À vous », sous la barre de menus
     // Fondu à l'arrivée sur une page
     if (page_ != lastPage_) {
         lastPage_ = page_;
@@ -1091,15 +1094,15 @@ void App::frame() {
     // Panneaux épurés (à la VS Code) : un seul × par panneau (sur son onglet), pas de menu « ▼ » ni de bouton de
     // fermeture du groupe à droite. Ces drapeaux se transmettent à tous les nœuds de la disposition.
     const ImGuiDockNodeFlags dockFlags = (ImGuiDockNodeFlags)(ImGuiDockNodeFlags_NoWindowMenuButton | ImGuiDockNodeFlags_NoCloseButton);
-    ImGuiID dock = ImGui::DockSpaceOverViewport(0, nullptr, (page_ != 0 ? ImGuiDockNodeFlags_KeepAliveOnly : ImGuiDockNodeFlags_None) | dockFlags);
+    ImGuiID dock = ImGui::DockSpaceOverViewport(0, nullptr, (page_ != 0 || step ? ImGuiDockNodeFlags_KeepAliveOnly : ImGuiDockNodeFlags_None) | dockFlags);
     {
         ImGuiDockNode* node = ImGui::DockBuilderGetNode(dock);
         static bool checked = false;
-        if (page_ == 0 && (resetLayout_ || (!checked && node && node->IsLeafNode() && node->Windows.Size == 0))) {
+        if (page_ == 0 && !step && (resetLayout_ || (!checked && node && node->IsLeafNode() && node->Windows.Size == 0))) {
             buildDefaultLayout(dock);
             resetLayout_ = false;
         }
-        if (page_ == 0) checked = true;
+        if (page_ == 0 && !step) checked = true;
     }
 
     // Pages 1 à 3 : une fenêtre plein écran. Un clic dans la page, ou son retour à l'écran après un changement de page,
@@ -1118,7 +1121,11 @@ void App::frame() {
         std::snprintf(host, sizeof host, "WindowOverViewport_%08X", vp->ID);
         if (ImGuiWindow* h = ImGui::FindWindowByName(host)) ImGui::BringWindowToDisplayBack(h);
     };
-    if (page_ == 1) {
+    if (step) {
+        beginPage("##steppage");
+        drawStepPage();
+        ImGui::End();
+    } else if (page_ == 1) {
         beginPage("##dashpage");
         drawDashboard(false);
         ImGui::End();
@@ -1146,11 +1153,13 @@ void App::frame() {
         if (projectsOverlay_ && projectsCollapsed()) drawProjectsOverlay();
     }
     ImGui::PopStyleVar();  // fondu de page
-    if (showGuide_) drawGuideWindow();
-    drawWelcomeModal();
-    drawGuideReminder();
-    drawTour();
-    drawRequestDrawer();
+    if (!step) {
+        if (showGuide_) drawGuideWindow();
+        drawWelcomeModal();
+        drawGuideReminder();
+        drawTour();
+        drawRequestDrawer();
+    }
     if (showShortcuts_) drawShortcutsWindow();
     if (showAbout_) drawAboutWindow();
     drawNewProjectPopup();
@@ -1166,33 +1175,43 @@ void App::frame() {
     drawArtifactViewer();
     drawPalette();
     if (!ui::tickDictation(now_)) toast("La dictée du système n'a pas pu s'ouvrir : cliquez d'abord dans un champ de saisie.", true);
-    drawCliUpdateCard();
+    if (!step) drawCliUpdateCard();
 
     // Notifications éphémères en haut à droite : en bas, elles couvriraient la saisie et son bouton d'envoi.
     while (!toasts_.empty() && toasts_.front().until < now_) toasts_.pop_front();
-    if (!toasts_.empty()) {
+    // Mode simplifié : affichée seulement une fois sa place réservée par l'écran.
+    if (!toasts_.empty() && !(step && step_.toastH <= 0)) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         // Glisse depuis la droite à l'arrivée du plus récent
         float slide = settings_.animations ? 1.0f - ui::anim::easeOutCubic((float)((now_ - toasts_.back().start) / 0.3)) : 0.0f;
         if (slide > 0) ui::anim::markBusy();
-        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 16 + slide * 60, vp->WorkPos.y + 16 + ImGui::GetFrameHeight() * 2),
-                                ImGuiCond_Always, ImVec2(1, 0));
+        if (step) {  // mode simplifié : la dernière seule, en bas, dans la bande réservée au-dessus du pied
+            while (toasts_.size() > 1) toasts_.pop_front();
+            ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, step_.footerTop + step_.toastH - 4),
+                                    ImGuiCond_Always, ImVec2(0.5f, 1));
+            ImGui::SetNextWindowSize(ImVec2(step_.width, step_.toastH - 8));
+        } else {
+            ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 16 + slide * 60, vp->WorkPos.y + 16 + ImGui::GetFrameHeight() * 2),
+                                    ImGuiCond_Always, ImVec2(1, 0));
+        }
         ImGui::SetNextWindowBgAlpha(0.95f);
+        if (step) ImGui::PushFont(fontUi, app::step::textSize(fontUi, 24.0f));
         ImGui::Begin("##toasts", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoDecoration | (step ? 0 : ImGuiWindowFlags_AlwaysAutoResize) | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking);
         for (auto& t : toasts_) {
-            float a = settings_.animations ? std::clamp((float)((t.until - now_) / 0.35), 0.0f, 1.0f) *
+            float a = settings_.animations && !step ? std::clamp((float)((t.until - now_) / 0.35), 0.0f, 1.0f) *
                                                  std::clamp((float)((now_ - t.start) / 0.2), 0.0f, 1.0f)
                                            : 1.0f;
             ImVec4 c = t.error ? ui::palette().err : ImGui::GetStyleColorVec4(ImGuiCol_Text);
             c.w *= a;
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+            ImGui::PushTextWrapPos(step ? 0.0f : ImGui::GetFontSize() * 28);
             ImGui::TextColored(c, "%s", t.text.c_str());
             ImGui::PopTextWrapPos();
         }
         if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0)) toasts_.clear();
         ImGui::End();
+        if (step) ImGui::PopFont();
     }
 
     // Titre de la fenêtre

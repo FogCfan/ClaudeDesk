@@ -165,6 +165,8 @@ add_executable(ClaudeDesk
     src/ui/PermissionPanel.cpp
     src/ui/Dashboard.cpp
     src/ui/FeedPage.cpp
+    src/ui/StepPage.cpp
+    src/ui/StepFlows.cpp
     src/ui/CommandPalette.cpp
     src/ui/DelegateForm.cpp
     src/ui/RequestBar.cpp
@@ -231,6 +233,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_main.cpp
         tests/test_strings.cpp
         tests/test_dashboard.cpp
+        tests/test_step.cpp
         tests/test_dash_saved.cpp
         tests/test_orch_settings.cpp
         tests/test_palette.cpp

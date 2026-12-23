@@ -527,6 +527,62 @@ def scenario_l():
     return b, "objectif et « Oui » reçus par le moteur, autorisation accordée par Alt+A au tableau de bord ; %s" % states(b)
 
 
+def simple(name, **behaviour):
+    """Instance en mode simplifié (réglage enregistré), jouée au clavier seul."""
+    b = Bench(name, **behaviour)
+    path = os.path.join(b.data, "settings.json")
+    write_json(path, dict(read_json(path), simpleMode=True))
+    return b
+
+
+def keys(*seq):
+    """"=texte" est saisi, le reste est une touche ; la pause laisse passer le délai anti-frappe des demandes."""
+    steps = []
+    for k in seq:
+        steps.append({"saisir": k[1:]} if k.startswith("=") else {"touche": k})
+        steps.append({"pause": 0.8})
+    return steps
+
+
+def waits(project, state):
+    return [{"attendre": project, "jusqua": state}, {"pause": 1}]
+
+
+def decisions(b):
+    return [c["decision"] for c in b.calls() if "reponse_demande" in c]
+
+
+def scenario_m():
+    b = simple("m", Alpha={"question": True})
+    b.start([{"pause": 1}, *keys("2", "1", "=Tenir le journal", "Enter", "1"), *waits("Alpha", "question"),
+             *keys("1", "3", "=Oui", "Enter"), *waits("Alpha", "termine"), {"fin": True}],
+            "--size", "1280x800").wait_exit()
+    alpha = b.saved("Alpha")
+    check(alpha.get("objective", alpha.get("settings", {}).get("objective")) == "Tenir le journal", "objectif non reçu")
+    history = alpha.get("qaHistory", [])
+    check(history and history[-1].get("a", "").endswith("Oui"), "réponse absente : %r" % history)
+    return b, "travail confié puis question répondue au clavier ; %s" % alpha.get("state")
+
+
+def scenario_n():
+    b = simple("n", Beta={"autorisation": True})
+    b.start([launch("Beta", reglages={"autorisations": "ask"}), *waits("Beta", "autorisation"), *keys("3", "1"),
+             finished("Beta"), {"fin": True}], "--size", "640x480").wait_exit()
+    check(decisions(b) == ["allow"], "autorisation : %s" % decisions(b))
+    return b, "autorisation accordée par « 1 » à 640×480"
+
+
+def scenario_o():
+    b = simple("o", Beta={"autorisation": True})
+    b.start([launch("Beta", reglages={"autorisations": "ask"}), *waits("Beta", "autorisation"), *keys("3", "2"),
+             finished("Beta"), {"pause": 1}, *keys("Escape", "5", "1"), {"voir": "Affichage", "delai": 10},
+             {"fin": True}], "--size", "1280x800").wait_exit()
+    check(decisions(b) == ["deny"], "refus : %s" % decisions(b))
+    saved = read_json(os.path.join(b.data, "settings.json"), {})
+    check(saved.get("simpleMode") is False, "le réglage reste activé")
+    return b, "refus par « 2 », puis retour à l'interface complète enregistré (menu visible)"
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--capture"]:
@@ -534,7 +590,8 @@ def main():
         return 0
     every = {"a": scenario_a, "b": scenario_b, "c": scenario_c, "d": scenario_d, "e": scenario_e,
              "f": scenario_f, "g": scenario_g, "h": scenario_h, "i": scenario_i, "j": scenario_j,
-             "k": scenario_k, "l": scenario_l}
+             "k": scenario_k, "l": scenario_l,
+             "m": scenario_m, "n": scenario_n, "o": scenario_o}
     failed = 0
     for key in args or every:
         try:

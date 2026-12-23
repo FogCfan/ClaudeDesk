@@ -14,6 +14,7 @@
 
 #include <imgui.h>
 
+#include "app/StepModel.h"
 #include "app/PaletteModel.h"
 #include "app/Settings.h"
 #include "app/VersionSwitch.h"
@@ -122,6 +123,7 @@ struct OpenConversation {
 
     // Éditeur
     std::string draft;
+    float scrollKeys = 0;  // défilement demandé au clavier en lecture
     std::vector<claude::ImageAttachment> attachments;
     bool focusEditor = true;
     bool cursorToEnd = false;
@@ -176,6 +178,10 @@ struct Toast {
     bool error;
     double start = 0;
 };
+
+// PermissionPanel.cpp : résumé d'une ligne d'une autorisation, et ce que « Toujours autoriser » ajouterait ("" sans).
+std::string requestSummary(const claude::PermissionRequest& p);
+std::string requestAlways(const claude::PermissionRequest& p);
 
 class App {
 public:
@@ -312,7 +318,20 @@ private:
     std::string selectedFile_;          // fichier sélectionné (chemin UTF-8)
     std::string selectedFileOwner_;     // dossier de projet qui le contient ("" = dossier de travail)
     void drawConversationArea();              // ConversationView.cpp
-    void drawConversation(OpenConversation& oc);
+    void drawConversation(OpenConversation& oc, bool reading = false);  // reading : fil et demandes, sans saisie
+    StepState step_;          // StepPage.cpp
+    void openStepPanel();
+    void setSimpleMode(bool on);
+    bool stepPageShown();
+    void drawStepPage();
+    void leaveStepPage(int page);
+    void drawStepAnswer(std::string& keys);  // StepFlows.cpp
+    void drawStepReply(std::string& keys);
+    void drawStepGive(std::string& keys);
+    void drawStepResults();
+    void stepNextQuestion(OpenConversation& oc, const claude::PermissionRequest& p);
+    // Contrôles avant départ, communs au formulaire « Déléguer » et aux écrans à une chose (lit le disque).
+    std::string delegateBlockFor(const std::string& project, const DelegateDraft& draft, DelegatePreview& preview);
     void drawEntry(OpenConversation& oc, int index, float width);
     void drawToolEntry(OpenConversation& oc, int index, float width);
     void drawPromptEditor(OpenConversation& oc); // PromptEditor.cpp

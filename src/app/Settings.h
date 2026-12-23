@@ -53,6 +53,7 @@ struct Settings {
     int fontsVersion = 3;               // migrations des réglages de police (voir Settings::load)
     float uiScale = 1.0f;
     int theme = 0;                      // 0 sombre, 1 clair, 2 crépuscule
+    bool simpleMode = false;            // mode simplifié : un choix par écran (Apparence, menu Affichage)
     bool compactUi = false;             // densité compacte (marges et espacements réduits)
     int orchMaxAgents = 0;              // agents au travail, toutes orchestrations confondues (0 = automatique)
     double orchUsageCeiling = 0;        // fenêtre de 5 h (0..1) à ne pas dépasser par les orchestrations (0 = aucun)

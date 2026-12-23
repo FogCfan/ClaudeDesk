@@ -48,6 +48,7 @@ void Settings::load(const std::string& path) {
     uiScale = j.value("uiScale", uiScale);
     theme = j.value("theme", theme);
     compactUi = j.value("compactUi", compactUi);
+    simpleMode = j.value("simpleMode", simpleMode);
     prepareUpdates = j.value("prepareUpdates", prepareUpdates);
     orchMaxAgents = std::max(0, j.value("orchMaxAgents", orchMaxAgents));
     orchUsageCeiling = std::clamp(j.value("orchUsageCeiling", orchUsageCeiling), 0.0, 1.0);
@@ -131,7 +132,7 @@ std::string Settings::dump() const {
     for (auto& p : promptPresets) presets.push_back({{"name", p.name}, {"text", p.text}});
     json j = {{"claudeExe", claudeExe},       {"authMode", authMode}, {"orchLeftFrac", orchLeftFrac}, {"apiLimits", apiLimits.toJson()}, {"workspaceRoot", workspaceRoot}, {"defaultCwd", defaultCwd},
               {"defaultConfig", defaultConfig}, {"promptPresets", presets},     {"fontSize", fontSize},
-              {"uiScale", uiScale},           {"theme", theme}, {"compactUi", compactUi}, {"prepareUpdates", prepareUpdates}, {"orchMaxAgents", orchMaxAgents}, {"orchUsageCeiling", orchUsageCeiling}, {"enterSends", enterSends},
+              {"uiScale", uiScale},           {"theme", theme}, {"compactUi", compactUi}, {"simpleMode", simpleMode}, {"prepareUpdates", prepareUpdates}, {"orchMaxAgents", orchMaxAgents}, {"orchUsageCeiling", orchUsageCeiling}, {"enterSends", enterSends},
               {"panelProjects", panelProjects}, {"panelInspector", panelInspector}, {"panelUsage", panelUsage}, {"panelConfig", panelConfig}, {"panelsNote", panelsNote},
               {"showThinking", showThinking}, {"expandTools", expandTools},     {"wrapCode", wrapCode}, {"artifactPreviews", artifactPreviews}, {"webPreviews", webPreviews},
               {"notifyOnFinish", notifyOnFinish}, {"autoRefreshUsage", autoRefreshUsage}, {"confirmBypass", confirmBypass},

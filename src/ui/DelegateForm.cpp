@@ -227,19 +227,22 @@ void App::delegateRefresh() {
                                                                 : "";
         return;
     }
-    ws::Folder* f = workspace_.findFolderByPath(util::pathFromUtf8(delegate_.project));
+    delegate_.block = delegateBlockFor(delegate_.project, draft, delegate_.preview);
+}
+
+std::string App::delegateBlockFor(const std::string& project, const DelegateDraft& draft, DelegatePreview& preview) {
+    ws::Folder* f = workspace_.findFolderByPath(util::pathFromUtf8(project));
     LaunchCheck c = launchCheckFor(f);
     if (f) {
-        const claude::Orchestrator* live = orchEngine(delegate_.project);
-        delegate_.preview = delegatePreview(f->path, live ? live->toJson().dump() : std::string());
-        c.ownActive = delegate_.preview.state != claude::OrchState::Idle &&
-                      delegate_.preview.state != claude::OrchState::Finished;
-        c.unreadable = delegate_.preview.unreadable;
-        const ObjectiveView view = objectiveView(delegate_.preview.settings, draft, delegate_.preview.last);
+        const claude::Orchestrator* live = orchEngine(project);
+        preview = delegatePreview(f->path, live ? live->toJson().dump() : std::string());
+        c.ownActive = preview.state != claude::OrchState::Idle && preview.state != claude::OrchState::Finished;
+        c.unreadable = preview.unreadable;
+        const ObjectiveView view = objectiveView(preview.settings, draft, preview.last);
         c.objective = view.text;
         c.suggest = view.suggest;
     }
-    delegate_.block = delegateBlock(c, orchCanLaunch(delegate_.project, c.suggest ? "-" : c.objective));
+    return delegateBlock(c, orchCanLaunch(project, c.suggest ? "-" : c.objective));
 }
 
 void App::delegatePrepare() {

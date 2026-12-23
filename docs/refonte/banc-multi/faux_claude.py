@@ -202,6 +202,20 @@ def main():
                     if not wait(0.1):
                         break
                 log(reponse_demande=rid, decision=answers.get(rid, {}).get("behavior", ""), session=sid)
+            if conf.get("question_agent") and first_of_repo("question_agent"):
+                time.sleep(3)  # après la demande d'autorisation de l'autre agent
+                rid = "ask-" + uuid.uuid4().hex[:8]
+                questions = [{"header": "Format", "question": "Sous quel format exporter les mesures ?",
+                              "options": [{"label": "CSV", "description": "Lisible dans un tableur"},
+                                          {"label": "JSON", "description": "Reprise par les scripts"}]}]
+                emit({"type": "control_request", "request_id": rid,
+                      "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                                  "tool_use_id": "toolu_" + rid, "input": {"questions": questions}}})
+                log(question_agent=rid, role=role, session=sid)
+                while rid not in answers:
+                    if not wait(0.1):
+                        break
+                log(reponse_question=rid, reponses=answers.get(rid, {}).get("updatedInput", {}).get("answers"))
         if not is_usage and time.time() < limit_until():
             text = "You've hit your session limit · resets soon"
             emit({"type": "rate_limit_event", "rate_limit_info": rate_limit()})

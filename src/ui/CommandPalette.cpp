@@ -209,6 +209,8 @@ void App::buildPaletteItems() {
              resetLayout_ = showWorkspace_ = true;
              showInspector_ = showUsage_ = showConfig_ = false;
          }), "", "panneaux fenêtres");
+    with(add(Kind::Action, "simple", "Mode simplifié", [this] { setSimpleMode(true); }), "",
+         "accessible grands caractères clavier une chose à la fois");
     with(add(Kind::Action, "quit", "Quitter", [this] { requestQuit(); }), "Alt+F4", "fermer l'application");
 
     auto convAction = [&](const char* id, const char* label, const char* shortcut, const char* keywords,

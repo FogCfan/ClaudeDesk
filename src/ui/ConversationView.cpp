@@ -379,7 +379,7 @@ void App::drawWelcome() {
     ImGui::EndGroup();
 }
 
-void App::drawConversation(OpenConversation& oc) {
+void App::drawConversation(OpenConversation& oc, bool reading) {
     auto& s = *oc.session;
     const auto& pal = ui::palette();
 
@@ -390,7 +390,7 @@ void App::drawConversation(OpenConversation& oc) {
         oc.clearTextSelection();
 
     // --- En-tête : fil d'Ariane (projet › thème · dossier) à gauche, actions en puces plates à droite ---
-    {
+    if (!reading) {
         const auto& pal2 = ui::palette();
         ws::Folder* f = folderOf(oc);
         float startX = ImGui::GetCursorPosX();
@@ -454,7 +454,7 @@ void App::drawConversation(OpenConversation& oc) {
         }
         ImGui::PopStyleVar();
     }
-    if (oc.showSearch) {
+    if (oc.showSearch && !reading) {
         ImGui::SetNextItemWidth(-1);
         if (oc.focusSearch) ImGui::SetKeyboardFocusHere();
         oc.focusSearch = false;
@@ -482,7 +482,7 @@ void App::drawConversation(OpenConversation& oc) {
 
     // --- Hauteur réservée en bas : permissions + barre rapide + éditeur ---
     float lineH = ImGui::GetFrameHeightWithSpacing();
-    float bottom = oc.editorHeight + (oc.quickBarHeight > 0 ? oc.quickBarHeight : lineH * 1.4f) + 10;
+    float bottom = reading ? 0.0f : oc.editorHeight + (oc.quickBarHeight > 0 ? oc.quickBarHeight : lineH * 1.4f) + 10;
     if (feedEmbed_) bottom = 1;  // dans le fil : pas d'éditeur, seulement les demandes
     if (!s.permissions.empty())
         bottom += oc.permPanelHeight > 0 ? oc.permPanelHeight
@@ -492,6 +492,12 @@ void App::drawConversation(OpenConversation& oc) {
 
     // Défilement fluide : la molette fixe une cible, la vue y glisse en douceur.
     bool smoothScroll = settings_.smoothScroll && settings_.animations;
+    // En lecture, les touches de défilement agissent sans que le fil ait le focus.
+    if (reading && !ImGui::GetIO().WantTextInput) {
+        const float step = ImGui::GetContentRegionAvail().y * 0.85f;
+        if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) oc.scrollKeys -= step;
+        if (ImGui::IsKeyPressed(ImGuiKey_PageDown)) oc.scrollKeys += step;
+    }
     ImGui::BeginChild("##messages", ImVec2(0, -bottom), ImGuiChildFlags_None,
                       smoothScroll ? ImGuiWindowFlags_NoScrollWithMouse : ImGuiWindowFlags_None);
     float scrollMax = ImGui::GetScrollMaxY();
@@ -511,6 +517,11 @@ void App::drawConversation(OpenConversation& oc) {
             if (ImGui::IsKeyPressed(ImGuiKey_Home)) oc.scrollTarget = 0;
             if (ImGui::IsKeyPressed(ImGuiKey_End)) oc.scrollTarget = 1e9f;
         }
+    }
+    if (reading && oc.scrollKeys != 0) {
+        const float to = std::clamp(ImGui::GetScrollY() + oc.scrollKeys, 0.0f, scrollMax);
+        ImGui::SetScrollY(to);
+        oc.scrollTarget = to, oc.scrollSetLast = -1, oc.scrollKeys = 0;
     }
     bool atBottom = smoothScroll ? oc.scrollTarget >= scrollMax - 30 : ImGui::GetScrollY() >= scrollMax - 30;
     float width = ImGui::GetContentRegionAvail().x;
@@ -720,8 +731,10 @@ void App::drawConversation(OpenConversation& oc) {
             ImGui::SameLine();
             ImGui::TextColored(pal.warn, "· %d message(s) en file", s.queuedMessages);
         }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Interrompre (Échap)")) s.interrupt();
+        if (!reading) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Interrompre (Échap)")) s.interrupt();
+        }
     }
     ImGui::Dummy(ImVec2(0, 6));
 
@@ -762,7 +775,10 @@ void App::drawConversation(OpenConversation& oc) {
     }
 
     if (feedEmbed_) return;
-
+    if (reading) {
+        drawPermissionPanel(oc);
+        return;
+    }
     // Séparateur redimensionnable entre le fil et l'éditeur
     {
         ImGui::InvisibleButton("##split", ImVec2(-1, 6));

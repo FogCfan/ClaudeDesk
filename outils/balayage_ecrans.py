@@ -71,6 +71,7 @@ def screens():
     code = sources()
     found = {""}
     found |= set(re.findall(r'optPanel_ *[=!]= *"([^"]+)"', code))
+    found |= {"etape:" + c for c in re.findall(r'\{"([a-z]+)", StepScreen::', code)}  # mode simplifié
 
     # Familles : la suite de la valeur est lue ailleurs que dans une comparaison entière.
     sections = int(re.search(r"kSectionCount *= *(\d+)", code).group(1))
