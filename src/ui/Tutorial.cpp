@@ -884,6 +884,9 @@ void App::drawGuideWindow() {
     float fs = ImGui::GetFontSize();
     ImGui::SetNextWindowSize(ImVec2(fs * 56, fs * 36), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    // Jamais plus grande que la fenêtre principale.
+    const ImVec2 work = ImGui::GetMainViewport()->WorkSize;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(work.x - 16, work.y - 16));
     if (!ImGui::Begin("Guide de démarrage", &showGuide_, ImGuiWindowFlags_NoDocking)) {
         ImGui::End();
         return;
@@ -892,7 +895,13 @@ void App::drawGuideWindow() {
     guideSection_ = std::clamp(guideSection_, 0, (int)secs.size() - 1);
 
     // --- Sommaire, par groupes ---
-    ImGui::BeginChild("##toc", ImVec2(fs * 16, 0), ImGuiChildFlags_Borders);
+    // Assez large pour le plus long titre ; en fenêtre étroite il se raccourcit au profit du texte.
+    float tocW = fs * 16;
+    for (const GuideSection& g : secs)
+        tocW = std::max(tocW, ImGui::CalcTextSize((std::string("◆ ") + g.title).c_str()).x +
+                                  ImGui::GetStyle().WindowPadding.x * 2 + ImGui::GetStyle().ScrollbarSize);
+    tocW = std::min(tocW, ImGui::GetContentRegionAvail().x * 0.36f);
+    ImGui::BeginChild("##toc", ImVec2(tocW, 0), ImGuiChildFlags_Borders);
     const char* lastGroup = "";
     for (int i = 0; i < (int)secs.size(); ++i) {
         if (std::string(secs[i].group) != lastGroup) {
@@ -906,9 +915,12 @@ void App::drawGuideWindow() {
         }
         bool isConcept = std::string(secs[i].group) == "Comprendre et bien utiliser";
         std::string label = std::string(isConcept ? "◆ " : "   ") + secs[i].title;
-        if (ImGui::Selectable(label.c_str(), guideSection_ == i)) guideSection_ = i;
-        if (isConcept && ImGui::IsItemHovered())
-            ImGui::SetTooltip("Pourquoi et quand utiliser cette fonctionnalité");
+        const std::string fit = ui::fitText(label, ImGui::GetContentRegionAvail().x);
+        if (ImGui::Selectable((fit + "###toc" + std::to_string(i)).c_str(), guideSection_ == i)) guideSection_ = i;
+        if ((isConcept || fit != label) && ImGui::IsItemHovered()) {
+            if (fit != label) ImGui::SetTooltip("%s", secs[i].title);
+            else ImGui::SetTooltip("Pourquoi et quand utiliser cette fonctionnalité");
+        }
     }
     ImGui::Separator();
     ImGui::TextDisabled("Essayer :");
@@ -944,9 +956,11 @@ void App::drawGuideWindow() {
     // Actions contextuelles : passer de l'explication à la pratique
     ImGui::Dummy(ImVec2(0, 8));
     std::string t = s.title;
+    bool firstAction = true;
     auto action = [&](const char* label, auto fn) {
+        if (!firstAction) ui::sameLineIfFits(ui::buttonWidth(label));
+        firstAction = false;
         if (ImGui::Button(label)) fn();
-        ImGui::SameLine();
     };
     auto openConfig = [&](int tab) {
         showConfig_ = true;
@@ -1001,7 +1015,6 @@ void App::drawGuideWindow() {
         action("Journal du CLI", [&] { showLog_ = true; });
         action("Accueil et réinitialisation", [&] { openConfig(5); });
     }
-    ImGui::NewLine();
     ImGui::EndChild();
     // Navigation
     ImGui::BeginDisabled(guideSection_ == 0);

@@ -2,6 +2,7 @@
 // orchestrateur, conversation, fichiers), l'explorateur du dossier de travail, les fichiers de référence,
 // l'inspecteur (notes, synthèses, récaps) et l'import des sessions de Claude Code.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 #include <imgui.h>
@@ -60,7 +61,11 @@ void legendRow(ui::Icon ic, const char* title, const char* text) {
     ImGui::SameLine();
     ImGui::TextUnformatted(title);
     ImGui::SameLine();
+    // La légende ne dépasse pas une fenêtre étroite : la description passe à la ligne.
+    const float em = ImGui::GetFontSize();
+    ImGui::PushTextWrapPos(std::min(em * 40, ImGui::GetIO().DisplaySize.x - em * 4));
     ImGui::TextDisabled("— %s", text);
+    ImGui::PopTextWrapPos();
 }
 
 }  // namespace
@@ -85,6 +90,34 @@ bool App::isBrainConversation(const ws::Folder* f, const ws::ConversationMeta& m
     if (isOrchBrain(m.id)) return true;
     return f && f->isProject && m.title == "Orchestrateur" && projectOrchestrated(f);
 }
+
+namespace {
+
+float textW(const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; }
+float badgeW(const std::string& t) { return textW(t) + 12; }  // marge intérieure de ui::badge
+
+// Place du libellé d'une ligne d'arbre : après la flèche et l'icône (voir ui::iconTreeNode), moins `tail`.
+float treeLabelRoom(float tail) {
+    const float pad = std::ceil(ImGui::GetFontSize() * 1.3f / std::max(1.0f, textW(" "))) * textW(" ");
+    return ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() - pad - tail;
+}
+
+// Nom raccourci par « … » s'il le faut (le nom complet est dans l'infobulle de la ligne) ; `suffix` reste entier.
+std::string treeLabel(const std::string& name, const std::string& suffix, float tail) {
+    return ui::fitText(name, treeLabelRoom(tail + textW(suffix))) + suffix;
+}
+
+// À la suite de la ligne si `w` y tient, sinon dessous. La place est mesurée sans laisser le curseur dépasser du
+// panneau (un SameLine suivi d'un NewLine élargissait le contenu).
+bool sameLineIfRoom(float w) {
+    const ImVec2 below = ImGui::GetCursorScreenPos();
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x >= w) return true;
+    ImGui::SetCursorScreenPos(below);
+    return false;
+}
+
+}  // namespace
 
 void App::drawIconLegend() {
     ImGui::TextUnformatted("Que représentent les icônes ?");
@@ -225,13 +258,13 @@ void App::drawProjectsBody() {
             for (auto& c : f->conversations)
                 if (util::containsInsensitive(c.title, treeFilter_) || util::containsInsensitive(c.recap, treeFilter_)) {
                     drawConversationItem(f, c);
-                    ImGui::SameLine();
+                    sameLineIfRoom(textW(f->displayPath()));
                     ImGui::TextDisabled("%s", f->displayPath().c_str());
                 }
             for (auto& file : f->files)
                 if (util::containsInsensitive(util::pathToUtf8(file.filename()), treeFilter_)) {
                     drawFileItem(util::pathToUtf8(file), f);
-                    ImGui::SameLine();
+                    sameLineIfRoom(textW(f->displayPath()));
                     ImGui::TextDisabled("%s", f->displayPath().c_str());
                 }
             for (auto& ch : f->children) search(ch.get());
@@ -284,7 +317,7 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
     const bool chained = sessions > 1;
     const bool current = chained && session == sessions;
     const bool relayed = chained && !current;
-    std::string label = std::string(m.pinned ? "★ " : "") + (labelIn.empty() ? m.title : labelIn);
+    const std::string name = std::string(m.pinned ? "★ " : "") + (labelIn.empty() ? m.title : labelIn);
     bool selected = selectedConv_ == m.id && selectedFile_.empty();
     ImGuiTreeNodeFlags fl = ImGuiTreeNodeFlags_SpanAvailWidth;
     if (current) fl |= ImGuiTreeNodeFlags_OpenOnArrow;
@@ -293,6 +326,19 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
     if (isOpen) ImGui::PushStyleColor(ImGuiCol_Text, pal.accent);
     else if (relayed) ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
     ui::Icon ic = relayed ? ui::Icon::History : brain ? ui::Icon::Orchestrator : ui::Icon::Chat;
+    // Fin de ligne : état puis nombre de sessions. Sa place est réservée avant de raccourcir le titre.
+    const bool summarised = relayed && m.status == "done";
+    const std::string note = summarised ? util::humanDate(m.updated) + " · résumée" : std::string();
+    const std::string count = current ? std::to_string(sessions) + " sessions" : std::string();
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    float tail = 0;
+    if (summarised) tail += gap + textW(note);
+    else if (!m.status.empty()) tail += gap + badgeW(ws::statusLabel(m.status));
+    if (current) tail += gap + textW(count);
+    // Trop étroit : le titre garde une dizaine de caractères et la fin de ligne passe dessous.
+    const float keep = ImGui::GetFontSize() * 6;
+    if (treeLabelRoom(tail) < std::min(keep, textW(name))) tail = 0;
+    const std::string label = treeLabel(name, "", tail);
     bool nodeOpen = ui::iconTreeNode("##conv", fl, ic, label.c_str(), 0, busy ? 1.0f : 0.0f);
     if (isOpen || relayed) ImGui::PopStyleColor();
     if (!current) nodeOpen = false;
@@ -345,11 +391,11 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
         ImGui::EndDragDropSource();
     }
     ImGui::OpenPopupOnItemClick("##convctx");
-    if (relayed && m.status == "done") {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s · résumée", util::humanDate(m.updated).c_str());
+    if (summarised) {
+        sameLineIfRoom(textW(note));
+        ImGui::TextDisabled("%s", note.c_str());
     } else if (!m.status.empty()) {
-        ImGui::SameLine();
+        sameLineIfRoom(badgeW(ws::statusLabel(m.status)));
         ui::badge(ws::statusLabel(m.status), statusColor(m.status));
         if (optPanel_ == "projets:clic") {  // cible du clic simulé (scriptProjectsClick)
             ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -357,8 +403,8 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
         }
     }
     if (current) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%d sessions", sessions);
+        sameLineIfRoom(textW(count));
+        ImGui::TextDisabled("%s", count.c_str());
     }
     if (ImGui::BeginPopup("##convctx")) {
         if (ImGui::MenuItem("Ouvrir / reprendre")) openConversation(m.id);
@@ -494,7 +540,8 @@ void App::drawOrchestratorNode(ws::Folder* project) {
     ImGuiTreeNodeFlags fl = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen;
     if (!brainId.empty() && selectedConv_ == brainId && selectedFile_.empty()) fl |= ImGuiTreeNodeFlags_Selected;
     ImGui::PushFont(fontBold, 0.0f);
-    bool open = ui::iconTreeNode("##orch", fl, ui::Icon::Orchestrator, "Orchestrateur", 0, active ? 1.0f : 0.0f);
+    bool open = ui::iconTreeNode("##orch", fl, ui::Icon::Orchestrator, treeLabel("Orchestrateur", "", 0).c_str(), 0,
+                                 active ? 1.0f : 0.0f);
     ImGui::PopFont();
     if (ImGui::IsItemClicked() && !brainId.empty()) {
         selectedConv_ = brainId;
@@ -524,14 +571,13 @@ void App::drawOrchestratorNode(ws::Folder* project) {
     ImGui::OpenPopupOnItemClick("##orchctx");  // sur la ligne, avant le badge
     // Rien ne sort du panneau : la pastille passe dessous s'il le faut, le nombre d'agents (déjà dans
     // l'infobulle) ne s'affiche que s'il tient en entier.
-    ImGui::SameLine();
-    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(word).x + 12) ImGui::NewLine();
+    sameLineIfRoom(badgeW(word));
     ui::badge(word, stateCol);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", state);
     const std::string team = std::to_string(agents) + (agents > 1 ? " agents" : " agent");
-    ImGui::SameLine();
-    if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize(team.c_str()).x) ImGui::TextDisabled("%s", team.c_str());
-    else ImGui::NewLine();
+    const ImVec2 next = ImGui::GetCursorScreenPos();
+    if (sameLineIfRoom(textW(team))) ImGui::TextDisabled("%s", team.c_str());
+    else ImGui::SetCursorScreenPos(next), ImGui::Dummy(ImVec2(0, 0));
     if (ImGui::BeginPopup("##orchctx")) {
         if (ImGui::MenuItem("Ouvrir la page Orchestrateur")) openProjectOrchestrator(project);
         if (ImGui::MenuItem("Ouvrir sa discussion", nullptr, false, !brainId.empty())) {
@@ -552,7 +598,11 @@ void App::drawOrchestratorNode(ws::Folder* project) {
     }
     if (open) {
         if (project->agents().empty())
-            ImGui::TextDisabled("Pas encore d'agent : l'orchestrateur en proposera au lancement.");
+            {
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
+            ImGui::TextWrapped("Pas encore d'agent : l'orchestrateur en proposera au lancement.");
+            ImGui::PopStyleColor();
+        }
         for (size_t i = 0; i < project->children.size(); ++i)
             if (!project->children[i]->archive) drawFolderNode(project->children[i].get());
         // Sa propre discussion (sessions regroupées), après l'équipe
@@ -593,7 +643,7 @@ void App::drawFileItem(const std::string& path, ws::Folder* owner) {
     ImGui::PushID(path.c_str());
     ImGuiTreeNodeFlags fl = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
     if (selectedFile_ == path) fl |= ImGuiTreeNodeFlags_Selected;
-    ui::iconTreeNode("##file", fl, ic, name.c_str());
+    ui::iconTreeNode("##file", fl, ic, treeLabel(name, "", 0).c_str());
     if (owner) {
         ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         dropZones_.push_back({a.x, a.y, b.x, b.y, util::pathToUtf8(owner->path)});
@@ -669,7 +719,8 @@ void App::drawDirListing(const std::string& dir, int depth) {
             bool open = ImGui::GetStateStorage()->GetInt(ImGui::GetID("##d"), 0) != 0;
             bool o = ui::iconTreeNode("##d", ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick |
                                                   ImGuiTreeNodeFlags_SpanAvailWidth,
-                                      open ? ui::Icon::FolderOpen : ui::Icon::Folder, e.name.c_str());
+                                      open ? ui::Icon::FolderOpen : ui::Icon::Folder, treeLabel(e.name, "", 0).c_str());
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", e.name.c_str());
             if (ImGui::BeginPopupContextItem("##dirctx")) {
                 OpenConversation* oc = active();
                 if (ImGui::MenuItem("Afficher dans l'Explorateur")) util::openInShell(e.path);
@@ -709,7 +760,7 @@ void App::drawWorkDirNode(ws::Folder* project) {
     ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
     bool open = ui::iconTreeNode("##wd", ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick |
                                              ImGuiTreeNodeFlags_SpanAvailWidth,
-                                 ui::Icon::WorkDir, label.c_str());
+                                 ui::Icon::WorkDir, treeLabel(label, "", 0).c_str());
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
         ImGui::SetTooltip("%s\n%s\nClic droit sur un fichier : le joindre à la conversation.", cwd.c_str(),
@@ -774,7 +825,6 @@ void App::drawFolderNode(ws::Folder* f) {
     if (f->isProject || (!agent && f->parent && f->parent->isProject)) fl |= ImGuiTreeNodeFlags_DefaultOpen;
     int total = f->totalConversations();
     int discussions = ws::countDiscussions(*f);
-    std::string label = f->name + (discussions && !agent ? "  (" + std::to_string(discussions) + ")" : "");
     const bool agentLive = agent && orchEngine(util::pathToUtf8(f->parent->path));  // agent d'un projet dont l'orchestration est chargée
     AgentView av;
     if (agentLive) av = agentView(f->name);
@@ -784,6 +834,11 @@ void App::drawFolderNode(ws::Folder* f) {
     ui::Icon ic = f->isProject ? ui::Icon::Project : agent ? ui::Icon::Agent : wasOpen ? ui::Icon::FolderOpen : ui::Icon::Folder;
     if (f->isProject) ImGui::PushFont(fontBold, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, f->isProject ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+    // Le nombre et l'état de l'agent restent entiers : c'est le nom qui se raccourcit.
+    const std::string suffix = discussions && !agent ? "  (" + std::to_string(discussions) + ")" : "";
+    float tail = agentLive && av.task ? ImGui::GetStyle().ItemSpacing.x + badgeW(av.label) : 0;
+    if (treeLabelRoom(tail) < std::min(ImGui::GetFontSize() * 6, textW(f->name))) tail = 0;  // l'état passe dessous
+    const std::string label = treeLabel(f->name, suffix, tail);
     bool open = ui::iconTreeNode("##folder", fl, ic, label.c_str(), 0, agentWorking ? 1.0f : 0.0f);
     ImGui::PopStyleColor();
     if (f->isProject) ImGui::PopFont();
@@ -845,7 +900,7 @@ void App::drawFolderNode(ws::Folder* f) {
         // Statut de l'agent : celui de sa tâche, quand l'orchestrateur du projet est chargé (le statut enregistré dans
         // la conversation, « En cours », resterait affiché une fois l'orchestration finie)
         if (agentLive && av.task) {
-            ImGui::SameLine();
+            sameLineIfRoom(badgeW(av.label));
             ui::badge(av.label.c_str(), av.color);
         }
     }
@@ -1306,15 +1361,24 @@ void App::drawNewProjectPopup() {
         npName_.clear();
         npCwd_.clear();
     }
-    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34, 0), ImGuiCond_Appearing);
+    const float em = ImGui::GetFontSize();
+    const char* intro = "Un projet = un dossier de fichiers pour Claude, découpé en thèmes qui regroupent vos échanges.";
+    // Fenêtre étroite : la boîte garde une marge, le texte passe à la ligne et les boutons dessous.
+    const float maxW = ImGui::GetIO().DisplaySize.x - em * 2;
+    const bool narrow = ImGui::CalcTextSize(intro).x + ImGui::GetStyle().WindowPadding.x * 2 > maxW;
+    if (narrow) ImGui::SetNextWindowSizeConstraints(ImVec2(maxW, 0), ImVec2(maxW, FLT_MAX));
+    ImGui::SetNextWindowSize(ImVec2(em * 34, 0), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal("Nouveau projet", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextDisabled("Un projet = un dossier de fichiers pour Claude, découpé en thèmes qui regroupent vos échanges.");
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    if (narrow) ImGui::TextWrapped("%s", intro);
+    else ImGui::TextUnformatted(intro);
+    ImGui::PopStyleColor();
     // Type de projet : il règle les thèmes proposés et la façon de travailler de Claude
     {
         claude::ProjectKind cur = claude::projectKindFromId(npKind_);
         ui::icon(ui::projectKindIcon(cur));
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+        ImGui::SetNextItemWidth(narrow ? ui::fitItemWidth(em * 22, "Type") : em * 22);
         if (ImGui::BeginCombo("Type", claude::projectKindInfo(cur).label)) {
             for (claude::ProjectKind k : claude::allProjectKinds()) {
                 if (k == claude::ProjectKind::Question) continue;
@@ -1334,18 +1398,26 @@ void App::drawNewProjectPopup() {
     ImGui::InputTextWithHint("Nom", npCode ? "ex. Platformer2D" : "ex. Étude de marché 2026", &npName_);
     std::string autoDir = util::pathToUtf8(util::documentsDir() / "Projets" /
                                            util::pathFromUtf8(util::sanitizeFileName(util::trim(npName_).empty() ? "Nouveau projet" : util::trim(npName_))));
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+    ImGui::SetNextItemWidth(narrow ? ui::fitItemWidth(em * 22) : em * 22);
     ImGui::InputTextWithHint("##cwd", npCode ? "C:\\Dev\\MonProjet — vide : créé dans Documents\\Projets"
                                              : "Vide : un dossier est créé dans Documents\\Projets",
                              &npCwd_);
-    ImGui::SameLine();
+    if (narrow) ui::sameLineIfFits(ui::buttonWidth("Parcourir…"));
+    else ImGui::SameLine();
     if (ImGui::Button("Parcourir…")) openFolderDialog([this](const std::string& p) {
         npCwd_ = p;
         if (npName_.empty()) npName_ = util::pathToUtf8(util::pathFromUtf8(p).filename());
     });
-    ImGui::SameLine();
-    ImGui::TextUnformatted(npCode ? "Dossier de travail" : "Dossier du projet");
-    if (npCwd_.empty()) ImGui::TextDisabled("Sera créé : %s", autoDir.c_str());
+    const char* cwdLabel = npCode ? "Dossier de travail" : "Dossier du projet";
+    if (narrow) ui::sameLineIfFits(ImGui::CalcTextSize(cwdLabel).x);
+    else ImGui::SameLine();
+    ImGui::TextUnformatted(cwdLabel);
+    if (npCwd_.empty()) {  // chemin long : raccourci, en entier dans l'infobulle
+        const std::string full = "Sera créé : " + autoDir;
+        const std::string shown = ui::fitText(full, narrow ? ImGui::GetContentRegionAvail().x : maxW - em * 2);
+        ImGui::TextDisabled("%s", shown.c_str());
+        if (shown != full && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", autoDir.c_str());
+    }
     if (!settings_.recentCwds.empty() && ImGui::BeginCombo("Récents", "Choisir un dossier récent…")) {
         for (auto& c : settings_.recentCwds)
             if (ImGui::Selectable(c.c_str())) {

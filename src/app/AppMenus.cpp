@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -16,6 +17,11 @@
 #include "util/Strings.h"
 
 namespace app {
+
+namespace {
+bool gVersionButtonOnly = false;  // barre de menus trop étroite : le bouton de version seul
+float versionButtonWidth(const version::Suivi* v, bool waiting);
+}  // namespace
 
 void App::drawMenuBar() {
     OpenConversation* oc = active();
@@ -39,8 +45,12 @@ void App::drawMenuBar() {
     const float spx = ImGui::GetStyle().ItemSpacing.x;
     float need = ImGui::GetCursorPosX() + windowControlsWidth() + ImGui::GetFontSize() * 5;  // espace, jauge, signaux
     for (const char* m : {"Fichier", "Session", "Affichage", "Aide"}) need += ImGui::CalcTextSize(m).x + spx * 2;
+    // Largeur réelle des pages à l'image précédente (leurs signaux ● et ⚠ l'élargissent).
+    static float pagesW = 0;
+    float pagesNeed = 0;
     for (const char* p : {"Cockpit", "Tableau de bord", "Orchestrateur", "Designer", "Comptes"})
-        need += ImGui::CalcTextSize(p).x + ImGui::GetStyle().FramePadding.x * 2 + spx;
+        pagesNeed += ImGui::CalcTextSize(p).x + ImGui::GetStyle().FramePadding.x * 2 + spx;
+    need += std::max(pagesNeed, pagesW);
     // Nouvelle version : libellé long si la place le permet, sinon le bouton seul.
     const float shortV = versionItemWidth(true), longV = versionItemWidth(false);
     const float gapV = shortV > 0 ? ImGui::GetFontSize() : 0;
@@ -50,8 +60,7 @@ void App::drawMenuBar() {
         for (const char* m : {"Fichier", "Session", "Affichage", "Aide"}) taken -= ImGui::CalcTextSize(m).x + spx * 2;
         taken += ImGui::CalcTextSize("≡").x + spx * 2;
     }
-    const bool shortVersion = taken + longV > ImGui::GetWindowWidth();
-    const float versionW = shortVersion ? shortV : longV;
+    bool shortVersion = taken + longV > ImGui::GetWindowWidth();
     const bool burger = compact && ImGui::BeginMenu("≡###burger");
     if (compact) {
         ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -177,15 +186,17 @@ void App::drawMenuBar() {
     }
     if (burger) ImGui::EndMenu();
     }
+    const float pagesFrom = ImGui::GetCursorPosX();
     drawPageSwitch();
+    pagesW = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x - pagesFrom;
     const float dragFrom = ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x;
     const float controlsW = windowControlsWidth();
 
     // À droite : choix de la facturation (cockpit, quand une clé API existe) + rappel de l'usage
     // (session de 5 h avec l'abonnement, crédit / dépenses avec la clé API).
     const float lhR = ImGui::GetTextLineHeight();
-    const bool showSwitch = page_ == 0 && billingSwitchVisible();
-    const float gapR = ImGui::GetFontSize();
+    bool showSwitch = page_ == 0 && billingSwitchVisible();
+    float gapR = ImGui::GetFontSize();
     float ringW = 0;
     const claude::RateWindow* fiveW = apiBilling() ? nullptr : usage_.find("five_hour");
     char fiveBuf[32] = "";
@@ -195,18 +206,43 @@ void App::drawMenuBar() {
         std::snprintf(fiveBuf, sizeof fiveBuf, "%d %%", (int)(fiveW->current(util::nowUnix()) * 100 + 0.5));
         ringW = narrow() ? lhR : lhR + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(fiveBuf).x;
     }
-    const float usageW = ringW + (showSwitch ? billingSwitchWidth() + (ringW > 0 ? gapR : 0) : 0);
-    const float rightW = usageW + (versionW > 0 ? versionW + (usageW > 0 ? gapR : 0) : 0);
+    // Ce qui ne tient pas cède la place, le moins utile d'abord ; le bouton de version reste entier.
+    float versionW = shortVersion ? shortV : longV;
+    bool ringText = !narrow(), showRing = true, versionText = true;
+    const float room = ImGui::GetWindowWidth() - controlsW - ImGui::GetStyle().WindowPadding.x - 6 -
+                       ImGui::GetCursorPosX() - spx;
+    auto usageWidth = [&] {
+        const float r = showRing ? ringW : 0;
+        return r + (showSwitch ? billingSwitchWidth() + (r > 0 ? gapR : 0) : 0);
+    };
+    auto rightWidth = [&] {
+        const float u = usageWidth();
+        return u + (versionW > 0 ? versionW + (u > 0 ? gapR : 0) : 0);
+    };
+    if (rightWidth() > room && versionW > 0 && !shortVersion) shortVersion = true, versionW = shortV;
+    if (rightWidth() > room && ringText && fiveW) ringText = false, ringW = lhR;
+    if (rightWidth() > room) gapR = spx;
+    if (rightWidth() > room) showSwitch = false;  // reste dans Configuration
+    if (rightWidth() > room) showRing = false;
+    if (rightWidth() > room && versionW > 0) {
+        const float button = versionButtonWidth(version_.get(), versionWait_.active);
+        if (button > 0) versionText = false, versionW = button;
+    }
+    const float usageW = usageWidth();
+    const float rightW = rightWidth();
     float dragTo = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - controlsW;
     if (rightW > 0) {
-        const float x = std::max(ImGui::GetCursorPosX() + gapR,
+        float x = std::max(ImGui::GetCursorPosX() + spx,
                                  ImGui::GetWindowWidth() - controlsW - rightW - ImGui::GetStyle().WindowPadding.x - 6);
+        // Au plus juste : la marge de droite se réduit plutôt que de couper le bouton.
+        x = std::min(x, ImGui::GetWindowWidth() - controlsW - rightW - ImGui::GetStyle().WindowPadding.x - 1);
         ImGui::SameLine(x);
         dragTo = ImGui::GetWindowPos().x + x - gapR * 0.5f;
     }
     titleDrag_[1][0] = dragFrom;
     titleDrag_[1][1] = std::max(dragFrom, dragTo);
     if (versionW > 0) {
+        gVersionButtonOnly = !versionText;
         drawVersionItem(shortVersion);
         if (usageW > 0) ImGui::SameLine(0, gapR);
     }
@@ -214,15 +250,15 @@ void App::drawMenuBar() {
         drawBillingSwitch();
         if (ringW > 0) ImGui::SameLine(0, gapR);
     }
-    if (apiBilling()) drawApiMenuRing();
-    if (auto* w = fiveW) {
+    if (apiBilling() && showRing) drawApiMenuRing();
+    if (auto* w = showRing ? fiveW : nullptr) {
         const double used = w->current(util::nowUnix());
         // Mini anneau + pourcentage, à la manière d'un indicateur de barre d'état (clic : panneau Usage)
         const char* buf = fiveBuf;
         float lh = lhR;
         ImGui::BeginGroup();
         ui::miniRing((float)used, lh * 0.9f, "##mb5h");
-        if (!narrow()) {
+        if (ringText) {
             ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
             ImGui::TextUnformatted(buf);
         }
@@ -322,6 +358,11 @@ VersionItem versionItem(const version::Suivi* v, bool waiting, bool shortForm) {
     }
     return it;
 }
+
+float versionButtonWidth(const version::Suivi* v, bool waiting) {
+    const VersionItem it = versionItem(v, waiting, true);
+    return it.button ? ImGui::CalcTextSize(it.button).x + ImGui::GetStyle().FramePadding.x * 2 : 0;
+}
 }  // namespace
 
 float App::versionItemWidth(bool shortForm) const {
@@ -334,7 +375,8 @@ float App::versionItemWidth(bool shortForm) const {
 }
 
 void App::drawVersionItem(bool shortForm) {
-    const VersionItem it = versionItem(version_.get(), versionWait_.active, shortForm);
+    VersionItem it = versionItem(version_.get(), versionWait_.active, shortForm);
+    if (gVersionButtonOnly && it.button) it.text.clear();  // le détail reste dans l'infobulle
     const auto& pal = ui::palette();
     ImGui::BeginGroup();
     if (!it.text.empty()) {
@@ -527,38 +569,50 @@ void App::drawStatusBar() {
         ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
         statusBarRect_[0] = p.x, statusBarRect_[1] = p.y, statusBarRect_[2] = p.x + sz.x, statusBarRect_[3] = p.y + sz.y;
         if (ImGui::BeginMenuBar()) {
+            // Les éléments sont préparés puis dessinés : quand la place manque, le moins utile (`drop` le plus grand)
+            // disparaît d'abord. « Non connecté » et l'orchestration (drop 0) restent, raccourcis s'il le faut.
+            struct Item {
+                int group, drop;
+                float w;
+                std::function<void()> draw;
+                bool shown = true;
+            };
+            std::vector<Item> items;
+            auto width = [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; };
+            auto text = [&](int group, int drop, const std::string& t, ImVec4 col) {
+                items.push_back({group, drop, width(t), [t, col] { ImGui::TextColored(col, "%s", t.c_str()); }});
+            };
+            const ImVec4 fg = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+            const ImVec4 grey = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
             OpenConversation* oc = active();
             if (oc) {
                 auto& s = *oc->session;
                 ImVec4 c = s.state == claude::SessionState::Busy ? pal.warn
                            : s.state == claude::SessionState::Idle ? pal.ok
                                                                    : pal.dim;
-                ImGui::TextColored(c, "●");
-                ImGui::TextUnformatted(claude::stateLabel(s.state));
+                text(0, 20, "●", c);
+                text(0, 20, claude::stateLabel(s.state), fg);
                 if (s.state == claude::SessionState::Busy) {
-                    ImGui::TextDisabled("%s", util::humanDuration((int64_t)(now_ - s.turnStartTime)).c_str());
-                    if (!s.statusText.empty()) ImGui::TextDisabled("%s", util::truncateUtf8(s.statusText, 50).c_str());
+                    text(0, 70, util::humanDuration((int64_t)(now_ - s.turnStartTime)), grey);
+                    if (!s.statusText.empty()) text(0, 80, util::truncateUtf8(s.statusText, 50), grey);
                 }
-                ImGui::Separator();
                 // En clair et en français : « Sonnet 5.5 · effort moyen · mode auto »
-                std::string model = claude::modelDisplayName(!s.activeModel.empty() ? s.activeModel : s.config.model);
-                ImGui::TextUnformatted(model.c_str());
+                text(1, 40, claude::modelDisplayName(!s.activeModel.empty() ? s.activeModel : s.config.model), fg);
                 for (auto& c : claude::effortChoices())
-                    if (!s.config.effort.empty() && c.value == s.config.effort) ImGui::TextDisabled("réflexion %s", util::toLower(c.label).c_str());
+                    if (!s.config.effort.empty() && c.value == s.config.effort)
+                        text(1, 55, "réflexion " + util::toLower(c.label), grey);
                 for (auto& c : claude::permissionModeChoices())
-                    if (c.value == s.config.permissionMode) ImGui::TextDisabled("mode %s", util::toLower(c.label).c_str());
-                ImGui::Separator();
+                    if (c.value == s.config.permissionMode) text(1, 60, "mode " + util::toLower(c.label), grey);
                 if (s.stats.contextWindow > 0)
-                    ImGui::TextDisabled("contexte %d %%", (int)(100.0 * s.stats.contextTokens / s.stats.contextWindow));
-                ImGui::TextDisabled("%s", util::formatUsd(s.stats.costUsd).c_str());
-                if (s.restartPending) ImGui::TextColored(pal.warn, "redémarrage en attente");
+                    text(2, 50,
+                         "contexte " + std::to_string((int)(100.0 * s.stats.contextTokens / s.stats.contextWindow)) + " %",
+                         grey);
+                text(2, 65, util::formatUsd(s.stats.costUsd), grey);
+                if (s.restartPending) text(2, 30, "redémarrage en attente", pal.warn);
             } else {
-                ImGui::TextDisabled("Aucune conversation ouverte");
+                text(0, 20, "Aucune conversation ouverte", grey);
             }
-            if (!jobs_.empty()) {
-                ImGui::Separator();
-                ImGui::TextColored(pal.accent, "%d tâche(s) de fond", (int)jobs_.size());
-            }
+            if (!jobs_.empty()) text(3, 45, std::to_string(jobs_.size()) + " tâche(s) de fond", pal.accent);
             // Orchestration en cours : un clic ouvre sa fenêtre ; une question clignote. À plusieurs actives, leur
             // nombre seulement.
             const auto& runs = orchList();
@@ -570,55 +624,135 @@ void App::drawStatusBar() {
                     break;
                 }
             const claude::Orchestrator* e = s ? orchEngine(s->id) : nullptr;
+            int orchItem = -1;
+            std::string orchLabel, orchShort;
             if (active > 1 || (e && e->state != claude::OrchState::Idle)) {
-                ImGui::Separator();
                 const bool question = e && e->state == claude::OrchState::WaitingHuman;
                 float blink = question ? 0.55f + 0.45f * (float)std::sin(now_ * 4.0) : 1.0f;
                 if (question) ui::anim::markBusy();
                 ImVec4 c = question ? pal.warn : active > 1 || e->running() ? pal.accent : pal.dim;
                 c.w *= blink;
-                std::string label;
                 if (active > 1) {
-                    label = (question ? "❓ " : "") + std::to_string(active) + " orchestrations actives";
-                } else if (question)
-                    label = "❓ L'orchestrateur vous pose une question";
-                else
-                    label = std::string("Orchestrateur : ") +
-                            (e->brainPaused() ? "en pause jusqu'à la réinitialisation" : claude::orchStateLabel(e->state)) +
-                            " · étape " + std::to_string(e->cycle);
-                ImGui::PushStyleColor(ImGuiCol_Text, c);
-                if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_None, ImGui::CalcTextSize(label.c_str()))) {
-                    if (s && question) orchShow(s->id, false);
-                    else page_ = 2;
+                    orchLabel = (question ? "❓ " : "") + std::to_string(active) + " orchestrations actives";
+                    orchShort = orchLabel;
+                } else if (question) {
+                    orchLabel = "❓ L'orchestrateur vous pose une question";
+                    orchShort = "❓ Question pour vous";
+                } else {
+                    orchShort = e->brainPaused() ? "en pause jusqu'à la réinitialisation" : claude::orchStateLabel(e->state);
+                    orchLabel = "Orchestrateur : " + orchShort + " · étape " + std::to_string(e->cycle);
                 }
-                ImGui::PopStyleColor();
-                if (active > 1 && question && ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s vous pose une question", s->name.c_str());
+                orchItem = (int)items.size();
+                items.push_back({4, 0, width(orchLabel), [this, &orchLabel, c, question, s, active] {
+                    ImGui::PushStyleColor(ImGuiCol_Text, c);
+                    if (ImGui::Selectable(orchLabel.c_str(), false, ImGuiSelectableFlags_None,
+                                          ImGui::CalcTextSize(orchLabel.c_str()))) {
+                        if (s && question) orchShow(s->id, false);
+                        else page_ = 2;
+                    }
+                    ImGui::PopStyleColor();
+                    if (active > 1 && question && ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s vous pose une question", s->name.c_str());
+                }});
             }
+            // Connexion : le badge est dessiné par drawAuthStatusBadge, sa largeur est prévue ici.
+            int authItem = -1;
+            bool authShort = false, disconnected = false;
             if (claudeExe_.empty()) {
-                ImGui::Separator();
-                ImGui::TextColored(pal.err, "Claude Code introuvable");
+                text(5, 0, "Claude Code introuvable", pal.err);
             } else {
-                drawAuthStatusBadge();
+                const int64_t now = util::nowUnix();
+                std::string badge;
+                if (loginStartedAt_ >= 0) {
+                    badge = "Connexion à Claude en cours…";
+                } else if (authProblem_ || (auth_.known && !auth_.usable(now))) {
+                    badge = "⚠ Non connecté à Claude — cliquez pour vous connecter";
+                    disconnected = true;
+                } else if (auth_.usable(now) && auth_.expiresAt > 0) {
+                    if (auth_.expiresAt - now < 3 * 86400)  // même seuil que LoginPanel
+                        badge = "Connexion Claude : expire dans " + util::humanDuration(auth_.expiresAt - now);
+                }
+                if (!badge.empty()) {
+                    authItem = (int)items.size();
+                    items.push_back({5, 0, width(badge), [this, &authShort, &pal] {
+                        if (!authShort) {
+                            drawAuthStatusBadge();
+                            return;
+                        }
+                        ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
+                        if (ImGui::Selectable("⚠ Non connecté", false, ImGuiSelectableFlags_None,
+                                              ImGui::CalcTextSize("⚠ Non connecté")))
+                            openLogin();
+                        ImGui::PopStyleColor();
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ouvre la fenêtre « Connexion à Claude »");
+                    }});
+                }
             }
             // Mode d'énergie économe : rappel discret (un clic ouvre les réglages)
             if (energyApplied_ == EnergySaver || energyApplied_ == EnergyBalanced) {
-                ImGui::Separator();
-                std::string e = std::string(energyApplied_ == EnergySaver ? "Économie d'énergie" : "Énergie : équilibré") +
-                                (onBattery_ ? " · sur batterie" : "");
-                ImGui::PushStyleColor(ImGuiCol_Text, energyApplied_ == EnergySaver ? pal.ok : pal.dim);
-                if (ImGui::Selectable(e.c_str(), false, ImGuiSelectableFlags_None, ImGui::CalcTextSize(e.c_str())))
-                    showConfig_ = true, configTab_ = 6;
-                ImGui::PopStyleColor();
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Mode d'énergie : %s\nCliquez pour le changer.", energyModeLabel(settings_.energyMode));
+                std::string label = std::string(energyApplied_ == EnergySaver ? "Économie d'énergie" : "Énergie : équilibré") +
+                                    (onBattery_ ? " · sur batterie" : "");
+                const ImVec4 col = energyApplied_ == EnergySaver ? pal.ok : pal.dim;
+                items.push_back({6, 90, width(label), [this, label, col] {
+                    ImGui::PushStyleColor(ImGuiCol_Text, col);
+                    if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_None,
+                                          ImGui::CalcTextSize(label.c_str())))
+                        showConfig_ = true, configTab_ = 6;
+                    ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Mode d'énergie : %s\nCliquez pour le changer.", energyModeLabel(settings_.energyMode));
+                }});
+            }
+
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const float room = ImGui::GetWindowWidth() - ImGui::GetCursorPosX() - ImGui::GetStyle().WindowPadding.x;
+            auto total = [&] {
+                float w = 0;
+                int group = -1;
+                for (const Item& i : items) {
+                    if (!i.shown) continue;
+                    if (group >= 0) w += spacing + (i.group != group ? 1 + spacing : 0);  // trait entre les groupes
+                    group = i.group;
+                    w += i.w;
+                }
+                return w;
+            };
+            while (total() > room) {
+                Item* worst = nullptr;
+                for (Item& i : items)
+                    if (i.shown && i.drop > 0 && (!worst || i.drop >= worst->drop)) worst = &i;
+                if (!worst) break;
+                worst->shown = false;
+            }
+            if (total() > room && orchItem >= 0) {
+                orchLabel = orchShort;
+                items[orchItem].w = width(orchLabel);
+            }
+            if (total() > room && authItem >= 0 && disconnected) {
+                authShort = true;
+                items[authItem].w = width("⚠ Non connecté");
+            }
+            if (total() > room && orchItem >= 0) {
+                orchLabel = ui::fitText(orchLabel, items[orchItem].w - (total() - room));
+                items[orchItem].w = width(orchLabel);
+            }
+            int group = -1;
+            for (int i = 0; i < (int)items.size(); ++i) {
+                if (!items[i].shown) continue;
+                // drawAuthStatusBadge trace lui-même son trait
+                if (group >= 0 && items[i].group != group && !(i == authItem && !authShort)) ImGui::Separator();
+                group = items[i].group;
+                items[i].draw();
             }
             if (settings_.showFps) {
                 char buf[96];
                 std::snprintf(buf, sizeof buf, "%.0f i/s · %.1f ms · %s", ImGui::GetIO().Framerate,
                               1000.0f / std::max(1.0f, ImGui::GetIO().Framerate), rendererName_.c_str());
-                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 10, ImGui::GetWindowWidth() - ImGui::CalcTextSize(buf).x - 16));
-                ImGui::TextDisabled("%s", buf);
+                const float x = ImGui::GetWindowWidth() - ImGui::CalcTextSize(buf).x - 16;
+                if (x >= ImGui::GetCursorPosX() + 10) {
+                    ImGui::SameLine(x);
+                    ImGui::TextDisabled("%s", buf);
+                }
             }
             ImGui::EndMenuBar();
         }

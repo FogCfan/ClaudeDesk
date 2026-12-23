@@ -248,7 +248,11 @@ void App::drawWelcome() {
     ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.8f);
     ImGui::TextColored(pal.accent, "ClaudeDesk");
     ImGui::PopFont();
-    ImGui::TextDisabled("Votre espace de travail avec Claude : questions, idées, analyses, rapports, logiciels.");
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + colW);
+    ImGui::TextUnformatted("Votre espace de travail avec Claude : questions, idées, analyses, rapports, logiciels.");
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
     ImGui::Dummy(ImVec2(0, 10));
 
     // 1. Une question, tout de suite
@@ -355,11 +359,18 @@ void App::drawWelcome() {
                 break;
             }
             ImGui::SameLine(ImGui::GetStyle().ItemSpacing.x);
+            // Titre et emplacement se raccourcissent ; la date et le nombre de messages restent entiers.
+            const float room = colW - ImGui::GetStyle().ItemSpacing.x * 2;
+            const std::string rest = "  ·  " + util::humanDate(m->updated) + "  ·  " + std::to_string(m->messages) +
+                                     (m->messages > 1 ? " messages" : " message");
+            const std::string shownTitle = ui::fitText(title, room);
+            const std::string where = ui::fitText(f->displayPath(), room - ImGui::CalcTextSize(rest.c_str()).x);
+            const bool cut = shownTitle != title || where != f->displayPath();
             ImGui::BeginGroup();
-            ImGui::TextUnformatted(title.c_str());
-            ImGui::TextDisabled("%s  ·  %s  ·  %d message%s", f->displayPath().c_str(), util::humanDate(m->updated).c_str(),
-                                m->messages, m->messages > 1 ? "s" : "");
+            ImGui::TextUnformatted(shownTitle.c_str());
+            ImGui::TextDisabled("%s%s", where.c_str(), rest.c_str());
             ImGui::EndGroup();
+            if (cut && ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", title.c_str(), f->displayPath().c_str());
             ImGui::PopID();
         }
     }
@@ -677,17 +688,22 @@ void App::drawConversation(OpenConversation& oc) {
     if (s.entries.empty()) {
         ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 2));
         ImGui::TextColored(pal.accent, "Nouvelle conversation");
-        ImGui::TextDisabled("Dossier de travail : %s", s.cwd.c_str());
+        // Tout passe à la ligne : un chemin ou une phrase ne sort pas d'une fenêtre étroite.
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::Text("Dossier de travail : %s", s.cwd.c_str());
         if (auto* f = folderOf(oc)) {
-            ImGui::TextDisabled("Rangée dans : %s", f->displayPath().c_str());
+            ImGui::Text("Rangée dans : %s", f->displayPath().c_str());
             if (oc.injectContext) {
                 std::string ctx = workspace_.buildContext(f, s.localId);
-                ImGui::TextDisabled("Mémoire du projet injectée : %s caractères (notes, synthèses et résumés du dossier).",
+                ImGui::Text("Mémoire du projet injectée : %s caractères (notes, synthèses et résumés du dossier).",
                                     util::humanTokens((int64_t)ctx.size()).c_str());
             }
         }
         ImGui::Dummy(ImVec2(0, 8));
-        ImGui::TextDisabled("Écrivez votre message en bas. Glissez-déposez des fichiers ou des images dans la fenêtre pour les joindre.");
+        ImGui::Text("Écrivez votre message en bas. Glissez-déposez des fichiers ou des images dans la fenêtre pour les joindre.");
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
     }
 
     // Indicateur d'activité
