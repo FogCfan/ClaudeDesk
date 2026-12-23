@@ -171,6 +171,7 @@ add_executable(ClaudeDesk
     src/ui/PublishCard.cpp
     src/app/Scenario.cpp
     src/app/ClickProbe.cpp
+    src/ui/OverflowProbe.cpp
     src/ui/OrchestratorPanel.cpp
     src/ui/LocalModesPanel.cpp
     src/ui/DesignerPanel.cpp
@@ -232,6 +233,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_palette.cpp
         tests/test_fit_text.cpp
         tests/test_shortcuts.cpp
+        tests/test_overflow.cpp
         tests/test_protocol.cpp
         tests/test_models.cpp
         tests/test_cli_update.cpp

@@ -1008,6 +1008,7 @@ private:
     std::string optClose_;          // test : --close interrompre|fond|sauver
     // test : --scenario <f.json> (Scenario.cpp)
     void tickScenario();
+    std::string optOverflow_;  // --debordements <fichier.json> : relevé écrit avec la capture
     std::string optScenario_;
     int scenarioStep_ = 0;
     double scenarioSince_ = -1;

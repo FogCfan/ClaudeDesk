@@ -723,7 +723,10 @@ d'événements, jamais par le système. Un clic échoue si l'élément est absen
 
 - `python3 outils/balayage_ecrans.py [--clair] [--ecrans <motifs>] [--tailles <l>x<h>,…]` : ouvre chaque valeur de
   `--panel` (lue dans le code) en mac-debug isolé, à quatre tailles ; signale les écrans figés, arrêtés ou vides (code
-  de sortie 1, images des échecs dans `_captures/balayage/`). `--liste` donne les valeurs sans rien lancer.
+  de sortie 1, images des échecs dans `_captures/balayage/`). `--liste` donne les valeurs sans rien lancer. Il signale
+  aussi ce qui est **coupé à droite** (`debordements.md`), grâce à l'option `--debordements <fichier.json>`
+  (`src/ui/OverflowProbe`) : au moment de la capture, contenu, barre de menus ou colonne de tableau dépassant de plus de
+  2 px la zone visible sans défilement horizontal ; l'élément n'est nommé qu'en Debug et s'il a un identifiant.
 
 Valeurs sans rubrique ci-dessous : `dashboard|detached|light|welcome|newproject|history|selection|shortcuts|reminder|synthesis`,
 `gfx|usage:mesure|projets`, `config[:1|:2|:3|:4|:5|:6|:7]`, `tour[<N>]`, `guide[<N>]`, `comptes:apercu`, `maj:cours`,

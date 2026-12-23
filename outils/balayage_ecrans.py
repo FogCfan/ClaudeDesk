@@ -9,7 +9,9 @@
 
 Chaque cas est une instance isolée de la version mac-debug : dossiers temporaires, faux HOME et faux `claude`
 (ceux de docs/refonte/banc-multi), pilote vidéo sans écran (écran fictif de 1024×768, à l'échelle 1 ; `--fenetre` pour le vrai). La liste des écrans est lue dans le code.
-Verdicts : ok, figé (délai dépassé), arrêt (code de sortie non nul), vide (pas d'image ou une seule couleur).
+Verdicts : ok, figé (délai dépassé), arrêt (code de sortie non nul), vide (pas d'image ou une seule couleur), coupé
+(contenu hors de la zone visible à droite, relevé par l'application : --debordements). Les coupures sont regroupées
+par fenêtre et élément ; liste complète dans _captures/balayage/debordements.md.
 Un cas en échec est rejoué une fois, seul. Code de sortie 1 s'il reste un échec.
 """
 import argparse
@@ -33,6 +35,10 @@ import versions  # noqa: E402  (image d'exemple, conversion BMP → PNG)
 
 SIZES = ["640x480", "820x600", "1100x800", "1280x800"]
 OUT = ROOT / "_captures" / "balayage"
+
+# Débordements voulus, à ne pas compter : (motif du nom de fenêtre, motif de l'élément, raison).
+EXPECTED = [
+]
 
 # Valeurs que le balayage n'ouvre pas, et pourquoi.
 SKIPPED = {
@@ -173,16 +179,63 @@ def hot_line(pid):
     return f"{source}:{line} ({function.split('(')[0]})"
 
 
+def window_name(name):
+    """Nom stable d'une fenêtre ImGui : sans les identifiants hexadécimaux que la bibliothèque y ajoute."""
+    return re.sub(r"_[0-9A-F]{8}", "", name)
+
+
+def clipped(report):
+    """Coupures relevées par l'application, débordements voulus retirés."""
+    found = json.loads(report.read_text(encoding="utf-8"))
+    for f in found:
+        f["fenetre"] = window_name(f["fenetre"])
+    return [f for f in found if not any(fnmatch.fnmatchcase(f["fenetre"], w) and fnmatch.fnmatchcase(f["element"], e)
+                                        for w, e, _ in EXPECTED)]
+
+
+def grouped(cuts):
+    """Une ligne par fenêtre, genre et élément : écrans et tailles touchés, pixels."""
+    groups = {}
+    for screen, size, found in cuts:
+        for f in found:
+            g = groups.setdefault((f["fenetre"], f["genre"], f["element"]), {"cas": {}, "px": []})
+            g["cas"][screen, size] = max(f["px"], g["cas"].get((screen, size), 0))
+            g["px"].append(f["px"])
+    return sorted(groups.items(), key=lambda kv: (-len(kv[1]["cas"]), kv[0]))
+
+
+def describe(key, g):
+    window, kind, element = key
+    screens_ = sorted({s for s, _ in g["cas"]})
+    sizes = sorted({z for _, z in g["cas"]}, key=lambda z: int(z.split("x")[0]))
+    shown = ", ".join(screens_[:4]) + (f"… (+{len(screens_) - 4})" if len(screens_) > 4 else "")
+    px = f"{min(g['px'])}" if min(g["px"]) == max(g["px"]) else f"{min(g['px'])}-{max(g['px'])}"
+    return window, kind, element or "(texte ou dessin)", px, " ".join(sizes), len(g["cas"]), shown
+
+
+def write_report(path, groups, theme, total):
+    lines = [f"# Contenu coupé à droite (thème {theme}, {total} cas)", "",
+             "| Fenêtre | Genre | Élément | px | Tailles | Cas | Écrans (détail : tailles, px) |", "|---" * 7 + "|"]
+    for key, g in groups:
+        row = list(describe(key, g))[:6]
+        by_screen = {}
+        for (screen, size), px in sorted(g["cas"].items()):
+            by_screen.setdefault(screen, []).append(f"{size} {px}")
+        row.append(" ; ".join(f"{s} ({', '.join(v)})" for s, v in by_screen.items()))
+        lines.append("| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def run(panel, size, args, diagnose=False):
     """Ouvre un écran ; rend (verdict, détail)."""
     b = setup(panel, args.clair)
     tmp = Path(b.tmp)
-    shot, log = tmp / "ecran.bmp", tmp / "journal.txt"
+    shot, log, cuts = tmp / "ecran.bmp", tmp / "journal.txt", tmp / "debordements.json"
     env = dict(b.env(), USERPROFILE=b.home, APPDATA=b.home)
     if not args.fenetre:
         env.update(SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
     base = [banc.APP, "--data-dir", b.data, "--workspace", b.ws, "--cwd", str(b.work), "--nowait", "--size", size,
-            "--after", "2", "--screenshot", str(shot)]
+            "--after", "2", "--screenshot", str(shot), "--debordements", str(cuts)]
     try:
         if "<zip>" in panel:  # l'archive à importer vient d'un export du même dossier d'essai
             archive = str(tmp / "projet.zip")
@@ -213,6 +266,10 @@ def run(panel, size, args, diagnose=False):
             verdict = "vide", "pas d'image " + tail
         elif uniform(shot):
             verdict = "vide", "image d'une seule couleur"
+        elif not cuts.exists():
+            verdict = "arrêt", "relevé des débordements absent (version mac-debug à recompiler ?)"
+        elif found := clipped(cuts):
+            verdict = "coupé", found
         else:
             verdict = "ok", ""
         keep = verdict[0] != "ok" or args.garder
@@ -263,16 +320,20 @@ def main():
     ignore = OUT.parent / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n")
-    for old in OUT.glob("*.png"):
+    for old in [*OUT.glob("*.png"), *OUT.glob("debordements.md")]:
         old.unlink()
 
     start = time.monotonic()
     print(f"{len(cases)} cas ({len(names)} écrans × {len(sizes)} tailles)", flush=True)
-    failed = []
+    failed, cuts = [], []
     with concurrent.futures.ThreadPoolExecutor(args.paralleles) as pool:
         futures = {pool.submit(run, n, s, args): (n, s) for n, s in cases}
         for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
-            if future.result()[0] != "ok":
+            verdict, detail = future.result()
+            if verdict == "coupé":  # mesure répétable : pas de rejeu
+                n, s = futures[future]
+                cuts.append((n or "accueil", s, detail))
+            elif verdict != "ok":
                 failed.append(futures[future])
             if done % 100 == 0:
                 print(f"  {done}/{len(cases)}, {len(failed)} à rejouer", flush=True)
@@ -285,6 +346,9 @@ def main():
         if verdict == "ok":
             print(f"  instable (réussi au rejeu) : {n or 'accueil'} {s}")
             continue
+        if verdict == "coupé":
+            cuts.append((n or "accueil", s, detail))
+            continue
         if verdict == "figé":
             detail = located[n] = detail or located.get(n, "")
         failures.append((n or "accueil", s, verdict, detail))
@@ -292,9 +356,15 @@ def main():
     for n, s, verdict, detail in failures:
         print(f"{verdict:6} {s:9} {n}  {detail}")
     theme = "clair" if args.clair else "sombre"
-    print(f"{len(failures)} échec(s) sur {len(cases)} cas, thème {theme}, {time.monotonic() - start:.0f} s"
-          + (f" ; images : {OUT.relative_to(ROOT)}/" if failures else ""))
-    return 1 if failures else 0
+    groups = grouped(sorted(cuts, key=lambda c: c[:2]))
+    if groups:
+        write_report(OUT / "debordements.md", groups, theme, len(cases))
+        for key, g in groups:
+            window, kind, element, px, sizes, count, shown = describe(key, g)
+            print(f"coupé  {window} [{kind}] {element} : {px} px, {count} cas, {sizes} ({shown})")
+    print(f"{len(failures)} échec(s) et {len(cuts)} cas coupé(s) ({len(groups)} défaut(s)) sur {len(cases)} cas, thème "
+          f"{theme}, {time.monotonic() - start:.0f} s" + (f" ; détail : {OUT.relative_to(ROOT)}/" if failures or cuts else ""))
+    return 1 if failures or cuts else 0
 
 
 if __name__ == "__main__":

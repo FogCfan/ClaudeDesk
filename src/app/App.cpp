@@ -1,5 +1,6 @@
 #include "app/App.h"
 #include "app/ClickProbe.h"
+#include "ui/OverflowProbe.h"
 
 #include <algorithm>
 #include <cmath>
@@ -83,6 +84,7 @@ int App::run(int argc, char** argv) {
         else if (a == "--orchestrate") optOrchestrate_ = next();
         else if (a == "--close") optClose_ = next();
         else if (a == "--scenario") optScenario_ = next();
+        else if (a == "--debordements") optOverflow_ = next();
         else if (a == "--design") optDesign_ = next();
         else if (a == "--mode") optEconomy_ = next();
         else if (a == "--target") optTarget_ = std::atof(next().c_str());
@@ -1066,6 +1068,7 @@ void App::frame() {
     if (!optScreenshot_.empty()) scriptProjectsClick();
     if (!optScreenshot_.empty()) scriptPlayer();
     if (!optScreenshot_.empty()) scriptRequestBar();
+    if (!optOverflow_.empty()) ui::overflow::watch();
     probe::feed();
     ImGui::NewFrame();
     ui::anim::newFrame(settings_.animations, settings_.animSpeed, true);
@@ -1231,6 +1234,7 @@ void App::frame() {
                 SDL_SaveBMP(surf, optScreenshot_.c_str());
                 SDL_DestroySurface(surf);
             }
+            if (!optOverflow_.empty()) ui::overflow::write(optOverflow_);
             running_ = false;
         }
     }

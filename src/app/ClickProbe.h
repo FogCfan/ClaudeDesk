@@ -4,6 +4,8 @@
 #pragma once
 #include <string>
 
+struct ImGuiWindow;
+
 namespace app::probe {
 
 #ifdef IMGUI_ENABLE_TEST_ENGINE
@@ -11,6 +13,11 @@ void name(const char* label);  // donne un libellé au dernier élément dessin�
 #else
 inline void name(const char*) {}
 #endif
+
+// Relevé des débordements (--debordements) : éléments retenus image par image, sans toucher à la souris.
+void watchItems();
+// Libellé et hauteur de l'élément de la fenêtre qui va le plus à droite au-delà de `limit` ; vide si aucun n'est nommé.
+std::string widest(const ImGuiWindow* window, float limit, float& y);
 
 void enable();  // contexte ImGui courant ; dès lors la vraie souris et le vrai clavier y sont ignorés
 bool enabled();

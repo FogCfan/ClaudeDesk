@@ -29,6 +29,7 @@ struct Item {
 };
 
 ImGuiContext* context = nullptr;
+ImGuiContext* watching = nullptr;  // éléments retenus seulement (ni clics ni clavier)
 std::vector<Item> items;  // l'image en cours, puis la dernière image complète une fois rendue
 std::deque<std::function<void(ImGuiIO&)>> pending;  // un lot d'événements par image
 int frames = 0, phase = 0, phaseFrame = 0;
@@ -110,7 +111,24 @@ void enable() {
 
 bool enabled() { return context != nullptr; }
 
+void watchItems() {
+    if (context || watching) return;
+    watching = ImGui::GetCurrentContext();
+    watching->TestEngineHookItems = true;
+}
+
+std::string widest(const ImGuiWindow* window, float limit, float& y) {
+    const Item* best = nullptr;
+    for (const Item& i : items)
+        if (i.window == window && !i.label.empty() && i.rect.Max.x > limit && (!best || i.rect.Max.x > best->rect.Max.x))
+            best = &i;
+    if (!best) return {};
+    y = best->rect.Min.y;
+    return best->label;
+}
+
 void feed() {
+    if (watching && ImGui::GetCurrentContext() == watching) items.clear();
     if (!context || ImGui::GetCurrentContext() != context) return;
     ++frames;
     items.clear();
@@ -205,6 +223,8 @@ Result key(const std::string& chord) {
 #else
 
 void enable() {}
+void watchItems() {}
+std::string widest(const ImGuiWindow*, float, float&) { return {}; }
 bool enabled() { return false; }
 void feed() {}
 void reset() {}
@@ -221,10 +241,10 @@ Result key(const std::string&) { return unavailable(); }
 #ifdef IMGUI_ENABLE_TEST_ENGINE
 // Points d'accroche déclarés par imgui_internal.h, appelés seulement si TestEngineHookItems est levé.
 void ImGuiTestEngineHook_ItemAdd(ImGuiContext* ctx, ImGuiID id, const ImRect& bb, const ImGuiLastItemData* data) {
-    if (ctx == app::probe::context && data) app::probe::add(*ctx, id, bb, data->ItemFlags);
+    if ((ctx == app::probe::context || ctx == app::probe::watching) && data) app::probe::add(*ctx, id, bb, data->ItemFlags);
 }
 void ImGuiTestEngineHook_ItemInfo(ImGuiContext* ctx, ImGuiID id, const char* label, ImGuiItemStatusFlags) {
-    if (ctx != app::probe::context || !label) return;
+    if ((ctx != app::probe::context && ctx != app::probe::watching) || !label) return;
     for (auto it = app::probe::items.rbegin(); it != app::probe::items.rend(); ++it)
         if (it->id == id) {
             it->label = label;
