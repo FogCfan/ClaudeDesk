@@ -366,32 +366,30 @@ void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>&
     for (auto& c : convs) works.push_back(std::move(c.second));
 }
 
-void App::dashReadSaved() {
-    dashSaved_.clear();
+void App::dashReadSaved(bool wait) {
     dashSavedFor_ = orchProject_;
     if (dashSince_ < 0) dashSince_ = settings_.dashSeenAt > 0 ? settings_.dashSeenAt : util::nowUnix();
+    std::vector<std::filesystem::path> files;
+    for (auto& p : workspace_.projects())
+        if (!orchEngine(util::pathToUtf8(p->path))) files.push_back(p->path / "_orchestrateur.json");
+    dashStore_.refresh(files);
+    if (wait) dashStore_.poll(true);
+    dashFillSaved();
+}
+
+void App::dashFillSaved() {
+    dashSaved_.clear();
     for (auto& p : workspace_.projects()) {
-        std::string txt;
-        if (!util::readFile(p->path / "_orchestrateur.json", txt)) continue;
-        claude::Orchestrator o;
-        try {
-            o.fromJson(nlohmann::json::parse(txt));
-        } catch (const std::exception&) {
-            continue;
-        }
+        const std::string path = util::pathToUtf8(p->path);
         DashSaved s;
-        s.path = util::pathToUtf8(p->path);
+        if (const claude::Orchestrator* e = orchEngine(path))
+            s = dashSaved(dashRecord(*e), dashSince_);
+        else if (const DashRecord* r = dashStore_.find(p->path / "_orchestrateur.json"))
+            s = dashSaved(*r, dashSince_);
+        else
+            continue;
+        s.path = path;
         s.name = p->name;
-        s.state = claude::orchStateLabel(o.state);
-        s.cycle = o.cycle;
-        s.maxCycles = o.settings.maxCycles;
-        s.waiting = o.state == claude::OrchState::WaitingHuman;
-        for (auto& e : o.log) {
-            if (e.time <= dashSince_) continue;
-            const LogOutcome out = logOutcome(e.text);
-            s.done += out == LogOutcome::Done;
-            s.failed += out == LogOutcome::Failed;
-        }
         if (s.cycle > 0 || s.waiting) dashSaved_.push_back(std::move(s));
     }
 }
@@ -409,6 +407,8 @@ void App::drawDashboard(bool detached) {
     const bool arrived = detached ? dashLastFrame_ < 0 : frameNo - dashLastFrame_ > 1;
     if (arrived || dashSavedFor_ != orchProject_) dashReadSaved();
     dashLastFrame_ = frameNo;
+    if (dashStore_.poll()) dashFillSaved();
+    if (dashStore_.busy()) ui::anim::markBusy();  // des images jusqu'à l'arrivée du résultat
 
     std::vector<DashRequest> requests;
     std::vector<DashWork> works;

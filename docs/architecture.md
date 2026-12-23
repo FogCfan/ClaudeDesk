@@ -446,6 +446,8 @@ existant » : `importAll` avec `fullOutputs`, jamais de doublon (`knownConversat
 `OrchestratorPanel` (page 2 « Orchestrateur », Ctrl+3, + `AppOrchHost`, l'adaptateur moteur ↔ conversations ; état dans
 `<projet>/_orchestrateur.json`). La discussion du cerveau est exclue des onglets (`isOrchBrain`) et rendue en cartes
 (`drawBrainEntry`) ; le tableau de bord en fait une ligne de sa liste, détail et équipe à côté (`drawDashOrchestration`) ; l'ordre et la sélection des demandes sont dans `app/DashModel` (testé sans fenêtre) ; `dashCollect` est le seul passage vers orchestrations et conversations.
+Orchestrations non chargées : `app/DashSaved` (testé) n'extrait que les champs affichés, en tâche de fond, et ne relit un fichier que si sa date ou sa taille change
+(attendu au démarrage seulement) ; ⚠ une règle de `fromJson` qui change état, étape, plafond ou journal se reporte dans `dashRecord`.
 
 ### LoginPanel — connexion à Claude
 

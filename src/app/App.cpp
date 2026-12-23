@@ -175,7 +175,7 @@ int App::run(int argc, char** argv) {
     if (optPanel_ == "projets:fichiers") showInspector_ = true;
     // Page d'ouverture ; les captures --panel et un message passé en ligne de commande gardent leur écran.
     if (optPanel_.empty() && optSend_.empty()) {
-        dashReadSaved();
+        dashReadSaved(true);
         std::vector<DashRequest> requests;
         std::vector<DashWork> works;
         dashCollect(requests, works);
@@ -310,7 +310,7 @@ int App::run(int argc, char** argv) {
     if (optPanel_.rfind("dashboard:deleguer", 0) == 0) {
         std::vector<DashRequest> requests;
         std::vector<DashWork> works;
-        dashReadSaved();
+        dashReadSaved(true);
         dashCollect(requests, works);
         openDelegateForm(false, works);
         // Captures : une mesure de quota inventée, pour que les barres s'affichent.

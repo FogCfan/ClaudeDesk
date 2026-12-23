@@ -117,6 +117,7 @@ add_library(desk_core STATIC
     src/util/DocText.cpp
     src/app/Settings.cpp
     src/app/DashModel.cpp
+    src/app/DashSaved.cpp
     src/app/OrchSettingsModel.cpp
     src/app/PaletteModel.cpp
     src/app/VersionSwitch.cpp)
@@ -229,6 +230,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_main.cpp
         tests/test_strings.cpp
         tests/test_dashboard.cpp
+        tests/test_dash_saved.cpp
         tests/test_orch_settings.cpp
         tests/test_palette.cpp
         tests/test_fit_text.cpp

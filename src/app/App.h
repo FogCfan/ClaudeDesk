@@ -27,6 +27,7 @@
 #include "claude/LocalRuntime.h"
 #include "claude/OneShot.h"
 #include "app/DashModel.h"
+#include "app/DashSaved.h"
 #include "claude/OrchRuns.h"
 #include "ui/PublishCard.h"
 #include "claude/Orchestrator.h"
@@ -90,13 +91,6 @@ struct DashWork {
     std::string name, info, state, tail;
     const char* icon = "·";
     int tone = 0;  // 0 au repos, 1 travaille, 2 attend, 3 fini, 4 erreur
-};
-
-// Orchestration lue sur disque : de quoi l'afficher sans la charger.
-struct DashSaved {
-    std::string path, name, state;
-    int cycle = 0, maxCycles = 0, done = 0, failed = 0;
-    bool waiting = false;
 };
 
 // Journal d'activité, toutes conversations confondues (tableau de bord).
@@ -412,7 +406,8 @@ private:
     std::map<std::string, PublishCardState> publishUi_;
     void demoPublish(const std::string& cas);  // --panel publier:<cas> (captures)
     void demoAuthorization();                  // --panel autorisation (captures)
-    void dashReadSaved();  // orchestrations enregistrées et nouvelles depuis le dernier passage (lu une fois)
+    void dashReadSaved(bool wait = false);  // orchestrations enregistrées, relues en tâche de fond (`wait` : attendre)
+    void dashFillSaved();                   // dashSaved_ d'après les valeurs connues
     void drawDashList(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool narrow);
     void drawDashDetail(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool detached);
     void drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& requests, bool detached);
@@ -1040,6 +1035,7 @@ private:
     int dashFilter_ = 0;           // 0 tout, 1 actifs
     DashQueue dashQueue_;
     std::string dashSearch_, dashSavedFor_ = "?";
+    app::DashSavedStore dashStore_;
     std::vector<DashSaved> dashSaved_;
     int64_t dashSince_ = -1;          // dernier passage précédent (-1 : pas encore lu)
     bool dashNewsHidden_ = false, dashFeed_ = false;
