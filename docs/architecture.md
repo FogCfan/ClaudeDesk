@@ -127,6 +127,12 @@ défaut.
   git (`workspacesConflict`, lu dans `.git` / `commondir` sans lancer git). Une pause sans travail en cours libère.
 - **Voie locale** : un seul projet à la fois en slow / ultra low.
 - L'arbitre ne change jamais un modèle, un effort ni un réglage.
+- **Session de 5 h** (2026-12-23) : `usageShare` répartit la hausse mesurée entre les équipes au travail (coût par défaut
+  des modèles ; `windowBase + windowSpent` = usage pour chacune). `sessionGrant` fixe les accords à chaque événement quand
+  au moins deux orchestrations ont une réserve ; entre deux, ils ne font que baisser. Sinon -1 : calcul normal
+  (`normalAllowance`). Une pause demandée ou une fin rend la réserve. ⚠ Accords jamais enregistrés.
+- **Plafond commun** `orchUsageCeiling` (settings.json, 0 = aucun) : le plus bas de lui et du plafond du projet, fenêtre
+  de 5 h (`pauseLimit`). Mesures d'usage demandées par les pilotes : 60 s au moins entre deux (`refreshAllowed`).
 
 ### Qualité « Excellence »
 

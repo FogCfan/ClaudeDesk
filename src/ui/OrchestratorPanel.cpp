@@ -137,15 +137,19 @@ class AppOrchHost : public claude::OrchestratorHost {
 public:
     AppOrchHost(App& a, claude::OrchRun& r) : app(a), run(r) {
         a.orchRuns_.arbiter.maxAgents = a.settings_.orchMaxAgents;
+        a.orchRuns_.arbiter.usageCeiling = a.settings_.orchUsageCeiling;
         a.orchRuns_.arbiter.members = [&a] {
             std::vector<claude::ArbiterMember> out;
             for (claude::OrchRun* x : a.orchRuns_.all()) {
                 ws::Folder* f = a.orchFolder(*x);
-                out.push_back({x->project, f ? f->name : x->project, f ? f->effectiveCwd() : std::string(), &x->engine});
+                out.push_back({x->project, f ? f->name : x->project, f ? f->effectiveCwd() : std::string(), &x->engine,
+                               [&a, x](const std::string& id) { return AppOrchHost(a, *x, Bare{}).status(id); }});
             }
             return out;
         };
     }
+    struct Bare {};  // hôte de lecture seule, sans rebrancher l'arbitre (appelé depuis celui-ci)
+    AppOrchHost(App& a, claude::OrchRun& r, Bare) : app(a), run(r) {}
     App& app;
     claude::OrchRun& run;  // l'orchestration dont c'est l'hôte
 
@@ -411,8 +415,15 @@ public:
         return who.empty() ? who : "attend la vérification de " + who;
     }
     std::string launchRefusal() override { return app.orchRuns_.arbiter.launchRefusal(run.project); }
+    double usageShare() override { return app.orchRuns_.arbiter.usageShare(run.project, now()); }
+    double sessionGrant() override { return app.orchRuns_.arbiter.sessionGrant(run.project); }
+    double commonCeiling(const std::string& window) override {
+        return window == "five_hour" ? app.settings_.orchUsageCeiling : 0.0;
+    }
     int64_t usageMeasuredAt() override { return app.usage_.lastUpdate; }
-    void refreshUsage() override { app.refreshUsage(true); }
+    void refreshUsage() override {
+        if (app.orchRuns_.arbiter.refreshAllowed(now())) app.refreshUsage(true);
+    }
     claude::CommandRunner* gitRunner() override { return app.gitRunner(); }
 
     // Rotation de contexte : récap (Haiku) de la conversation, puis nouvelle conversation dans le même dossier ;

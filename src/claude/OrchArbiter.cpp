@@ -182,4 +182,80 @@ std::string OrchArbiter::launchRefusal(const std::string& project) const {
     return {};
 }
 
+double OrchArbiter::usageShare(const std::string& project, int64_t now) {
+    const std::vector<ArbiterMember> all = photo();
+    if (all.size() < 2) return 1.0;
+    if (sharesFrame_ != frame_) {
+        sharesFrame_ = frame_;
+        shares_.clear();
+        double total = 0;
+        for (auto& m : all) {
+            const double w = m.status ? m.engine->usageWeight(m.status, now) : -1;
+            if (w >= 0) shares_[m.project] = w, total += w;
+        }
+        for (auto& [id, share] : shares_) share = total > 0 ? share / total : 1.0 / (double)shares_.size();
+    }
+    if (shares_.empty()) return 1.0;
+    auto it = shares_.find(project);
+    return it == shares_.end() ? 0.0 : it->second;
+}
+
+double OrchArbiter::sessionGrant(const std::string& project) {
+    struct Ask {
+        std::string id;
+        const Orchestrator* o;
+        double ceiling;
+    };
+    std::vector<Ask> asks;
+    std::string key = std::to_string(usageCeiling);
+    bool mine = false;
+    double top = 0, newest = 0, oldest = 1e9;  // usage actuel vu par la plus à jour et la moins à jour
+    for (auto& m : photo()) {
+        const Orchestrator& o = *m.engine;
+        if (!o.reservesSession()) continue;
+        const double ceiling = usageCeiling > 0 ? std::min(o.ceiling(), usageCeiling) : o.ceiling();
+        asks.push_back({m.project, &o, ceiling});
+        mine = mine || m.project == project;
+        top = std::max(top, ceiling);
+        newest = std::max(newest, o.windowBase + o.windowSpent);
+        oldest = std::min(oldest, o.windowBase + o.windowSpent);
+        key += "|" + m.project + ":" + std::to_string(o.windowSerial()) + ":" + std::to_string(o.settings.sessionShare) +
+               ":" + std::to_string(o.settings.budgetEnd) + ":" + std::to_string(ceiling) +
+               (o.budgetOverridden() ? ":f" : "");
+    }
+    if (asks.size() < 2) {
+        grants_.clear();
+        grantKey_.clear();
+        return -1;
+    }
+    if (!mine) return -1;
+    const bool event = key != grantKey_;
+    // Entre deux événements : la mesure la moins avancée, pour ne pas compter deux fois la consommation d'une
+    // orchestration qui n'a pas encore relevé sa part.
+    const double usage = event ? newest : oldest;
+    std::vector<double> want;
+    double sum = 0;
+    for (auto& a : asks) {
+        const double spent = a.o->windowSpent;
+        const double w = std::max(0.0, (event ? a.o->normalAllowance() : grants_[a.id]) - spent);
+        want.push_back(w);
+        sum += w;
+    }
+    const double rest = std::max(0.0, top - usage);
+    const double factor = sum > rest ? rest / sum : 1.0;
+    for (size_t i = 0; i < asks.size(); ++i) {
+        const Ask& a = asks[i];
+        const double g = a.o->windowSpent + std::min(want[i] * factor, std::max(0.0, a.ceiling - usage));
+        grants_[a.id] = event ? g : std::min(grants_[a.id], g);
+    }
+    grantKey_ = key;
+    return grants_[project];
+}
+
+bool OrchArbiter::refreshAllowed(int64_t now) {
+    if (lastRefresh_ > 0 && now - lastRefresh_ < 60) return false;
+    lastRefresh_ = now;
+    return true;
+}
+
 }  // namespace claude

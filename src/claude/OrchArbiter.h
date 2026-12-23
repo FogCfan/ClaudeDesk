@@ -1,8 +1,9 @@
 #pragma once
 // Arbitre commun à plusieurs orchestrations : places d'agents, voie locale, vérification après fusion, dossiers de
-// travail. Il répond « maintenant » ou « pas encore », et ne change jamais un modèle, un effort ou un réglage.
+// travail, session de 5 h. Il répond « maintenant » ou « pas encore », et ne change jamais un modèle, un effort ou un réglage.
 // Tout est recalculé à partir d'une photo des moteurs à chaque question (aucun compteur à tenir à jour) ; seules
-// les demandes de places et l'ordre de service sont gardés, pour l'équité.
+// les demandes de places et l'ordre de service sont gardés, pour l'équité, et les accords de session, fixés à
+// chaque événement.
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -12,6 +13,7 @@
 namespace claude {
 
 class Orchestrator;
+struct ParticipantStatus;
 
 // --- Fonctions pures -------------------------------------------------------
 struct SlotRun {
@@ -38,12 +40,14 @@ struct ArbiterMember {
     std::string name;     // nom affiché
     std::string dir;      // dossier de travail
     const Orchestrator* engine = nullptr;
+    std::function<ParticipantStatus(const std::string&)> status;  // état d'une conversation (part de l'usage)
 };
 
 class OrchArbiter {
 public:
     std::function<std::vector<ArbiterMember>()> members;  // vide : toutes les réponses sont neutres
     int maxAgents = 0;                                     // plafond commun réglé, 0 = automatique
+    double usageCeiling = 0;                               // plafond commun de la fenêtre de 5 h (0..1), 0 = aucun
 
     // Nouvelle image : une demande non renouvelée depuis l'image précédente est oubliée.
     void beginFrame() { ++frame_; }
@@ -56,6 +60,16 @@ public:
     // Raison de refuser un lancement ou une reprise (dossier ou voie locale pris par un autre), "" = permis.
     std::string launchRefusal(const std::string& project) const;
 
+    // Part de la hausse d'usage qui revient à `project` : somme 1 entre les équipes au travail, au prorata du coût par
+    // défaut de leurs modèles (à parts égales si tout est nul). Calculée une fois par image, pour toutes.
+    double usageShare(const std::string& project, int64_t now);
+    // Budget de session accordé à `project` (part de fenêtre), -1 : moins de deux à servir, calcul normal. Refait à
+    // chaque événement (départ, reprise, pause, fin, réglage de budget, nouvelle session) ; entre deux, il ne peut que
+    // baisser.
+    double sessionGrant(const std::string& project);
+    // Au moins 60 s entre deux mesures d'usage demandées par les pilotes.
+    bool refreshAllowed(int64_t now);
+
 private:
     struct Memo {
         uint64_t wantedFrame = 0;  // 0 : aucune demande
@@ -63,6 +77,10 @@ private:
     };
     std::map<std::string, Memo> memo_;
     uint64_t frame_ = 1, served_ = 0;
+    std::map<std::string, double> shares_, grants_;
+    uint64_t sharesFrame_ = 0;
+    std::string grantKey_;  // ce qui, en changeant, refait les accords
+    int64_t lastRefresh_ = 0;
 
     std::vector<ArbiterMember> photo() const { return members ? members() : std::vector<ArbiterMember>{}; }
     std::vector<SlotRun> slotRuns(const std::vector<ArbiterMember>& all) const;

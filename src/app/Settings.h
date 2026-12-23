@@ -55,6 +55,7 @@ struct Settings {
     int theme = 0;                      // 0 sombre, 1 clair, 2 crépuscule
     bool compactUi = false;             // densité compacte (marges et espacements réduits)
     int orchMaxAgents = 0;              // agents au travail, toutes orchestrations confondues (0 = automatique)
+    double orchUsageCeiling = 0;        // fenêtre de 5 h (0..1) à ne pas dépasser par les orchestrations (0 = aucun)
     bool enterSends = true;             // Entrée envoie, Maj+Entrée = nouvelle ligne
     bool showThinking = true;
     bool expandTools = false;

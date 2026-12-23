@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "app/Settings.h"
 #include "claude/OrchArbiter.h"
 #include "claude/Orchestrator.h"
 #include "util/Paths.h"
@@ -36,7 +37,9 @@ struct Host : OrchestratorHost {
         return id;
     }
     bool ensureOpen(const std::string& id) override { return convs.count(id) > 0; }
-    bool send(const std::string& id, const std::string&, const SendOptions&) override {
+    std::vector<std::string> models;  // modèle demandé à chaque envoi
+    bool send(const std::string& id, const std::string&, const SendOptions& opt) override {
+        models.push_back(opt.model);
         convs[id].busy = true;
         return true;
     }
@@ -44,9 +47,16 @@ struct Host : OrchestratorHost {
         auto it = convs.find(id);
         return it == convs.end() ? ParticipantStatus{} : it->second;
     }
-    double utilization(const std::string&) override { return 0.1; }
-    int64_t resetsAt(const std::string& w) override { return w == "five_hour" ? 5000 : 900000; }
-    bool isSubscription() override { return false; }
+    const double* usage = nullptr;  // fenêtre de 5 h du compte, commune aux deux hôtes
+    int64_t reset = 5000;
+    bool subscribed = false;
+    double common = 0;
+    double utilization(const std::string& w) override { return w == "five_hour" && usage ? *usage : 0.1; }
+    int64_t resetsAt(const std::string& w) override { return w == "five_hour" ? reset : 900000; }
+    bool isSubscription() override { return subscribed; }
+    double usageShare() override { return arbiter ? arbiter->usageShare(project, t) : 1.0; }
+    double sessionGrant() override { return arbiter ? arbiter->sessionGrant(project) : -1.0; }
+    double commonCeiling(const std::string& w) override { return w == "five_hour" ? common : 0.0; }
     int64_t now() override { return t; }
     std::string projectDir() override { return dir; }
 
@@ -96,7 +106,9 @@ void link(OrchArbiter& arb, std::vector<Side*> sides) {
     for (Side* s : sides) s->h.arbiter = &arb;
     arb.members = [sides] {
         std::vector<ArbiterMember> out;
-        for (Side* s : sides) out.push_back({s->h.project, "Projet " + s->h.project, s->h.dir, &s->o});
+        for (Side* s : sides)
+            out.push_back({s->h.project, "Projet " + s->h.project, s->h.dir, &s->o,
+                           [s](const std::string& id) { return s->h.status(id); }});
         return out;
     };
 }
@@ -122,6 +134,36 @@ void finishOne(Side& s) {
 
 SlotRun run(int held, bool wants, uint64_t servedAt = 0, int maxParallel = 3) {
     return {true, maxParallel, held, wants, servedAt};
+}
+
+// Deux orchestrations abonnées sur le même compte : usage à 30 %, plafond à 90 %.
+struct Shared {
+    double usage = 0.30;
+    OrchArbiter arb;
+    Side a{"a"}, b{"b"};
+    Shared(double shareA, double shareB) {
+        a.o.settings.sessionShare = shareA;
+        b.o.settings.sessionShare = shareB;
+        for (Side* s : {&a, &b}) {
+            s->h.subscribed = true;
+            s->h.usage = &usage;
+            s->o.settings.usagePause = 0.90;
+        }
+        arb.maxAgents = 8;  // les places ne gênent pas ces scénarios
+        link(arb, {&a, &b});
+    }
+    void step() { frame(&arb, {&a, &b}); }
+    // Les deux invariants : base + dépensé = usage mesuré.
+    void checkInvariant() const {
+        CHECK(a.o.windowBase + a.o.windowSpent == doctest::Approx(usage));
+        CHECK(b.o.windowBase + b.o.windowSpent == doctest::Approx(usage));
+    }
+};
+
+bool logged(const Orchestrator& o, const std::string& text) {
+    for (auto& l : o.log)
+        if (l.text.find(text) != std::string::npos) return true;
+    return false;
 }
 
 struct Tmp {
@@ -252,13 +294,20 @@ TEST_CASE("arbitre : un projet seul joue le même scénario avec et sans arbitre
     auto play = [](bool arbitrated) {
         OrchArbiter arb;
         Side a("a", 2);
+        double usage = 0.20;
+        a.h.subscribed = true;
+        a.h.usage = &usage;
         if (arbitrated) link(arb, {&a});
         launch(a);
         for (int i = 0; i < 40 && a.o.state != OrchState::Finished; ++i) {
             frame(arbitrated ? &arb : nullptr, {&a});
+            usage += 0.01;
+            frame(arbitrated ? &arb : nullptr, {&a});
             finishOne(a);
         }
         CHECK(a.o.state == OrchState::Finished);
+        CHECK(a.o.windowBase >= 0.20);
+        CHECK(a.o.windowSpent > 0);
         return a.o.toJson().dump(1);
     };
     const std::string without = play(false), with = play(true);
@@ -384,4 +433,195 @@ TEST_CASE("arbitre : une vérification à la fois entre deux dépôts") {
     CHECK(b.o.integ.lane("01 A").detail == "attend la vérification de Projet a");
     REQUIRE(until(a, [&] { return a.o.integ.lane("01 A").stage == AgentStage::Integrated; }));
     REQUIRE(until(b, [&] { return b.o.integ.lane("01 A").stage == AgentStage::Integrated; }));
+}
+
+TEST_CASE("session : les deux exemples chiffrés du partage") {
+    {
+        Shared x(0.5, 0.5);  // chacun demande la moitié du reste (60 %)
+        launch(x.a);
+        launch(x.b);
+        x.step();
+        CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.30));
+        CHECK(x.b.o.sessionAllowance() == doctest::Approx(0.30));
+    }
+    {
+        Shared x(1.0, 0.5);  // A demande tout (60 %), B la moitié (30 %)
+        launch(x.a);
+        x.step();
+        CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.60));  // seule : calcul normal
+        launch(x.b);
+        x.step();
+        CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.40));
+        CHECK(x.b.o.sessionAllowance() == doctest::Approx(0.20));
+        CHECK(logged(x.a.o, "Part de la session de 5 h : 40"));
+    }
+}
+
+TEST_CASE("session : parts de somme 1, base + dépensé = usage") {
+    Shared x(0.5, 0.5);
+    launch(x.a, "@@DELEGUER 01\nUn.\n@@FIN");
+    launch(x.b);
+    x.step();
+    x.step();
+    const double pa = x.arb.usageShare("a", x.a.h.t), pb = x.arb.usageShare("b", x.b.h.t);
+    CHECK(pa + pb == doctest::Approx(1.0));
+    CHECK(pa > 0);
+    CHECK(pa < pb);  // un agent contre trois
+    x.usage = 0.40;
+    x.step();
+    CHECK(x.a.o.windowSpent == doctest::Approx(0.10 * pa));
+    CHECK(x.b.o.windowSpent == doctest::Approx(0.10 * pb));
+    CHECK(x.a.o.windowSpent + x.b.o.windowSpent == doctest::Approx(0.10));
+    x.checkInvariant();
+    // Comptes gratuits : hors coût ; si tout est nul, parts égales.
+    for (auto& [id, st] : x.a.h.convs) st.freeAccount = true;
+    x.arb.beginFrame();
+    CHECK(x.arb.usageShare("a", x.a.h.t) == 0.0);
+    CHECK(x.arb.usageShare("b", x.a.h.t) == 1.0);
+    for (auto& [id, st] : x.b.h.convs) st.freeAccount = true;
+    x.arb.beginFrame();
+    CHECK(x.arb.usageShare("a", x.a.h.t) == doctest::Approx(0.5));
+    // Une équipe qui ne travaille plus depuis longtemps ne prend plus rien.
+    for (auto& [id, st] : x.a.h.convs) st.busy = false;
+    x.arb.beginFrame();
+    CHECK(x.arb.usageShare("a", x.a.h.t + 1000) == 0.0);
+}
+
+TEST_CASE("session : la consommation extérieure réduit les accords, qui ne remontent pas") {
+    Shared x(1.0, 0.5);
+    launch(x.a);
+    launch(x.b);
+    x.step();
+    // Personne ne travaille : toute la hausse est extérieure.
+    for (Side* s : {&x.a, &x.b}) {
+        for (auto& [id, st] : s->h.convs) st.busy = false;
+        s->h.t += 100;
+        s->o.settings.maxParallel = 0;
+    }
+    const double a0 = x.a.o.sessionAllowance(), b0 = x.b.o.sessionAllowance();
+    CHECK(a0 == doctest::Approx(0.40));
+    x.usage = 0.60;
+    x.step();
+    x.step();
+    CHECK(x.a.o.windowSpent == doctest::Approx(0.0));
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.20));  // 30 % restants, partagés 2 pour 1
+    CHECK(x.b.o.sessionAllowance() == doctest::Approx(0.10));
+    CHECK(x.a.o.sessionAllowance() + x.b.o.sessionAllowance() <= 0.90 - x.usage + 1e-9);
+    CHECK(x.a.o.sessionAllowance() < a0);
+    CHECK(x.b.o.sessionAllowance() < b0);
+    x.checkInvariant();
+}
+
+TEST_CASE("session : réserve libérée à la pause et à la fin, gardée en question ou pause d'usage") {
+    Shared x(1.0, 0.5);
+    launch(x.a);
+    launch(x.b);
+    x.step();
+    x.b.o.state = OrchState::WaitingHuman;
+    x.step();
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.40));
+    x.b.o.state = OrchState::UsagePause;
+    x.step();
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.40));
+    x.b.o.state = OrchState::Working;
+    x.b.o.pause("à la main");
+    x.step();
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.60));
+    x.b.o.resume(x.b.h);
+    x.step();
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.40));
+    x.b.o.state = OrchState::Finished;
+    x.step();
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.60));
+}
+
+TEST_CASE("session : nouvelle session de 5 h, réglage de budget changé") {
+    Shared x(1.0, 0.5);
+    launch(x.a);
+    launch(x.b);
+    x.step();
+    x.usage = 0.50;
+    x.step();
+    x.checkInvariant();
+    x.usage = 0.0;
+    for (Side* s : {&x.a, &x.b}) s->h.reset = 50000;
+    x.step();
+    x.step();
+    CHECK(x.a.o.windowSpent == 0.0);
+    CHECK(x.a.o.windowBase == 0.0);
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.60));  // 90 et 45 demandés sur 90
+    CHECK(x.b.o.sessionAllowance() == doctest::Approx(0.30));
+    x.a.o.settings.sessionShare = 0.5;
+    x.step();
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.45));
+    CHECK(x.b.o.sessionAllowance() == doctest::Approx(0.45));
+}
+
+TEST_CASE("session : repères ancrés, budgets en dollars et qualité Excellence intacts") {
+    Shared x(1.0, 0.5);
+    x.a.o.settings.budgetEnd = 0.75;  // 45 % demandés
+    x.a.o.settings.toleranceEnd = 0.80;
+    x.b.o.settings.quality = "excellence";
+    launch(x.a);
+    launch(x.b, "@@DELEGUER 01 modele=haiku\nUn.\n@@FIN");
+    x.step();
+    x.step();
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.36));  // 45 et 30 demandés sur 60
+    CHECK(x.b.o.sessionAllowance() == doctest::Approx(0.24));
+    CHECK(x.a.o.settings.budgetEnd == 0.75);
+    CHECK(x.a.o.settings.toleranceEnd == 0.80);
+    CHECK(x.b.o.settings.quality == "excellence");
+    REQUIRE(x.b.h.models.size() >= 2);
+    for (const std::string& m : x.b.h.models) CHECK((m == "opus" || m == "fable"));
+
+    Shared y(1.0, 0.5);
+    y.b.o.settings.budgetMode = "api";
+    y.b.o.settings.maxCostUsd = 7;
+    launch(y.a);
+    launch(y.b);
+    y.step();
+    CHECK(y.a.o.sessionAllowance() == doctest::Approx(0.60));  // seule à réserver : neutre
+    CHECK(y.b.o.settings.maxCostUsd == 7);
+    CHECK_FALSE(y.b.o.reservesSession());
+}
+
+TEST_CASE("session : plafond commun, le plus bas des deux s'applique") {
+    Shared x(1.0, 1.0);
+    for (Side* s : {&x.a, &x.b}) s->h.common = 0.50;
+    x.arb.usageCeiling = 0.50;
+    launch(x.a);
+    launch(x.b);
+    x.step();
+    CHECK(x.a.o.sessionAllowance() == doctest::Approx(0.10));  // 20 % sous le plafond commun
+    CHECK(x.b.o.sessionAllowance() == doctest::Approx(0.10));
+    x.usage = 0.50;
+    // Le plafond se vérifie avant chaque envoi : les agents finissent, le compte rendu ne part pas.
+    for (int i = 0; i < 3; ++i) finishOne(x.a);
+    x.step();
+    CHECK(x.a.o.state == OrchState::UsagePause);
+    CHECK(x.a.o.pauseReason.find("plafond 50") != std::string::npos);
+}
+
+TEST_CASE("session : une mesure demandée par un pilote toutes les 60 s au plus") {
+    OrchArbiter arb;
+    CHECK(arb.refreshAllowed(1000));
+    CHECK_FALSE(arb.refreshAllowed(1059));
+    CHECK(arb.refreshAllowed(1060));
+}
+
+TEST_CASE("réglages : plafond d'usage commun relu sans perte") {
+    Tmp tmp;
+    const fs::path file = tmp.base / "settings.json";
+    util::writeFileAtomic(file, R"({"orchMaxAgents": 2, "uiScale": 1.25})");
+    app::Settings s;
+    s.load(util::pathToUtf8(file));
+    CHECK(s.orchUsageCeiling == 0.0);
+    CHECK(s.orchMaxAgents == 2);
+    s.orchUsageCeiling = 0.8;
+    s.save(util::pathToUtf8(file));
+    app::Settings back;
+    back.load(util::pathToUtf8(file));
+    CHECK(back.orchUsageCeiling == 0.8);
+    CHECK(back.orchMaxAgents == 2);
+    CHECK(back.uiScale == s.uiScale);
 }

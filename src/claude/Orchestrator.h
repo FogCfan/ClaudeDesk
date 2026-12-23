@@ -14,6 +14,7 @@
 // Logique pure (sans SDL ni ImGui) : l'application fournit un OrchestratorHost.
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <deque>
 #include <map>
 #include <string>
@@ -359,6 +360,9 @@ public:
     virtual bool verifySlot() { return true; }               // une vérification (build, tests) à la fois
     virtual std::string verifyReason() { return {}; }
     virtual std::string launchRefusal() { return {}; }       // lancement ou reprise refusés, "" = permis
+    virtual double usageShare() { return 1.0; }              // ma part de la hausse d'usage mesurée (0..1)
+    virtual double sessionGrant() { return -1; }             // budget de session accordé (part de fenêtre), -1 : normal
+    virtual double commonCeiling(const std::string& /*window*/) { return 0; }  // plafond commun, 0 : aucun
 };
 
 // Nom d'agent proposé par le cerveau, nettoyé (décorations Markdown, caractères interdits dans un nom de dossier,
@@ -720,7 +724,15 @@ public:
     double windowBase = -1;
     double windowSpent = 0;        // part de fenêtre consommée PAR l'orchestration dans cette session
     // Part allouée pour cette session : sessionShare × (plafond − windowBase). Toujours à jour (niveau, plafond, usage).
+    // Quand la session est partagée entre orchestrations, c'est l'accord de l'arbitre.
     double sessionAllowance() const;
+    double normalAllowance() const;  // la même, sans partage
+    // Partage de la session de 5 h (claude/OrchArbiter.h).
+    bool reservesSession() const;    // a droit à une réserve : ni arrêtée, ni finie, ni en pause demandée
+    uint64_t windowSerial() const { return windowSerial_; }  // change à chaque départ de compteur
+    // Poids dans la hausse d'usage : coût par défaut des modèles des participants occupés, comptes gratuits exclus ;
+    // -1 : l'équipe ne travaille pas.
+    double usageWeight(const std::function<ParticipantStatus(const std::string&)>& status, int64_t now) const;
     // windowBase / windowSpent datent-ils d'une session de 5 h déjà finie ? Une orchestration terminée ou arrêtée ne
     // suit plus l'usage : sans ce test, sa consommation passée s'afficherait comme dépensée dans la session en cours.
     bool windowStale(int64_t currentResetsAt, int64_t now) const;
@@ -921,6 +933,8 @@ private:
         return state == OrchState::Thinking || state == OrchState::Working || state == OrchState::WaitingHuman;
     }
     void trackUsage(OrchestratorHost& h);
+    void refreshGrant(OrchestratorHost& h);  // accord de l'arbitre, noté au journal quand il change de plus d'un point
+    double busyWeight(const std::function<ParticipantStatus(const std::string&)>& status) const;  // -1 : personne
     void dispatch(OrchestratorHost& h);
     // Arrêt ferme : cible + tolérance. Entre les deux, on termine proprement ce qui est en cours.
     bool exhausted() const { double f = budgetFraction(); return f >= 1.0 + tolerance(); }
@@ -1045,6 +1059,9 @@ private:
     double lastFiveHour_ = -1;
     double lastActiveAt_ = -1e18;  // dernier instant où l'orchestrateur ou un agent travaillait
     int64_t windowResetsAt_ = 0;
+    // Partage entre orchestrations : recalculés, jamais enregistrés.
+    double sessionGrant_ = -1, loggedGrant_ = -1, commonCeiling_ = 0, teamWeight_ = 0;
+    uint64_t windowSerial_ = 0;
     std::map<std::string, int> convTasks_;  // tâches confiées par conversation (rotation)
     std::string rotationReasonFor(const ParticipantStatus& st, const std::string& convId, int64_t now,
                                   const std::string& nextModel, const std::string& nextEffort) const;

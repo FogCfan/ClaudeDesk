@@ -1511,6 +1511,8 @@ void Orchestrator::beginWindow(double usage) {
     windowBase = std::max(0.0, usage);
     windowSpent = 0;
     allowanceOverride_ = -1;  // nouvelle session : part recalculée normalement
+    sessionGrant_ = -1;
+    ++windowSerial_;
     changed = true;
 }
 
@@ -1536,7 +1538,7 @@ void Orchestrator::resetBudget(OrchestratorHost& h) {
         return;
     }
     if (subscription) {
-        double keep = sessionAllowance();  // la limite actuelle est conservée…
+        double keep = normalAllowance();  // la limite actuelle (hors partage) est conservée…
         double u = h.utilization("five_hour");
         if (u < 0) u = std::max(0.0, windowBase) + windowSpent;
         // Repères ancrés : ils avancent avec le compteur remis à 0 (même taille de budget et de tolérance).
@@ -1579,11 +1581,66 @@ double Orchestrator::tolerance() const {
 }
 
 double Orchestrator::sessionAllowance() const {
+    return windowBase >= 0 && sessionGrant_ >= 0 ? sessionGrant_ : normalAllowance();
+}
+
+double Orchestrator::normalAllowance() const {
     if (windowBase < 0) return 0;
     double room = std::max(0.0, ceiling() - windowBase);
     if (settings.budgetEnd < 0 && allowanceOverride_ >= 0 && std::abs(overrideShare_ - settings.sessionShare) < 1e-9)
         return std::min(allowanceOverride_, room);
     return allowanceFor(windowBase);
+}
+
+bool Orchestrator::reservesSession() const {
+    return subscription && settings.sessionShare > 0 && windowBase >= 0 &&
+           (state == OrchState::Thinking || state == OrchState::Working || state == OrchState::WaitingHuman ||
+            state == OrchState::UsagePause);
+}
+
+double Orchestrator::busyWeight(const std::function<ParticipantStatus(const std::string&)>& status) const {
+    const QuotaPacer defaults;  // rien appris : coûts par défaut
+    double weight = -1;
+    auto add = [&](const std::string& conv, const std::string& asked) {
+        if (conv.empty()) return;
+        const ParticipantStatus st = status(conv);
+        if (!st.busy) return;
+        weight = std::max(0.0, weight);
+        if (st.freeAccount) return;
+        std::string model = asked.empty() ? st.model : asked;
+        for (const char* family : {"haiku", "sonnet", "opus", "fable"})
+            if (model.find(family) != std::string::npos) model = family;
+        weight += defaults.estimatedCost(model);
+    };
+    add(brainConvId, brainModelNow());
+    for (auto& t : tasks)
+        if (t.sent && !t.done) add(t.convId, t.model);
+    return weight;
+}
+
+double Orchestrator::usageWeight(const std::function<ParticipantStatus(const std::string&)>& status, int64_t now) const {
+    if (state == OrchState::Idle || state == OrchState::Finished) return -1;
+    const double w = busyWeight(status);
+    if (w >= 0) return w;
+    return (double)now - lastActiveAt_ <= 30 ? teamWeight_ : -1;  // vient de travailler (voir teamActive)
+}
+
+void Orchestrator::refreshGrant(OrchestratorHost& h) {
+    const bool live = state != OrchState::Idle && state != OrchState::Finished;
+    const double before = loggedGrant_ >= 0 ? loggedGrant_ : normalAllowance();
+    sessionGrant_ = live ? h.sessionGrant() : -1;
+    if (!live || (sessionGrant_ < 0 && loggedGrant_ < 0)) {
+        loggedGrant_ = -1;
+        return;
+    }
+    const double now = sessionAllowance();
+    if (std::abs(now - before) > 0.01) {
+        addLog(&h, "Part de la session de 5 h : " + pct(now) + " de la fenêtre (" +
+                       (sessionGrant_ >= 0 ? "partagée entre orchestrations" : "plus de partage") + ").");
+        loggedGrant_ = sessionGrant_ >= 0 ? now : -1;
+    } else {
+        loggedGrant_ = sessionGrant_ >= 0 ? before : -1;
+    }
 }
 
 // L'orchestrateur ou un agent de l'équipe travaille (ou vient de travailler : la mesure d'usage
@@ -3059,6 +3116,8 @@ bool Orchestrator::start(OrchestratorHost& h) {
     usageSpent = 0;
     windowBase = -1;
     windowSpent = 0;
+    sessionGrant_ = loggedGrant_ = -1;
+    teamWeight_ = 0;
     tasks.clear();
     doneLog_.clear();
     jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const BackgroundJob& j) { return !j.running(); }), jobs.end());
@@ -3548,15 +3607,19 @@ void Orchestrator::reviveTasks(OrchestratorHost& h) {
 
 double Orchestrator::pauseLimit(const std::string& window) const {
     if (window == "seven_day") return settings.weeklyPause;
+    double limit = settings.usagePause;
     if (settings.localModes.mode == EconomyMode::UltraLow)
-        return (settings.localModes.ultraLow.pacing.targetUsagePct - settings.localModes.ultraLow.pacing.safetyMarginPct) / 100.0;
-    return settings.usagePause;
+        limit = (settings.localModes.ultraLow.pacing.targetUsagePct - settings.localModes.ultraLow.pacing.safetyMarginPct) / 100.0;
+    // Plafond commun à toutes les orchestrations : le plus bas des deux, sur la fenêtre de 5 h.
+    if (commonCeiling_ > 0 && (limit <= 0 || commonCeiling_ < limit)) limit = commonCeiling_;
+    return limit;
 }
 
 bool Orchestrator::usageOk(OrchestratorHost& h) {
     // Clé API : les fenêtres de 5 h et de la semaine sont celles de l'abonnement, elles ne limitent plus rien (la
     // dernière mesure reste affichée, et elle bloquait tout : vu sur AIDGE, quota hebdomadaire à 98 %).
     if (h.apiKeyBilling()) return true;
+    commonCeiling_ = h.commonCeiling("five_hour");
     for (const char* win : {"five_hour", "seven_day"}) {
         double limit = pauseLimit(win);
         if (limit <= 0) continue;
@@ -3586,6 +3649,8 @@ bool Orchestrator::windowStale(int64_t currentResetsAt, int64_t now) const {
 
 void Orchestrator::trackUsage(OrchestratorHost& h) {
     snapshotQuota(h);
+    // Retenu à chaque image : la mesure arrive parfois après la fin du tour (voir usageWeight).
+    if (const double w = busyWeight([&h](const std::string& id) { return h.status(id); }); w >= 0) teamWeight_ = w;
     double u = h.utilization("five_hour");
     if (u < 0) return;
     int64_t r = h.resetsAt("five_hour");
@@ -3612,12 +3677,11 @@ void Orchestrator::trackUsage(OrchestratorHost& h) {
         // Seule la consommation faite pendant que l'équipe travaille revient à l'orchestration ; le reste (vos
         // autres conversations, une mesure périmée corrigée au lancement…) réduit simplement ce qui reste.
         double d = u - lastFiveHour_;
-        if (teamActive(h)) {
-            usageSpent += d;
-            windowSpent += d;
-        } else {
-            windowBase += d;
-        }
+        // Plusieurs équipes au travail : chacune n'en prend que sa part, le reste est « hors orchestration » pour elle.
+        const double p = teamActive(h) ? std::clamp(h.usageShare(), 0.0, 1.0) : 0.0;
+        usageSpent += d * p;
+        windowSpent += d * p;
+        windowBase += d * (1.0 - p);
         lastFiveHour_ = u;
         changed = true;
     }
@@ -3650,11 +3714,13 @@ void Orchestrator::tick(OrchestratorHost& h) {
                        ".",
                true);
     }
+    commonCeiling_ = h.commonCeiling("five_hour");
     collectStopped(h);
     if (state != OrchState::Idle) tickIsolation(h);
     tickPush(h);
     tickJobs(h);
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
+    refreshGrant(h);
     if (state != OrchState::Idle && state != OrchState::Finished) tickPacer(h);
     else if (state == OrchState::Finished && subscription) absorbUntracked(h);  // affichage et reprise à jour
     // « Laisser finir » : en pause, les tâches en cours sont relevées (et intégrées) à mesure qu'elles se terminent ;
@@ -5957,6 +6023,7 @@ void Orchestrator::fromJson(const json& j) {
     if (j.contains("pacer")) pacer.fromJson(j["pacer"]);
     windowBase = j.value("windowBase", -1.0);
     windowSpent = j.value("windowSpent", 0.0);
+    sessionGrant_ = loggedGrant_ = -1;
     subscription = j.value("subscription", false);
     brainConvId = j.value("brainConvId", std::string());
     brainRefresh_ = j.value("brainRefresh", false);

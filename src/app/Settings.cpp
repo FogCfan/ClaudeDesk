@@ -51,6 +51,7 @@ void Settings::load(const std::string& path) {
     theme = j.value("theme", theme);
     compactUi = j.value("compactUi", compactUi);
     orchMaxAgents = std::max(0, j.value("orchMaxAgents", orchMaxAgents));
+    orchUsageCeiling = std::clamp(j.value("orchUsageCeiling", orchUsageCeiling), 0.0, 1.0);
     enterSends = j.value("enterSends", enterSends);
     showThinking = j.value("showThinking", showThinking);
     expandTools = j.value("expandTools", expandTools);
@@ -124,7 +125,7 @@ std::string Settings::dump() const {
     for (auto& p : promptPresets) presets.push_back({{"name", p.name}, {"text", p.text}});
     json j = {{"claudeExe", claudeExe},       {"authMode", authMode}, {"orchHeaderFrac", orchHeaderFrac}, {"orchLeftFrac", orchLeftFrac}, {"orchHeaderCollapsed", orchHeaderCollapsed}, {"apiLimits", apiLimits.toJson()}, {"workspaceRoot", workspaceRoot}, {"defaultCwd", defaultCwd},
               {"defaultConfig", defaultConfig}, {"promptPresets", presets},     {"fontSize", fontSize},
-              {"uiScale", uiScale},           {"theme", theme}, {"compactUi", compactUi}, {"orchMaxAgents", orchMaxAgents}, {"enterSends", enterSends},
+              {"uiScale", uiScale},           {"theme", theme}, {"compactUi", compactUi}, {"orchMaxAgents", orchMaxAgents}, {"orchUsageCeiling", orchUsageCeiling}, {"enterSends", enterSends},
               {"showThinking", showThinking}, {"expandTools", expandTools},     {"wrapCode", wrapCode}, {"artifactPreviews", artifactPreviews}, {"webPreviews", webPreviews},
               {"notifyOnFinish", notifyOnFinish}, {"autoRefreshUsage", autoRefreshUsage}, {"confirmBypass", confirmBypass},
               {"injectContext", injectContext}, {"autoRecap", autoRecap},       {"recapModel", recapModel},
