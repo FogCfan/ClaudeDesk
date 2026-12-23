@@ -40,6 +40,10 @@ cat >"$T/compiler" <<'FIN'
 #!/usr/bin/env bash
 [ ! -e "$T/casser-compilation" ] || { echo "erreur: compilation cassée"; exit 1; }
 echo "[1/1] Faux objet"
+pwd -P >>"$T/compilations"
+ps -o nice= -p $$ 2>/dev/null | tr -d ' ' >"$T/priorite"
+[ -s "$T/priorite" ] || nice >"$T/priorite"      # MSYS : « ps » sans « -o »
+while [ -e "$T/compilation-lente" ]; do sleep 0.2; done
 v=$(cat version)
 mkdir -p "build/$PRESET/fonts" && echo police >"build/$PRESET/fonts/f"
 rm -f "build/$PRESET/$NOM"
@@ -48,6 +52,7 @@ rm -f "build/$PRESET/$NOM"
     echo "version='$v'"
     cat <<'APP'
 if [ "${1:-}" = --data-dir ]; then
+    echo "${SDL_VIDEO_DRIVER:-ecran}" >"$T/pilote"
     [ ! -e "$T/casser-essai" ] || exit 3
     [ -f "$(dirname "$0")/fonts/f" ] || exit 4
     while [ $# -gt 0 ]; do [ "$1" != --screenshot ] || echo image >"$2"; shift; done
@@ -80,7 +85,7 @@ lancer() {
     : >"$T/fenetres"
     : >"$T/ouvertures.avant"
     [ ! -f "$T/ouvertures" ] || cp "$T/ouvertures" "$T/ouvertures.avant"
-    "$BASH" "$T/clone/outils/lanceur.sh" >"$T/sortie" 2>&1
+    "$BASH" "$T/clone/outils/lanceur.sh" "$@" >"$T/sortie" 2>&1
     CODE=$?
 }
 # Version ouverte par le dernier lancement (l'application est détachée : on l'attend un peu).
@@ -293,6 +298,286 @@ lancer
 verifier "proposée" fenetre "Nouvelle version disponible"
 verifier "ancienne ouverte" egal "$(ouverte)" v-main
 rm "$T/casser-compilation"
+fin
+
+# --- Préparer pendant que l'application tourne, basculer ensuite -----------
+
+etat() { sed -n "s/^${1:-etat}=//p" "$L/bascule.txt" 2>/dev/null; }
+origine() { git -C "$T/origin" rev-parse main; }
+compilations() { wc -l <"$T/compilations" | tr -d ' '; }
+absent() { [ ! -e "$1" ]; }
+# Tout ce que le lanceur ne doit pas toucher : état git, fichiers, version compilée à la main.
+empreinte() {
+    (
+        cd "$T/clone" || exit 1
+        git status --porcelain
+        git symbolic-ref HEAD
+        git rev-parse HEAD
+        git stash list
+        find . -path ./.git -prune -o -path ./build/lanceur -prune -o -type f -print | sort | while IFS= read -r f; do
+            cksum "$f"
+        done
+    )
+}
+# Clone neuf, application installée.
+repartir() {
+    rm -rf "$T/clone" "$T/reponses"
+    git clone --quiet "$T/origin" "$T/clone"
+    lancer
+    ouverte >/dev/null
+}
+# Une « application » en cours : un processus qui se ferme seul après « secondes ».
+application_en_cours() { sleep "$1" & APPLI=$!; disown; }
+
+repartir
+publier w1
+cas "préparer, origin/main en avance : prête, sans rien toucher"
+avant=$(empreinte)
+adopte_avant=$(adopte)
+rm -f "$T/pilote"
+lancer --preparer
+verifier "code 0" egal "$CODE" 0
+verifier "état" egal "$(etat)" prete
+verifier "commit" egal "$(etat commit)" "$(origine)"
+verifier "date" test -n "$(etat date)"
+verifier "message" test -n "$(etat message)"
+verifier "nouveautés" grep -q "nouveauté w1" "$L/nouveautes.txt"
+verifier "aucune fenêtre" sans_fenetre
+verifier "rien d'ouvert" egal "$(ouverte)" aucune
+verifier "essai sans écran" egal "$(cat "$T/pilote")" dummy
+verifier "priorité basse" test "$(cat "$T/priorite")" -gt 0
+verifier "compilé à part" egal "$(tail -n 1 "$T/compilations")" "$L/source"
+verifier "application intacte" egal "$(adopte)" "$adopte_avant"
+verifier "dossier intact" egal "$(empreinte)" "$avant"
+fin
+
+cas "préparer deux fois : déjà prête, rien à recompiler"
+n=$(compilations)
+lancer --preparer
+verifier "code 0" egal "$CODE" 0
+verifier "état" egal "$(etat)" prete
+verifier "pas de compilation" egal "$(compilations)" "$n"
+fin
+
+cas "bascule : attend la fin du processus, installe, rouvre, avance le dossier"
+application_en_cours 3
+: >"$T/ouvertures.avant"
+[ ! -f "$T/ouvertures" ] || cp "$T/ouvertures" "$T/ouvertures.avant"
+"$BASH" "$T/clone/outils/lanceur.sh" --basculer "$APPLI" >"$T/sortie" 2>&1 &
+BASCULE=$!
+sleep 1
+verifier "attend" egal "$(adopte)" "$(tete)"
+kill -HUP "$BASCULE"     # la fermeture de l'application ne doit pas l'emporter
+wait "$BASCULE"; CODE=$?
+verifier "code 0" egal "$CODE" 0
+verifier "nouvelle version ouverte" egal "$(ouverte)" w1
+verifier "adoptée" egal "$(adopte)" "$(origine)"
+verifier "dossier avancé" egal "$(tete)" "$(origine)"
+verifier "précédente gardée" test -x "$L/precedente/$NOM"
+verifier "état" egal "$(etat)" rien
+verifier "plus rien de prêt" absent "$L/prete"
+verifier "verrou rendu" absent "$L/verrou"
+lancer
+verifier "double-clic : aucune fenêtre" sans_fenetre
+verifier "double-clic : w1" egal "$(ouverte)" w1
+lancer --preparer
+verifier "rien à préparer" egal "$(etat)" rien
+fin
+
+cas "préparer, main local en avance : c'est lui qui est préparé"
+(cd "$T/clone" && echo w-local >version && git commit --quiet -am "feat: travail local")
+(cd "$T/clone" && echo v-main >version && "$T/compiler" >/dev/null && git checkout --quiet -- version)
+avant=$(empreinte)
+lancer --preparer
+verifier "état" egal "$(etat)" prete
+verifier "commit local" egal "$(etat commit)" "$(tete)"
+verifier "résumé" grep -q "travail local" "$L/nouveautes.txt"
+verifier "dossier intact" egal "$(empreinte)" "$avant"
+fin
+
+cas "bascule d'un développeur : le double-clic suivant ne revient pas en arrière"
+# Compilation incrémentale sans édition de liens : l'exécutable prêt est plus ancien que celui fait à la main.
+touch -t 202001010000 "$L/prete/$NOM"
+application_en_cours 1
+lancer --basculer "$APPLI"
+verifier "code 0" egal "$CODE" 0
+verifier "w-local ouverte" egal "$(ouverte)" w-local
+lancer
+verifier "double-clic : w-local" egal "$(ouverte)" w-local
+verifier "dossier intact" egal "$(empreinte)" "$avant"
+fin
+
+repartir
+publier w2
+cas "dossier modifié, sur une autre branche : préparation et bascule sans y toucher"
+git -C "$T/clone" checkout --quiet -b essai-perso
+echo mien >>"$T/clone/version"
+echo brouillon >"$T/clone/notes-perso"
+avant=$(empreinte)
+lancer --preparer
+verifier "état" egal "$(etat)" prete
+verifier "dossier intact après préparation" egal "$(empreinte)" "$avant"
+application_en_cours 1
+lancer --basculer "$APPLI"
+verifier "w2 ouverte" egal "$(ouverte)" w2
+verifier "dossier intact après bascule" egal "$(empreinte)" "$avant"
+fin
+
+repartir
+cas "branches divergentes : rien n'est préparé"
+git -C "$T/clone" commit --quiet --allow-empty -m "local"
+publier w3
+n=$(compilations)
+lancer --preparer
+verifier "code 0" egal "$CODE" 0
+verifier "état" egal "$(etat)" rien
+verifier "message" grep -q "divergé" "$L/bascule.txt"
+verifier "pas de compilation" egal "$(compilations)" "$n"
+verifier "rien de prêt" absent "$L/prete"
+fin
+
+repartir
+publier w4
+cas "préparation, compilation en échec : état echec, version en place intacte"
+touch "$T/casser-compilation"
+avant=$(empreinte)
+adopte_avant=$(adopte)
+lancer --preparer
+verifier "code 2" egal "$CODE" 2
+verifier "état" egal "$(etat)" echec
+verifier "cause au journal" grep -q "compilation cassée" "$L/journal.log"
+verifier "aucune fenêtre" sans_fenetre
+verifier "rien de prêt" absent "$L/prete"
+verifier "adoptée intacte" egal "$(adopte)" "$adopte_avant"
+verifier "dossier intact" egal "$(empreinte)" "$avant"
+verifier "pas de marque d'échec" absent "$L/echec"
+rm "$T/casser-compilation"
+fin
+
+cas "préparation, essai en échec : état echec"
+touch "$T/casser-essai"
+lancer --preparer
+verifier "code 2" egal "$CODE" 2
+verifier "état" egal "$(etat)" echec
+verifier "rien de prêt" absent "$L/prete"
+verifier "adoptée intacte" egal "$(adopte)" "$adopte_avant"
+rm "$T/casser-essai"
+fin
+
+cas "préparation coupée : reprise au lancement suivant"
+mkdir -p "$L/verrou"
+true & MORT=$!; wait "$MORT"
+echo "$MORT" >"$L/verrou/pid"; echo preparer >"$L/verrou/mode"
+printf 'etat=preparation\ncommit=x\nmessage=x\ndate=x\n' >"$L/bascule.txt"
+lancer --preparer
+verifier "code 0" egal "$CODE" 0
+verifier "état" egal "$(etat)" prete
+verifier "verrou rendu" absent "$L/verrou"
+fin
+
+cas "préparation interrompue par un signal : état echec"
+publier w5
+touch "$T/compilation-lente"
+"$BASH" "$T/clone/outils/lanceur.sh" --preparer >"$T/sortie" 2>&1 &
+PREPA=$!
+n=0; while [ "$(etat)" != preparation ] && [ "$n" -lt 50 ]; do sleep 0.2; n=$((n + 1)); done
+kill -TERM "$PREPA"
+rm "$T/compilation-lente"     # le signal est pris en compte à la fin de l'étape en cours
+wait "$PREPA"; CODE=$?
+verifier "code 130" egal "$CODE" 130
+verifier "état" egal "$(etat)" echec
+verifier "verrou rendu" absent "$L/verrou"
+verifier "rien de prêt" absent "$L/prete"
+fin
+
+cas "deux préparations à la fois : une seule compile, le double-clic est renseigné"
+touch "$T/compilation-lente"
+n=$(compilations)
+"$BASH" "$T/clone/outils/lanceur.sh" --preparer >"$T/sortie-1" 2>&1 &
+PREPA=$!
+i=0; while [ "$(compilations)" = "$n" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+lancer --preparer
+verifier "seconde : code 3" egal "$CODE" 3
+verifier "seconde : sans fenêtre" sans_fenetre
+lancer
+verifier "double-clic : code 0" egal "$CODE" 0
+verifier "double-clic : réponse" fenetre "en cours de préparation"
+verifier "double-clic : version actuelle" test "$(ouverte)" != aucune
+rm "$T/compilation-lente"
+wait "$PREPA"; CODE=$?
+verifier "première : code 0" egal "$CODE" 0
+verifier "état" egal "$(etat)" prete
+verifier "une seule compilation" egal "$(compilations)" "$((n + 1))"
+fin
+
+cas "installation par double-clic : la version préparée n'est plus annoncée"
+lancer
+verifier "w5 ouverte" egal "$(ouverte)" w5
+verifier "état" egal "$(etat)" rien
+verifier "rien de prêt" absent "$L/prete"
+fin
+
+publier w6
+cas "le processus ne se ferme pas : abandon sans rien changer, sans le tuer"
+lancer --preparer
+adopte_avant=$(adopte)
+avant=$(empreinte)
+application_en_cours 30
+CLAUDEDESK_LANCEUR_ATTENTE=2 lancer --basculer "$APPLI"
+verifier "code 4" egal "$CODE" 4
+verifier "processus vivant" kill -0 "$APPLI"
+verifier "rien d'ouvert" egal "$(ouverte)" aucune
+verifier "adoptée intacte" egal "$(adopte)" "$adopte_avant"
+verifier "toujours prête" egal "$(etat)" prete
+verifier "dossier intact" egal "$(empreinte)" "$avant"
+kill "$APPLI"
+fin
+
+cas "bascule, essai en échec : version précédente rouverte"
+rm "$L/prete/essayee"
+touch "$T/casser-essai"
+application_en_cours 1
+lancer --basculer "$APPLI"
+verifier "code 2" egal "$CODE" 2
+verifier "w5 rouverte" egal "$(ouverte)" w5
+verifier "adoptée intacte" egal "$(adopte)" "$adopte_avant"
+verifier "état" egal "$(etat)" echec
+verifier "rien de prêt" absent "$L/prete"
+verifier "dossier intact" egal "$(empreinte)" "$avant"
+rm "$T/casser-essai"
+fin
+
+cas "bascule sans version prête : l'application est rouverte"
+application_en_cours 1
+lancer --basculer "$APPLI"
+verifier "code 1" egal "$CODE" 1
+verifier "w5 rouverte" egal "$(ouverte)" w5
+fin
+
+cas "échec : c'est l'exécutable qui tournait qui est rouvert"
+lancer --preparer
+rm "$L/prete/essayee"
+touch "$T/casser-essai"
+mkdir -p "$T/clone/build/debug" && cp "$T/occupant-bin" "$T/clone/build/debug/$NOM"
+"$T/clone/build/debug/$NOM" & APPLI=$!
+disown
+printf '#!/usr/bin/env bash\necho "$1" >"$T/rouvert"\n' >"$T/ouvrir" && chmod +x "$T/ouvrir"
+(sleep 2; kill "$APPLI") &
+CLAUDEDESK_LANCEUR_OUVRIR="$T/ouvrir" lancer --basculer "$APPLI"
+wait
+verifier "code 2" egal "$CODE" 2
+verifier "même exécutable" egal "$(cat "$T/rouvert")" "$T/clone/build/debug/$NOM"
+rm "$T/casser-essai"
+fin
+
+cas "mauvais usage : code 64, rien n'est lancé"
+lancer --basculer abc
+verifier "pid invalide" egal "$CODE" 64
+lancer --basculer 0
+verifier "pid nul" egal "$CODE" 64
+lancer --inconnu
+verifier "option inconnue" egal "$CODE" 64
+verifier "rien d'ouvert" egal "$(ouverte)" aucune
 fin
 
 echo

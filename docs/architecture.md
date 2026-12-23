@@ -536,6 +536,37 @@ branches `exp/ui-a|b|c`. `outils/versions.py` (menu `versions.command` / `versio
 `outils/audit_orchestrateur.py` : audit chiffré d'une orchestration, sans quota. `outils/verif_windows.py` : compile les
 sources modifiées pour Windows depuis macOS (sans édition de liens).
 
+## Lanceur et bascule
+
+`outils/lanceur.sh` (double-clic : `ClaudeDesk.command` / `ClaudeDesk.bat`) propose et installe les mises à jour. Essais :
+`bash outils/lanceur_test.sh` (dépôts jetables, fausse compilation). Deux commandes sans fenêtre ni question, pour
+l'application ouverte :
+
+- `lanceur.sh --preparer` : version visée = `main` local s'il est en avance sur `origin/main`, sinon `origin/main`
+  (branches divergentes : rien). Compile en priorité basse dans `build/lanceur/source` (worktree git détaché, visible dans
+  `git worktree list`, compilation incrémentale), essaie sans fenêtre (`SDL_VIDEO_DRIVER=dummy`, rendu logiciel, données
+  jetables : le rendu GPU n'est donc pas essayé), puis range la version dans `build/lanceur/prete`. Ni les fichiers ni la
+  branche du dossier de l'utilisateur ne changent, `build/<preset>` non plus.
+- `lanceur.sh --basculer <pid>` : attend la fin du processus sans le tuer (120 s), installe la version prête, l'ouvre.
+  Dossier propre, sur `main` et en retard : avancé par `merge --ff-only`. En cas d'échec, l'exécutable qui tournait est
+  rouvert. À lancer détaché (ni groupe de processus ni « job » tué à la fermeture) ; l'application se ferme ensuite.
+  `<pid>` est celui du système (sous Windows : le PID Windows, pas celui de MSYS).
+
+| Code | Sens |
+|---|---|
+| 0 | préparée, rien à faire, ou bascule faite |
+| 1 | `--basculer` sans version prête (l'application est rouverte) |
+| 2 | échec (`--basculer` : version précédente rouverte) |
+| 3 | un autre lanceur travaille (`--basculer` : après 30 s, attend la fermeture puis rouvre la version en place) |
+| 4 | l'application ne s'est pas fermée : rien n'a changé |
+| 64 | mauvais usage |
+
+**`build/lanceur/bascule.txt`** (UTF-8, remplacé d'un coup : jamais lu à moitié), une ligne `cle=valeur` par clé :
+`etat` = `rien` · `preparation` · `prete` · `echec` ; `commit` (peut être vide) ; `message` (phrase en français, à
+afficher) ; `date` (`2026-12-23T14:05:00+0100`). Proposer le redémarrage sur `etat=prete` seulement ; le résumé des
+changements est dans `build/lanceur/nouveautes.txt`. Un `preparation` resté après une coupure est repris par le
+`--preparer` suivant. Détail : `journal.log` (compilation, essai) et `fond.log` (modes sans fenêtre).
+
 ## src/util, tests
 
 - `src/util` — chemins, chaînes, fichiers
