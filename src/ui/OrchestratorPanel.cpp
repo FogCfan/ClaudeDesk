@@ -3680,12 +3680,15 @@ void App::drawOrchestratorTeam(bool compact) {
         if (v.task && v.task->calls > 0) {
             ImGui::SameLine();
             bool guard = !v.task->guardNote.empty();
-            ImGui::TextColored(guard ? pal.warn : pal.dim, v.task->calls > 1 ? "· %d appels" : "· %d appel", v.task->calls);
+            // Même libellé que les comptes rendus (« 18 appels API · 35 outils »), raccourci si la carte est étroite.
+            const std::string calls = claude::callsSummary(v.task->calls, v.task->tools);
+            const float room = ImGui::GetContentRegionMax().x - ImGui::GetCursorPosX();
+            ImGui::TextColored(guard ? pal.warn : pal.dim, "%s", ui::fitText("· " + calls, room).c_str());
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Cette tâche : %d appel%s API · %s relus en cache · %s écrits · %s générés%s%s",
-                                  v.task->calls, v.task->calls > 1 ? "s" : "", claude::kTokens(v.task->cacheRead).c_str(),
-                                  claude::kTokens(v.task->cacheWrite).c_str(), claude::kTokens(v.task->output).c_str(),
-                                  guard ? "\nInterrompue : " : "", guard ? v.task->guardNote.c_str() : "");
+                ImGui::SetTooltip("Cette tâche : %s · %s relus en cache · %s écrits · %s générés%s%s", calls.c_str(),
+                                  claude::kTokens(v.task->cacheRead).c_str(), claude::kTokens(v.task->cacheWrite).c_str(),
+                                  claude::kTokens(v.task->output).c_str(), guard ? "\nInterrompue : " : "",
+                                  guard ? v.task->guardNote.c_str() : "");
         }
         if (v.task && (v.task->sent || v.task->done) && (!v.task->model.empty() || !v.task->effort.empty())) {
             ImGui::SameLine();
