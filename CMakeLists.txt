@@ -82,6 +82,7 @@ add_library(desk_core STATIC
     src/claude/UsageTracker.cpp
     src/claude/History.cpp
     src/claude/Orchestrator.cpp
+    src/claude/Friction.cpp
     src/claude/OrchArbiter.cpp
     src/claude/OrchRuns.cpp
     src/claude/SuperAgents.cpp
@@ -229,6 +230,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_transfer.cpp
         tests/test_resume.cpp
         tests/test_orchestrator.cpp
+        tests/test_friction.cpp
         tests/test_orch_arbiter.cpp
         tests/test_orch_runs.cpp
         tests/test_designer.cpp

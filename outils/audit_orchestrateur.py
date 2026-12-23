@@ -7,8 +7,9 @@
             --comptes=<dossier>  (par défaut : .claudedesk/comptes-rendus du dépôt)
 
 Lecture seule sur les données de ClaudeDesk. Les mesures notées vont dans _captures/amelioration/mesures.jsonl.
-Chaque compte rendu porte une ligne « <!-- mesure {...} --> » : tableau par étape, totaux par modèle. Un compte rendu
-sans cette ligne (antérieur à la mesure) est compté, pas chiffré.
+Chaque compte rendu porte en tête une ligne « <!-- mesure {...} --> » : tableau par étape, totaux par modèle. Un compte
+rendu sans cette ligne (antérieur à la mesure) est compté, pas chiffré. Le journal des frictions (_frictions.jsonl, à
+côté de l'état) est lu s'il existe : nombre par type, puis les trois raisons les plus fréquentes.
 """
 import json
 import os
@@ -16,7 +17,7 @@ import re
 import subprocess
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,7 +40,8 @@ def find():
     return max(best, key=lambda f: f.stat().st_mtime) if best else None
 
 
-MESURE = re.compile(r"<!-- mesure (\{.*\}) -->")
+MESURE = re.compile(r"^<!-- mesure (\{.*\}) -->\s*$", re.M)
+TETE = 5  # la mesure suit le titre ; plus bas, ce n'est qu'une citation dans le texte
 TITRE = re.compile(r"^# (.+?) — cycle (\d+)", re.M)
 
 
@@ -48,7 +50,7 @@ def comptes(dossier):
     out = []
     for f in sorted(Path(dossier).glob("*.md")):
         txt = f.read_text(encoding="utf-8", errors="replace")
-        titre, mes = TITRE.search(txt), MESURE.search(txt)
+        titre, mes = TITRE.search(txt), MESURE.search("\n".join(txt.split("\n")[:TETE]))
         try:
             mes = json.loads(mes[1]) if mes else None
         except ValueError:
@@ -85,6 +87,32 @@ def tableau_taches(rs):
         f" {sans} antérieur(s) à la mesure : compté(s), non chiffré(s)." if sans else "") + \
         " « — » = valeur inconnue (absente de la mesure, jamais 0)."
     return "\n".join(lignes) + "\n\n" + "\n".join(tot) + "\n" + pied
+
+
+def frictions(fichier):
+    """Événements du journal des frictions (lignes abîmées ignorées) ; None si le fichier n'existe pas."""
+    try:
+        lignes = Path(fichier).read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        return None
+    out = []
+    for l in lignes:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and isinstance(e.get("date"), int) and e.get("type"):
+            out.append(e)
+    return out
+
+
+def resume_frictions(evs):
+    if not evs:
+        return "Aucune."
+    par = Counter(e["type"] for e in evs)
+    raisons = Counter(e.get("raison") or "—" for e in evs)
+    return "\n".join(["| Type | Nombre |", "|---|---|"] + [f"| {t} | {n} |" for t, n in par.most_common()] +
+                     ["", "Raisons les plus fréquentes :"] + [f"- {n} × {r}" for r, n in raisons.most_common(3)])
 
 
 def measure(o):
@@ -195,6 +223,10 @@ def main():
     print("\n## Tâches les plus chères\n")
     for t in m["_cheres"]:
         print(f"- {t['cout']} $ · {t['agent']} · {t['appels']} appels · contexte {t['contexte']} : {t['tache']}")
+    evs = frictions(src.parent / "_frictions.jsonl")
+    if evs is not None:
+        print("\n## Frictions\n")
+        print(resume_frictions(evs))
     print("\n## Limites et blocages rencontrés (journal)\n")
     print("\n".join("- " + b for b in m["_blocages"]) or "Aucun.")
     print("\n## Pistes à vérifier\n")

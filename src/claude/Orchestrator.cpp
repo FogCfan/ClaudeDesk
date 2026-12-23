@@ -1,4 +1,5 @@
 #include "claude/Orchestrator.h"
+#include "claude/Friction.h"
 
 #include "claude/LocalLane.h"
 
@@ -1355,6 +1356,11 @@ const std::vector<std::string>& brainDocRules() {
     return v;
 }
 
+// Conversation remplacée parce que trop chargée (et non froide ou changeant de modèle) : une friction.
+static bool overloaded(const OrchestratorSettings& s, const ParticipantStatus& st) {
+    return s.rotateAtTokens > 0 && st.contextTokens >= s.rotateAtTokens;
+}
+
 std::string rotationReason(const OrchestratorSettings& s, const ParticipantStatus& st, int tasksInConv, bool isBrain,
                            int64_t now, int64_t ttlSeconds, const std::string& nextModel, const std::string& nextEffort) {
     if (!s.contextRotation) return {};
@@ -2048,18 +2054,21 @@ void Orchestrator::publishCancel(OrchestratorHost& h) {
 void Orchestrator::startPush(OrchestratorHost& h, const std::string& reason) {
     changed = true;
     if (!brainPushes()) {
-        teamNotes_.push_back(settings.publish != kPublishNever && settings.agentGit == "push"
-                                 ? "@@POUSSER ignoré : dans ce projet, ce sont les agents qui poussent leur propre travail."
-                                 : "@@POUSSER refusé : l'humain ne t'a pas autorisé à publier dans ce projet.");
+        const bool agentsPush = settings.publish != kPublishNever && settings.agentGit == "push";
+        refuseDirective(h, "@@POUSSER", agentsPush ? "les agents poussent eux-mêmes" : "publication non autorisée",
+                        agentsPush ? "@@POUSSER ignoré : dans ce projet, ce sont les agents qui poussent leur propre travail."
+                                   : "@@POUSSER refusé : l'humain ne t'a pas autorisé à publier dans ce projet.");
         return;
     }
     if (!h.gitRunner() || h.projectDir().empty()) {
-        teamNotes_.push_back("Publication impossible : dossier de travail du projet inconnu.");
+        refuseDirective(h, "@@POUSSER", "dossier du projet inconnu",
+                        "Publication impossible : dossier de travail du projet inconnu.");
         return;
     }
     const std::string summary = maskSecrets(util::truncateUtf8(util::trim(reason), 600));
     if (publish_.state == PublishState::Sending) {
         publishNote_ = "Un envoi est déjà en cours : attends son résultat avant de proposer la suite.";
+        friction(h, "directive", "cerveau", "@@POUSSER", "envoi déjà en cours", summary);
         return;
     }
     publishCancel(h);
@@ -3452,17 +3461,19 @@ void Orchestrator::applyInterrupts(OrchestratorHost& h, const Directives& d) {
     for (auto& a : h.agents()) names.push_back(a.name);
     for (auto& ai : d.interrupts) {
         if (!settings.brainInterrupts) {
-            teamNotes_.push_back("@@INTERROMPRE " + ai.agent + " ignoré : l'humain n'autorise pas l'orchestrateur à "
-                                 "interrompre un agent.");
+            refuseDirective(h, "@@INTERROMPRE", "interruption non autorisée",
+                            "@@INTERROMPRE " + ai.agent + " ignoré : l'humain n'autorise pas l'orchestrateur à interrompre "
+                            "un agent.");
             continue;
         }
         int idx = matchAgent(ai.agent, names);
         if (idx < 0) {
-            teamNotes_.push_back("@@INTERROMPRE : agent « " + ai.agent + " » inconnu, rien n'a été interrompu.");
+            refuseDirective(h, "@@INTERROMPRE", "agent inconnu",
+                            "@@INTERROMPRE : agent « " + ai.agent + " » inconnu, rien n'a été interrompu.");
             continue;
         }
         if (std::string err = interruptAgent(h, names[idx], ai.reason, true); !err.empty())
-            teamNotes_.push_back("@@INTERROMPRE " + names[idx] + " sans effet : " + err + ".");
+            refuseDirective(h, "@@INTERROMPRE", "sans effet", "@@INTERROMPRE " + names[idx] + " sans effet : " + err + ".");
     }
     changed = true;
 }
@@ -3678,6 +3689,16 @@ bool Orchestrator::running() const {
            state == OrchState::UsagePause;
 }
 
+void Orchestrator::friction(OrchestratorHost& h, const char* type, const std::string& actor, const std::string& target,
+                            const std::string& reason, const std::string& excerpt) {
+    if (!frictionFile.empty()) appendFriction(frictionFile, {h.now(), type, actor, target, reason, excerpt});
+}
+
+void Orchestrator::refuseDirective(OrchestratorHost& h, const char* directive, const char* reason, const std::string& note) {
+    teamNotes_.push_back(note);
+    friction(h, "directive", "cerveau", directive, reason, note);
+}
+
 void Orchestrator::addLog(OrchestratorHost* h, const std::string& text, bool important) {
     log.push_back({h ? h->now() : util::nowUnix(), text, important});
     while (log.size() > 500) log.pop_front();
@@ -3886,13 +3907,16 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
                 return true;
             }
             addLog(&h, "↻ Orchestrateur : contexte allégé (récap + nouvelle conversation) — " + why + ".", true);
+            if (overloaded(settings, st)) friction(h, "contexte", "cerveau", "", "contexte trop chargé", why);
             conversationReplaced(brainConvId, nid);
             st = h.status(brainConvId);
         }
     }
     brainRotating_ = false;
     pendingBrain_.clear();
-    std::string text = brainRefresh_ ? brainRefresher() + msg : msg;
+    // Le premier message porte déjà l'objectif : le rappel ne le redit pas.
+    const bool hasObjective = msg.find("# Objectif\n" + util::trim(settings.objective) + "\n") != std::string::npos;
+    std::string text = brainRefresh_ ? brainRefresher(!hasObjective) + msg : msg;
     brainRefresh_ = false;
     if (!preparedNote_.empty()) {
         text = "## Consigne de l'humain, préparée pour cette session\n" + preparedNote_ + "\n\n---\n\n" + text;
@@ -4075,8 +4099,9 @@ std::vector<HumanQuestion> Orchestrator::proposeAgents(OrchestratorHost& h, cons
         }
         const std::string kindWord = a.super ? "super agent" : "agent";
         if (!why.empty()) {
-            teamNotes_.push_back("Proposition de " + kindWord + " « " + (a.name.empty() ? std::string("?") : a.name) +
-                                 " » non soumise : " + why + ".");
+            refuseDirective(h, a.super ? "@@NOUVEAU_SUPER_AGENT" : "@@NOUVEL_AGENT", "proposition non soumise",
+                            "Proposition de " + kindWord + " « " + (a.name.empty() ? std::string("?") : a.name) +
+                                " » non soumise : " + why + ".");
             addLog(&h, "Proposition de " + kindWord + " écartée (" + (a.name.empty() ? std::string("sans nom") : a.name) +
                            ") : " + util::firstLine(why, 120));
             continue;
@@ -4633,7 +4658,8 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
 void Orchestrator::applyBrainSwitch(OrchestratorHost& h, const Directives& d) {
     if (!d.brainSwitch) return;
     if (!settings.brainSelfModel) {
-        teamNotes_.push_back("@@CERVEAU ignoré : ton modèle est fixé par l'humain pour cette orchestration.");
+        refuseDirective(h, "@@CERVEAU", "modèle fixé par l'humain",
+                        "@@CERVEAU ignoré : ton modèle est fixé par l'humain pour cette orchestration.");
         return;
     }
     const bool top = settings.excellence();
@@ -4665,8 +4691,9 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     brainSeenTurns_ = h.status(brainConvId).turns;
     // Propositions restées sans décision par le formulaire (l'humain a répondu dans la conversation) : caduques.
     for (auto& a : pendingAgents)
-        teamNotes_.push_back("Proposition d'agent « " + a.name + " » restée sans décision (l'humain a répondu dans la "
-                             "conversation) : rien n'a été créé ; soumets-la de nouveau si elle reste utile.");
+        refuseDirective(h, "@@NOUVEL_AGENT", "restée sans décision",
+                        "Proposition d'agent « " + a.name + " » restée sans décision (l'humain a répondu dans la "
+                        "conversation) : rien n'a été créé ; soumets-la de nouveau si elle reste utile.");
     pendingAgents.clear();
     // Nouveaux agents : jamais créés d'office. Chaque proposition devient une question pour l'humain.
     std::vector<HumanQuestion> agentQs = proposeAgents(h, d.newAgents);
@@ -4747,6 +4774,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         return;
     }
     if (d.delegations.empty()) {
+        friction(h, "sans_directive", "cerveau", "", "réponse sans directive", text);
         if (++nudges_ > 2) {
             HumanQuestion q;
             q.title = q.text = "L'orchestrateur ne donne plus de directives. Que doit-il faire ?";
@@ -5156,11 +5184,13 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
                 for (auto& o : tasks)
                     if (o.agent == names[a] && !(o.done && o.reported) && (!dep || o.id > dep->id)) dep = &o;
             if (a < 0)
-                teamNotes_.push_back("`apres=" + del.after + "` : agent inconnu, la tâche de " +
-                                     (idx >= 0 ? names[idx] : del.agent) + " part sans attendre.");
+                refuseDirective(h, "apres=", "agent inconnu",
+                                "`apres=" + del.after + "` : agent inconnu, la tâche de " +
+                                    (idx >= 0 ? names[idx] : del.agent) + " part sans attendre.");
             else if (!dep)
-                teamNotes_.push_back("`apres=" + del.after + "` : " + names[a] +
-                                     " n'avait aucune tâche en cours, la suite part sans attendre.");
+                refuseDirective(h, "apres=", "aucune tâche à attendre",
+                                "`apres=" + del.after + "` : " + names[a] +
+                                    " n'avait aucune tâche en cours, la suite part sans attendre.");
             else
                 t.afterId = dep->id;
         }
@@ -5170,15 +5200,20 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
             t.report = "Branche refusée « " + del.branch + " » : nom invalide, réservé (`orch/…`) ou branche de "
                        "l'humain. Utilise par exemple `branche=exp/<sujet>`.";
             addLog(&h, "Branche refusée : « " + del.branch + " »", true);
+            friction(h, "directive", "cerveau", "branche=", "branche refusée", t.agent + " : " + del.branch);
         } else if (!del.rejected.empty()) {
             t.agent = del.agent.empty() ? "(tâche " + del.localId + ")" : del.agent;
             t.done = t.failed = true;
             t.report = "Tâche « " + del.localId + " » refusée :\n" + del.rejected;
             addLog(&h, "Tâche « " + del.localId + " » refusée : " + util::firstLine(del.rejected, 120), true);
+            friction(h, "directive", "cerveau", "@@TACHE_LOCALE", "tâche refusée", del.localId + " : " + del.rejected);
         } else if (idx < 0) {
             t.agent = del.agent;
             t.done = t.failed = true;
-            if (int p = matchAgent(del.agent, proposed); p >= 0) {
+            const int p = matchAgent(del.agent, proposed);
+            friction(h, "directive", "cerveau", "@@DELEGUER", p >= 0 ? "agent pas encore accepté" : "agent inconnu",
+                     del.agent + " : " + del.task);
+            if (p >= 0) {
                 t.report = "« " + proposed[p] + " » n'existe pas encore : sa création attend l'accord de l'humain. "
                            "Redélègue cette tâche une fois l'agent créé.";
                 addLog(&h, "Tâche pour « " + proposed[p] + " » écartée : agent pas encore accepté.");
@@ -5345,6 +5380,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                 if (l && l->stage == AgentStage::Error) {
                     t.done = t.failed = true;
                     t.report = "Non envoyée : worktree de l'agent impossible — " + l->detail;
+                    friction(h, "worktree", t.agent, "", "préparation du worktree en échec", l->detail);
                     integ.finish(t.agent);
                     changed = true;
                     continue;
@@ -5403,6 +5439,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                 continue;
             }
             addLog(&h, "↻ " + t.agent + " : contexte allégé (récap + nouvelle conversation) — " + why + ".");
+            if (overloaded(settings, st)) friction(h, "contexte", t.agent, "", "contexte trop chargé", why);
             agentConv[t.agent] = id = nid;
             st = h.status(id);
         }
@@ -5410,6 +5447,8 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             addLog(&h, t.agent + " : modèle « " + t.model + " » " +
                            (settings.excellence() ? "écarté (qualité Excellence)" : "non autorisé") + ", remplacé par « " +
                            model + " ».");
+        if (!t.model.empty() && model != t.model)
+            friction(h, "directive", "cerveau", "modele=", "modèle remplacé", t.agent + " : " + t.model + " → " + model);
         t.model = model;
         t.effort = effort;
         t.convId = id;
@@ -5448,7 +5487,10 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                    "mesures, de le fusionner ou de l'abandonner. Donne donc des chiffres comparables à la référence "
                    "dans ton compte rendu.";
         else if (!iso && !t.branch.empty())
+        {
             addLog(&h, t.agent + " : `branche=" + t.branch + "` ignorée (isolation des agents désactivée).", true);
+            friction(h, "directive", "cerveau", "branche=", "isolation désactivée", t.agent + " : " + t.branch);
+        }
         // Tâche déjà envoyée une fois (limite d'usage atteinte en plein travail, processus arrêté…) : l'agent
         // reprend là où il en était au lieu de tout refaire.
         if (t.sentAt > 0)
@@ -5596,6 +5638,9 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
                                          ", après " + std::to_string(t.fixRounds) +
                                          " correction(s). Le travail n'est pas intégré ; il sera sauvegardé dans une branche "
                                          "`orch/rejet/…` avant la prochaine tâche de cet agent.");
+                    friction(h, conflict ? "conflit" : "verification", t.agent, "",
+                             conflict ? "conflit de fusion, intégration abandonnée" : "vérification rouge, intégration abandonnée",
+                             conflict ? l.detail : l.verifyNote);
                     addLog(&h, "✗ " + t.agent + " : intégration abandonnée après " + std::to_string(t.fixRounds) +
                                    " correction(s).", true);
                     break;
@@ -5622,6 +5667,8 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
                 }
                 ++t.fixRounds;
                 t.lastFailure = conflict ? "conflit sur " + l.detail : "tests rouges après fusion (" + l.verifyNote + ")";
+                friction(h, conflict ? "conflit" : "verification", t.agent, "",
+                         conflict ? "conflit de fusion renvoyé à l'agent" : "vérification rouge renvoyée à l'agent", t.lastFailure);
                 t.integrating = false;
                 t.priorReport = t.report;
                 t.turnsAtSend = st.turns;
@@ -5723,6 +5770,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             if (sendTo(h, t.convId, msg,
                        SendOptions{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane})) {
                 t.turnsAtSend = st.turns;
+                friction(h, "compte_rendu", t.agent, "", "rendu avant la fin d'une commande, relancé", st.lastText);
                 addLog(&h, "↻ " + t.agent + " a rendu la main avant la fin de sa commande en arrière-plan : "
                            "ClaudeDesk lui demande d'attendre le résultat.");
                 continue;
@@ -5752,6 +5800,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
                 opt.noAttribution = settings.noAttribution;
                 if (sendTo(h, t.convId, msg, opt)) {
                     t.turnsAtSend = st.turns;
+                    friction(h, "compte_rendu", t.agent, "", "traces de pilotage, relancé", t.traces.front());
                     addLog(&h, "✎ " + t.agent + " : traces de pilotage dans ses fichiers, renvoyé pour les retirer (" +
                                    std::to_string(t.traces.size()) + ").");
                     continue;
@@ -5766,6 +5815,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             t.report = !util::trim(st.reportText).empty() ? st.reportText : st.lastText;
             if (reportIsEmpty(t.report) && t.retries > 0) {
                 t.failed = true;
+                friction(h, "compte_rendu", t.agent, "", "compte rendu vide après relance", t.task);
                 t.report = "(compte rendu vide, même après une relance automatique" +
                            std::string(t.account.empty() ? "" : " — compte « " + t.account + " »") + ")\n" + t.report;
             }
@@ -5995,6 +6045,7 @@ bool Orchestrator::retryEmptyReport(OrchestratorHost& h, OrchTask& t, const Part
     }
     if (!sendTo(h, t.convId, msg, opt)) return false;
     t.turnsAtSend = st.turns;
+    friction(h, "compte_rendu", t.agent, "", empty ? "compte rendu vide, relancé" : "aucune commande lancée, relancé", t.task);
     addLog(&h, "↻ " + t.agent + " : compte rendu " + (empty ? "vide" : "sans aucune commande") + ", relancé" +
                    (st.freeAccount ? " sur Claude" : "") + " (sans passer par l'orchestrateur).");
     return true;
@@ -6144,18 +6195,21 @@ void Orchestrator::startJob(OrchestratorHost& h, const JobRequest& req) {
     changed = true;
     const std::string first = util::firstLine(req.command, 100);
     if (!settings.backgroundJobs) {
-        teamNotes_.push_back("@@TACHE_DE_FOND refusée : l'humain n'a pas activé les tâches de fond pour ce projet. Confie "
-                             "la commande à un agent.");
+        refuseDirective(h, "@@TACHE_DE_FOND", "tâches de fond non activées",
+                        "@@TACHE_DE_FOND refusée : l'humain n'a pas activé les tâches de fond pour ce projet. Confie la "
+                        "commande à un agent.");
         return;
     }
     CommandRunner* r = h.gitRunner();
     const std::string root = h.projectDir();
     if (!r || root.empty()) {
-        teamNotes_.push_back("Tâche de fond impossible (dossier du projet inconnu) : `" + first + "`.");
+        refuseDirective(h, "@@TACHE_DE_FOND", "dossier du projet inconnu",
+                        "Tâche de fond impossible (dossier du projet inconnu) : `" + first + "`.");
         return;
     }
     if (jobsRunning() >= 3) {
-        teamNotes_.push_back("Tâche de fond refusée (3 tournent déjà) : `" + first + "`. Relance-la quand l'une aura fini.");
+        refuseDirective(h, "@@TACHE_DE_FOND", "3 tâches de fond déjà en cours",
+                        "Tâche de fond refusée (3 tournent déjà) : `" + first + "`. Relance-la quand l'une aura fini.");
         return;
     }
     std::string agent, dir = root;
@@ -6164,8 +6218,9 @@ void Orchestrator::startJob(OrchestratorHost& h, const JobRequest& req) {
         for (auto& a : h.agents()) names.push_back(a.name);
         int idx = matchAgent(req.agent, names);
         if (idx < 0) {
-            teamNotes_.push_back("Tâche de fond refusée : agent inconnu « " + req.agent + " » (sans agent, elle tourne à "
-                                 "la racine du projet).");
+            refuseDirective(h, "@@TACHE_DE_FOND", "agent inconnu",
+                            "Tâche de fond refusée : agent inconnu « " + req.agent + " » (sans agent, elle tourne à la "
+                            "racine du projet).");
             return;
         }
         agent = names[idx];
@@ -6174,7 +6229,7 @@ void Orchestrator::startJob(OrchestratorHost& h, const JobRequest& req) {
     }
     auto outDir = util::pathFromUtf8(root) / "_fond";
     if (!ensureIgnoredDir(outDir)) {
-        teamNotes_.push_back("Tâche de fond impossible : dossier `_fond/` non créé.");
+        refuseDirective(h, "@@TACHE_DE_FOND", "dossier _fond non créé", "Tâche de fond impossible : dossier `_fond/` non créé.");
         return;
     }
     BackgroundJob j;
@@ -6370,6 +6425,7 @@ std::string Orchestrator::holdChatForRotation(OrchestratorHost& h) {
     if (why.empty()) return {};
     chatRotateFrom_ = brainConvId;
     changed = true;
+    if (!brainRotating_ && overloaded(settings, st)) friction(h, "contexte", "cerveau", "", "contexte trop chargé", why);
     addLog(&h, "↻ Orchestrateur : récap avant votre message, qui partira ensuite — " + why + ".", true);
     if (!brainRotating_)
         if (std::string nid = h.rotate("", brainConvId); !nid.empty()) conversationReplaced(brainConvId, nid);
@@ -6412,12 +6468,12 @@ void Orchestrator::conversationReplaced(const std::string& oldId, const std::str
     changed = true;
 }
 
-std::string Orchestrator::brainRefresher() const {
+std::string Orchestrator::brainRefresher(bool withObjective) const {
     std::string r = "_(Contexte allégé : ta conversation précédente a été résumée ; son récap figure dans ton contexte, avec "
-                    "les notes du projet. Le protocole @@DELEGUER / @@HUMAIN / @@TERMINE est inchangé.)_\n\n# Rappel de "
-                    "l'objectif\n" +
-                    util::trim(settings.objective) + "\n\nCycle " + std::to_string(cycle) +
-                    " ; utilise les noms d'agents exacts (liste dans ton contexte).\n\n";
+                    "les notes du projet. Le protocole @@DELEGUER / @@HUMAIN / @@TERMINE est inchangé.)_\n\n";
+    if (withObjective)
+        r += "# Rappel de l'objectif\n" + util::trim(settings.objective) + "\n\nCycle " + std::to_string(cycle) +
+             " ; utilise les noms d'agents exacts (liste dans ton contexte).\n\n";
     // État tenu par ClaudeDesk : il fait foi sur le récap rédigé (qui peut dater ou se tromper).
     std::string open, queued;
     for (auto& t : tasks) {

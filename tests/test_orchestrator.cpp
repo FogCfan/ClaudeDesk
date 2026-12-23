@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "claude/Friction.h"
 #include "claude/Orchestrator.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -1049,6 +1050,83 @@ TEST_CASE("orchestrateur : relance et reprise signalées au cerveau") {
     const std::string& again = h.convs["brain"].received.back();
     CHECK(again.find("Reprise après interruption") == 2);
     CHECK(again.find("Reprise après interruption", 10) == std::string::npos);
+}
+
+TEST_CASE("orchestrateur : relance sur une conversation neuve, l'objectif n'est envoyé qu'une fois") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "Construire E7 Twin";
+    const auto file = std::filesystem::temp_directory_path() / ("cd_friction_r_" + util::newUuid().substr(0, 8) + ".jsonl");
+    o.frictionFile = file;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@TERMINE\nfini\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::Finished);
+    h.convs["brain"].st.contextTokens = 900000;  // trop chargée : remplacée à la relance
+    REQUIRE(o.start(h));                         // récap en cours
+    o.tick(h);
+    REQUIRE(o.brainConvId == "brain#1");
+    REQUIRE(h.convs["brain#1"].received.size() == 1);
+    const std::string& m = h.convs["brain#1"].received[0];
+    const size_t first = m.find("Construire E7 Twin");
+    REQUIRE(first != std::string::npos);
+    CHECK(m.find("Construire E7 Twin", first + 1) == std::string::npos);
+    CHECK(m.find("Cycle 0") == std::string::npos);
+    CHECK(m.find("Contexte allégé") != std::string::npos);
+
+    // Remplacement en cours de route : le rappel reste complet.
+    h.answer("brain#1", "@@DELEGUER 02\nInstalle.\n@@FIN");
+    o.tick(h);
+    h.convs["brain#1"].st.contextTokens = 900000;
+    h.answer("conv:02 Build", "Fait.");
+    o.tick(h);  // récap en cours
+    o.tick(h);
+    REQUIRE(o.brainConvId == "brain#1#2");
+    const std::string& r = h.convs[o.brainConvId].received.back();
+    CHECK(r.find("# Rappel de l'objectif\nConstruire E7 Twin") != std::string::npos);
+    CHECK(r.find("Cycle 1 ;") != std::string::npos);
+    CHECK(summarizeFrictions(readFrictions(file)).byType.at("contexte") == 2);
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
+}
+
+TEST_CASE("frictions : le moteur note les directives refusées, les réponses sans directive et les relances") {
+    const auto dir = std::filesystem::temp_directory_path() / ("cd_friction_o_" + util::newUuid().substr(0, 8));
+    std::filesystem::create_directories(dir);
+    FakeHost h;
+    Orchestrator o;
+    o.frictionFile = dir / kFrictionFile;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 09 Inconnu\nA.\n@@FIN\n@@DELEGUER 02 | branche=orch/x\nB.\n@@FIN\n"
+                      "@@DELEGUER 01 | apres=personne\nC.\n@@FIN\n@@INTERROMPRE 09\nstop\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "");
+    o.tick(h);  // compte rendu vide : relancé
+    h.answer("conv:01 Modèle", "Fait.");
+    if (h.convs["conv:02 Build"].st.busy) h.answer("conv:02 Build", "Fait.");
+    for (int i = 0; i < 4; ++i) {
+        o.tick(h);
+        if (h.convs["conv:02 Build"].st.busy) h.answer("conv:02 Build", "Fait.");
+    }
+    h.answer("brain", "Je réfléchis encore.");
+    o.tick(h);
+
+    const auto list = readFrictions(o.frictionFile);
+    auto has = [&](const char* type, const char* actor, const char* target, const char* reason) {
+        for (auto& f : list)
+            if (f.type == type && f.actor == actor && f.target == target && f.reason == reason) return true;
+        return false;
+    };
+    for (auto& f : list) MESSAGE(frictionLine(f));
+    CHECK(has("directive", "cerveau", "@@DELEGUER", "agent inconnu"));
+    CHECK(has("directive", "cerveau", "branche=", "branche refusée"));
+    CHECK(has("directive", "cerveau", "apres=", "agent inconnu"));
+    CHECK(has("directive", "cerveau", "@@INTERROMPRE", "agent inconnu"));
+    CHECK(has("compte_rendu", "01 Modèle", "", "compte rendu vide, relancé"));
+    CHECK(has("sans_directive", "cerveau", "", "réponse sans directive"));
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
 }
 
 TEST_CASE("orchestrateur : segments d'affichage et messages de ClaudeDesk") {
@@ -2647,6 +2725,7 @@ TEST_CASE("isolation : conflit renvoyé à l'agent, puis intégré après sa cor
     o.settings.maxParallel = 2;
     o.settings.isolation.enabled = true;
     o.settings.isolation.verifyCommand = "exit 0";
+    o.frictionFile = repo.base / kFrictionFile;
     REQUIRE(o.start(h));
     h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN\n@@DELEGUER 02 Build\nB\n@@FIN");
     REQUIRE(spin(o, h, [&] {
@@ -2683,6 +2762,9 @@ TEST_CASE("isolation : conflit renvoyé à l'agent, puis intégré après sa cor
     CHECK(last.find("**Fait** : B") != std::string::npos);  // compte rendu initial gardé
     CHECK(last.find("Après correction demandée par ClaudeDesk (1)") != std::string::npos);
     CHECK(last.find("**Intégration** : fusionnée") != std::string::npos);
+    const auto noted = summarizeFrictions(readFrictions(o.frictionFile));
+    CHECK(noted.byType.at("conflit") == 1);
+    CHECK(noted.byActor.at("02 Build") == 1);
 }
 
 TEST_CASE("isolation : titre du commit tiré du compte rendu") {

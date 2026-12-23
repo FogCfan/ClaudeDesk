@@ -248,6 +248,8 @@ void Orchestrator::collectMission(OrchestratorHost& h, OrchTask& m, const Partic
         m.superNote += "- Directives ignorées (@@NOUVEL_AGENT, @@TACHE_DE_FOND, @@INTERROMPRE, @@POUSSER, @@PAUSE, "
                        "@@TACHE_LOCALE) : elles sont réservées à l'orchestrateur ; mentionne le besoin dans ton compte "
                        "rendu de mission.\n";
+    if (!d.newAgents.empty() || !d.jobs.empty() || !d.interrupts.empty() || d.push || d.pause || !d.localTasks.empty())
+        friction(h, "directive", m.agent, "", "directives réservées ignorées", text);
     if (d.needHuman) {
         endMission(h, m,
                    "**Question remontée par " + m.agent +
@@ -270,15 +272,18 @@ void Orchestrator::collectMission(OrchestratorHost& h, OrchTask& m, const Partic
             t.agent = idx >= 0 ? team[idx] : del.agent;
             t.done = t.failed = true;
             t.report = "Refusée : le plafond de séries de cette mission est atteint, conclus par @@TERMINE.";
+            friction(h, "directive", m.agent, "@@DELEGUER", "plafond de séries de la mission", t.task);
         } else if (idx < 0) {
             t.agent = del.agent;
             t.done = t.failed = true;
             t.report = "« " + del.agent + " » ne fait pas partie de ta sous-équipe (" + joinNames(team) +
                        ") : seul l'orchestrateur peut confier une tâche à un autre agent.";
+            friction(h, "directive", m.agent, "@@DELEGUER", "hors de la sous-équipe", del.agent + " : " + t.task);
         } else if (!del.branch.empty() && (!validTaskBranch(del.branch) || del.branch == integ.target)) {
             t.agent = team[idx];
             t.done = t.failed = true;
             t.report = "Branche refusée « " + del.branch + " » : nom invalide ou réservé (`branche=exp/<sujet>`).";
+            friction(h, "directive", m.agent, "branche=", "branche refusée", t.agent + " : " + del.branch);
         } else {
             t.agent = team[idx];
             ++m.subTasks;

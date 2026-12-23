@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -785,6 +786,8 @@ struct QaEntry {
 class Orchestrator {
 public:
     OrchestratorSettings settings;
+    // Journal des frictions (claude/Friction.h) du projet ; vide : rien n'est noté. Non enregistré avec l'état.
+    std::filesystem::path frictionFile;
     OrchState state = OrchState::Idle;
     // Motif de la pause. kRemaining y marque le temps restant jusqu'à pauseDeadline : l'afficher par pauseReasonAt,
     // qui le recalcule à chaque image (sinon la durée resterait figée à celle du début de la pause).
@@ -1145,6 +1148,11 @@ private:
     const OrchTask* dependency(const OrchTask& t) const;
     bool chainedFollowUp(const OrchTask& done) const;  // une suite conditionnelle part grâce à cette tâche
     void addLog(OrchestratorHost* h, const std::string& text, bool important = false);
+    // Seul point d'écriture du journal des frictions.
+    void friction(OrchestratorHost& h, const char* type, const std::string& actor, const std::string& target,
+                  const std::string& reason, const std::string& excerpt);
+    // Directive refusée, ignorée ou sans effet : dit au cerveau au prochain compte rendu, et notée.
+    void refuseDirective(OrchestratorHost& h, const char* directive, const char* reason, const std::string& note);
     void pauseFrom(OrchState from, const std::string& reason, OrchestratorHost* h);
     void budgetPause(OrchestratorHost& h);
     void brainPause(OrchestratorHost& h, const std::string& note);
@@ -1173,7 +1181,7 @@ private:
     bool brainRotating_ = false;             // récap du cerveau en cours : le message attend dans pendingBrain_
     std::string pendingBrain_;
     std::string chatRotateFrom_;             // message direct de l'humain retenu : conversation du cerveau à remplacer
-    std::string brainRefresher() const;      // rappel de l'objectif et de l'équipe pour un cerveau tout neuf
+    std::string brainRefresher(bool withObjective) const;      // rappel de l'objectif et de l'équipe pour un cerveau tout neuf
     bool brainRefresh_ = false;              // cerveau neuf : son prochain message commence par brainRefresher()
     bool reviveOnTick_ = false;              // rechargée avec une question en attente et des tâches en vol
     bool draining_ = false;          // finishThenPause : tâches en cours relevées pendant la pause

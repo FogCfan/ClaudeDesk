@@ -82,6 +82,24 @@ un nouvel agent n'est JAMAIS créé sans l'accord de l'humain : `pendingAgents` 
 
 super agents (`src/claude/SuperAgents.cpp`, `OrchestratorSettings::superAgents` = `SuperAgentDef{name, team}`) : une délégation à un super agent devient une MISSION (`OrchTask::mission`, pas de place dans maxParallel, pas de worktree, outils du cerveau via `SendOptions::coordinator`) ; son tour est lu par `collectMission` (ses @@DELEGUER → sous-tâches `parent`/`forParent`, ajoutées après le parcours via `spawned_` ; @@TERMINE ou @@HUMAIN = fin de mission), `pumpMissions` lui envoie les comptes rendus de sa sous-équipe (exclus de ceux du cerveau : `markReported`/`progressSection` sautent `forParent`), `releaseEndedMissions` rend au cerveau les sous-tâches d'une mission finie ou interrompue ; plafond `superMaxRounds`. Proposés par `@@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b` (même accord que les agents : `NewAgent::super`), définis aussi par le Designer (`DesignAgent::leads` → `applyDesign`) ou dans Exécution › Super agents.
 
+### Journal des frictions
+
+`src/claude/Friction.{h,cpp}` (2026-12-23) : ce qui gêne l'orchestration, sans appel à un modèle. Une ligne JSON par
+événement dans `_frictions.jsonl`, à côté de `_orchestrateur.json` : `date` (secondes Unix), `type`, `acteur` (« cerveau »
+ou nom de l'agent), `cible` (directive concernée), `raison` (formule courte et stable, sur laquelle on regroupe),
+`extrait` (une ligne, 160 caractères au plus). 256 Ko au plus : les plus anciennes lignes partent.
+
+- Types : `directive` (refusée, ignorée, sans effet ou remplacée), `sans_directive`, `compte_rendu` (vide ou relancé),
+  `conflit` et `verification` (renvoyés à l'agent, ou abandon), `contexte` (conversation trop chargée remplacée),
+  `worktree` (préparation en échec).
+- Moteur : `Orchestrator::friction` est le seul point d'écriture (`refuseDirective` = note au cerveau + friction).
+  `frictionFile` est posé par `OrchRuns` ; vide, ou dossier absent : rien n'est écrit. Un échec d'écriture est ignoré.
+- Lecture : `readFrictions` (lignes abîmées ignorées), `summarizeFrictions` (par type et acteur sur une période) ;
+  `outils/audit_orchestrateur.py` affiche le nombre par type et les trois raisons les plus fréquentes.
+- Pas encore noté : les outils et commandes refusés à un agent ou au cerveau. Le `result` du flux porte
+  `permission_denials`, mais `ClaudeSession` ne le lit pas : il faudrait l'y cumuler, l'exposer dans
+  `ParticipantStatus` (rempli par l'hôte), puis noter la différence à la fin de chaque tour.
+
 ### Git des agents, push, dépôt distant
 
 `OrchestratorSettings::agentGit` ("" | "commit" | "push", réglage « Git des agents ») règle À LA FOIS le prompt du

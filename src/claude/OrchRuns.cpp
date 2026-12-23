@@ -5,6 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "claude/Friction.h"
+#include "util/Paths.h"
 #include "util/Strings.h"
 
 namespace claude {
@@ -340,6 +342,7 @@ OrchRun& OrchRuns::add(const std::string& project) {
     if (OrchRun* r = find(project)) return *r;
     runs_.push_back(std::make_unique<OrchRun>());
     runs_.back()->project = project;
+    runs_.back()->engine.frictionFile = util::pathFromUtf8(project) / kFrictionFile;
     return *runs_.back();
 }
 
