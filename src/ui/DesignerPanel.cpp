@@ -356,9 +356,11 @@ void App::designerCreate() {
         toast("Le projet à continuer n'existe plus : " + d.targetProject, true);
         return;
     }
-    if (target && orch_ && orch_->running() && orchProject_ == d.targetProject) {
-        toast("L'orchestrateur de ce projet travaille : arrêtez-le avant d'ajouter une équipe.", true);
-        return;
+    if (target) {
+        if (const OrchVerdict v = orchRuns_.designVerdict(util::pathToUtf8(target->path), target->name); !v.ok) {
+            toast(v.reason, true);
+            return;
+        }
     }
     for (auto& p : workspace_.projects())
         if (!target && lowerStr(p->name) == lowerStr(util::trim(d.design.name))) {
@@ -422,14 +424,16 @@ void App::designerCreate() {
     if (written || kept)
         msg += ", " + std::to_string(written) + " fichier(s) de départ" + (kept ? " (" + std::to_string(kept) + " déjà présents, conservés)" : "");
     toast(msg + ".");
-    if (orch_ && orch_->running()) {
+    if (orchRuns_.anyRunning()) {
         toast("Une orchestration est en cours : celle de « " + proj->name +
               " » est prête ; choisissez ce projet dans la page Orchestrateur quand vous voudrez.");
         return;
     }
     if (!loadOrchestrator(proj)) return;
     if (d.openOrchestrator || d.startNow) page_ = 2;
-    if (d.startNow) orchestratorStart();
+    if (d.startNow) {
+        if (const OrchVerdict v = orchLaunch(util::pathToUtf8(proj->path), {}); !v.ok) toast(v.reason, true);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1249,8 +1253,7 @@ void App::drawDesignerPage() {
                        "Relisez l'objectif dans la page Orchestrateur, puis lancez l'orchestration.");
             ImGui::Spacing();
             if (ImGui::Button("Ouvrir l'orchestrateur")) {
-                if (ws::Folder* p = workspace_.findFolderByPath(util::pathFromUtf8(d.createdProject)))
-                    if (!(orch_ && orch_->running())) loadOrchestrator(p);
+                orchShow(d.createdProject, false);
                 page_ = 2;
             }
             ImGui::SameLine();

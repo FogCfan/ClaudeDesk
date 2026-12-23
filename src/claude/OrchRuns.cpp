@@ -1,6 +1,7 @@
 #include "claude/OrchRuns.h"
 
 #include <algorithm>
+#include <climits>
 
 #include "util/Strings.h"
 
@@ -25,6 +26,166 @@ bool OrchRun::active() const {
     for (auto& j : engine.jobs)
         if (j.running()) return true;
     return false;
+}
+
+bool OrchRun::busy() const {
+    if (engine.running()) return true;
+    return engine.state != OrchState::Idle && active();
+}
+
+namespace {
+
+int heldPlaces(const Orchestrator& o) {
+    return (int)std::count_if(o.tasks.begin(), o.tasks.end(),
+                              [](const OrchTask& t) { return t.sent && !t.done && !t.mission; });
+}
+
+std::string quoted(const std::string& name) { return "« " + name + " »"; }
+
+OrchVerdict refuse(std::string reason, std::string conflictId = {}) {
+    return {false, std::move(reason), std::move(conflictId)};
+}
+
+}  // namespace
+
+std::vector<OrchSummary> OrchRuns::summarize(const std::string& shown, int64_t now, int64_t windowResetsAt,
+                                             const std::function<OrchFacts(const OrchRun&)>& facts) const {
+    std::vector<OrchSummary> out;
+    for (OrchRun* r : all()) {
+        const Orchestrator& o = r->engine;
+        const OrchFacts f = facts(*r);
+        OrchSummary s;
+        s.id = r->project;
+        s.name = f.name;
+        s.state = o.state;
+        s.shown = r->project == shown;
+        s.active = r->busy();
+        s.draining = o.state == OrchState::Paused && o.draining();
+        s.brainBusy = f.brainBusy;
+        s.cycle = o.cycle;
+        s.maxCycles = std::max(0, o.settings.maxCycles);
+        s.working = o.tasksWorking();
+        s.agents = f.agents;
+        for (auto& t : o.tasks) {
+            if (t.done) continue;
+            if (!t.sent) ++s.queued;
+            if (!t.sent && s.waitReason.empty()) s.waitReason = t.waitReason;
+        }
+        if (s.waitReason.empty()) s.waitReason = o.integ.verifyWait();
+        s.questionSeq = o.questionSeq;
+        s.approvals = f.approvals;
+        if (o.state == OrchState::WaitingHuman) {
+            s.questions = std::max(1, (int)o.questions.size());
+            s.questionTitle = o.questions.empty() ? o.humanQuestion.substr(0, o.humanQuestion.find('\n'))
+                                                  : o.questions.front().title;
+        }
+        if (o.state != OrchState::Idle || o.cycle > 0) {
+            const bool stale = o.subscription && !o.running() && o.windowStale(windowResetsAt, now);
+            const double used = o.budgetFraction();
+            s.budget = used < 0 ? -1 : stale ? 0 : used;
+            s.budgetLabel = o.budgetLabel();
+        }
+        if (o.state == OrchState::Paused || o.state == OrchState::UsagePause) s.pauseReason = o.pauseReasonAt(now);
+        s.startedAt = o.runStartedAt;
+        if (!o.log.empty()) s.lastEventAt = o.log.back().time, s.lastEvent = o.log.back().text;
+        out.push_back(std::move(s));
+    }
+    auto rank = [](const OrchSummary& s) { return s.questions > 0 || s.approvals > 0 ? 0 : s.active ? 1 : 2; };
+    std::stable_sort(out.begin(), out.end(),
+                     [&](const OrchSummary& a, const OrchSummary& b) { return rank(a) < rank(b); });
+    return out;
+}
+
+OrchPool OrchRuns::pool(int maxAgents, double usage, double ceiling) const {
+    OrchPool p;
+    p.automatic = maxAgents <= 0;
+    p.usage = usage;
+    p.ceiling = ceiling;
+    std::vector<SlotRun> slots;
+    int widest = 0;
+    for (OrchRun* r : all()) {
+        const Orchestrator& o = r->engine;
+        SlotRun s;
+        s.active = r->busy();
+        s.maxParallel = std::max(1, o.settings.maxParallel);
+        s.held = heldPlaces(o);
+        if (s.active) widest = std::max(widest, s.maxParallel);
+        p.working += s.held;
+        for (auto& t : o.tasks)
+            if (!t.sent && !t.done && util::startsWith(t.waitReason, "attend une place")) ++p.waiting;
+        if (o.subscription && o.reservesSession() && o.windowBase >= 0)
+            p.reserved += std::max(0.0, o.sessionAllowance() - o.windowSpent);
+        slots.push_back(s);
+    }
+    p.maxAgents = slotCeiling(slots, maxAgents);
+    if (p.maxAgents <= 0) p.maxAgents = widest;  // une seule active : son propre plafond
+    return p;
+}
+
+OrchVerdict OrchRuns::launchVerdict(const std::string& id, const LaunchFacts& f, const NameOf& name) const {
+    if (!f.exists) return refuse("Ce projet n'existe plus dans vos projets.");
+    if (f.agents <= 0) return refuse(quoted(f.name) + " n'a aucun agent : créez un dossier par agent.");
+    if (!f.cliFound) return refuse("Claude Code est introuvable sur cette machine.");
+    if (const OrchRun* r = find(id)) {
+        const OrchState st = r->engine.state;
+        if (r->engine.running()) return refuse("L'orchestration de " + quoted(f.name) + " est déjà au travail.", id);
+        if (st == OrchState::Paused && r->busy())
+            return refuse(quoted(f.name) + " finit encore ses tâches : attendez la fin avant d'en lancer une neuve.", id);
+        if (st == OrchState::Paused)
+            return refuse(quoted(f.name) + " est en pause : reprenez-la, ou arrêtez-la avant d'en lancer une neuve.", id);
+    }
+    if (const OrchRun* other = otherRunning(id))
+        return refuse(quoted(name(other->project)) + " travaille déjà : une seule orchestration à la fois.",
+                      other->project);
+    if (!f.refusal.empty()) return refuse(f.refusal, f.conflictId);
+    if (f.objectiveMissing) return refuse("Donnez d'abord un objectif à cette orchestration.");
+    return {};
+}
+
+OrchVerdict OrchRuns::resumeVerdict(const std::string& id, const LaunchFacts& f, const NameOf& name) const {
+    if (!f.exists) return refuse("Ce projet n'existe plus dans vos projets.");
+    const OrchRun* r = find(id);
+    if (!r || (r->engine.state != OrchState::Paused && r->engine.state != OrchState::UsagePause))
+        return refuse("L'orchestration de " + quoted(f.name) + " n'est pas en pause.");
+    if (!f.cliFound) return refuse("Claude Code est introuvable sur cette machine.");
+    if (const OrchRun* other = otherRunning(id))
+        return refuse(quoted(name(other->project)) + " travaille déjà : une seule orchestration à la fois.",
+                      other->project);
+    if (!f.refusal.empty()) return refuse(f.refusal, f.conflictId);
+    return {};
+}
+
+OrchVerdict OrchRuns::answerVerdict(const std::string& id, int questionSeq, const std::string& answer) const {
+    const OrchRun* r = find(id);
+    if (!r) return refuse("Cette orchestration n'est plus chargée.");
+    if (r->engine.state != OrchState::WaitingHuman) return refuse("Cette orchestration n'attend aucune réponse.");
+    if (r->engine.questionSeq != questionSeq)
+        return refuse("La question a changé entre-temps : relisez-la avant de répondre.");
+    if (util::trim(answer).empty()) return refuse("La réponse est vide.");
+    return {};
+}
+
+OrchVerdict OrchRuns::designVerdict(const std::string& id, const std::string& name) const {
+    const OrchRun* r = find(id);
+    if (!r || !r->busy()) return {};
+    if (r->engine.running())
+        return refuse("L'orchestrateur de " + quoted(name) + " travaille : arrêtez-le avant d'ajouter une équipe.", id);
+    return refuse(quoted(name) + " finit encore ses tâches : attendez la fin avant d'ajouter une équipe.", id);
+}
+
+OrchVerdict OrchRuns::replaceVerdict(const std::string& id, const std::string& name) const {
+    const OrchRun* r = find(id);
+    if (!r || !r->busy()) return {};
+    if (r->engine.running())
+        return refuse("L'orchestration de " + quoted(name) + " travaille : mettez-la en pause pour le remplacer.", id);
+    return refuse(quoted(name) + " finit encore ses tâches : attendez la fin pour le remplacer.", id);
+}
+
+std::vector<OrchRun*> OrchRuns::limitTargets(const OrchRun* owner, bool accountWide) const {
+    std::vector<OrchRun*> out;
+    for (OrchRun* r : all())
+        if (r == owner || (accountWide && r->engine.running())) out.push_back(r);
+    return out;
 }
 
 RestorePlan planRestore(const std::string& latest, const std::vector<std::string>& listed,

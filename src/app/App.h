@@ -570,7 +570,7 @@ private:
     bool isOrchConversation(const std::string& id) const;
     void requestQuit();
     void stopAgents(AgentStop mode, bool closing, bool shownOnly = false);  // shownOnly : orchestration affichée
-    void orchestratorStopAgents(AgentStop mode, bool closing, bool shownOnly = false);
+    void orchestratorStopAgents(AgentStop mode, bool closing, bool shownOnly = false, const std::string& only = {});
     void drawQuitDialog();
     void drawStopAgentsItems(bool shownOnly = false);
     // Interrompre UN agent (bouton « Arrêter » de sa carte, menu du panneau Projets, Fichier › Arrêter les agents) :
@@ -578,6 +578,32 @@ private:
     void requestAgentStop(const std::string& agent, const std::string& project = {});  // "" : celle affichée
     void drawAgentStopDialog();
     void orchestratorInterruptAgent(const std::string& project, const std::string& agent, const std::string& reason);
+    // --- Orchestrations : interface des pages (OrchControl.cpp) ---
+    // `id` = chemin du projet. Garder l'id d'une image à l'autre, jamais un pointeur ; hors de la page Orchestrateur,
+    // ne pas lire orch_.
+    using OrchSummary = claude::OrchSummary;
+    using OrchPool = claude::OrchPool;
+    using OrchVerdict = claude::OrchVerdict;
+    const std::vector<OrchSummary>& orchList();  // questions d'abord, puis actives ; refaite une fois par image
+    OrchPool orchPool() const;
+    OrchVerdict orchCanLaunch(const std::string& id);  // sans effet : griser un bouton, expliquer
+    OrchVerdict orchLaunch(const std::string& id, const std::string& objective);  // "" : l'objectif enregistré
+    void orchShow(const std::string& id, bool discussion);
+    void orchPause(const std::string& id);
+    OrchVerdict orchResume(const std::string& id);
+    void orchStop(const std::string& id, AgentStop mode);  // id vide : toutes
+    OrchVerdict orchAnswer(const std::string& id, int questionSeq, const std::string& answer);
+    void orchInterrupt(const std::string& id, const std::string& agent, const std::string& reason);
+    void orchClose(const std::string& id);  // retire de la liste, si inactive ; le fichier reste
+    claude::Orchestrator* orchEngine(const std::string& id);  // lecture détaillée ; nullptr si non chargée
+    bool orchLoad(const std::string& id);                     // chargée et affichée, sans changer de page
+    claude::LaunchFacts orchLaunchFacts(const std::string& id);
+    std::string orchName(const std::string& id);
+    std::vector<OrchSummary> orchList_;
+    uint64_t orchListFrame_ = 0, orchFrame_ = 1;  // orchFrame_ : avancé par tickOrchestrator
+    std::string orchConflictKey_, orchConflictReason_, orchConflictId_;  // conflit d'un projet non chargé (1 s)
+    double orchConflictAt_ = -1e9;
+
     // Demandes d'autorisation des agents au travail : réponse d'office selon OrchestratorSettings::agentApprovals.
     // `only` : la conversation qui vient de recevoir une demande (réglée avant tout signal d'attente).
     void autoApproveAgents(OpenConversation* only = nullptr, claude::OrchRun* run = nullptr);

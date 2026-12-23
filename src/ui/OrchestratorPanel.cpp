@@ -765,11 +765,15 @@ void App::orchestratorInterruptAgent(const std::string& project, const std::stri
     saveOrchestrator(*run);
 }
 
-void App::orchestratorStopAgents(AgentStop mode, bool closing, bool shownOnly) {
+void App::orchestratorStopAgents(AgentStop mode, bool closing, bool shownOnly, const std::string& only) {
     std::vector<claude::OrchRun*> targets = orchRuns_.stopTargets();
     if (shownOnly) {
         targets.clear();
         if (claude::OrchRun* run = shownRun()) targets.push_back(run);
+    }
+    if (!only.empty()) {
+        targets.clear();
+        if (claude::OrchRun* run = orchRuns_.find(only)) targets.push_back(run);
     }
     for (claude::OrchRun* run : targets) {
         AppOrchHost h(*this, *run);
@@ -925,6 +929,7 @@ void App::tickOrchestration(claude::OrchRun& run) {
 }
 
 void App::tickOrchestrator() {
+    ++orchFrame_;
     orchRuns_.sweep();
     orchRuns_.arbiter.beginFrame();
     // Option cliquée dans le fil : réponse à la question en attente, sinon simple message au cerveau (orchestration

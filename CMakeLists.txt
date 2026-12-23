@@ -156,6 +156,7 @@ add_executable(ClaudeDesk
     src/ui/PermissionPanel.cpp
     src/ui/Dashboard.cpp
     src/ui/Attention.cpp
+    src/ui/OrchControl.cpp
     src/ui/OrchestratorPanel.cpp
     src/ui/LocalModesPanel.cpp
     src/ui/DesignerPanel.cpp

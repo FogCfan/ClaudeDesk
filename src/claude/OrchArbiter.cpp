@@ -168,17 +168,19 @@ std::string OrchArbiter::verifyHolder(const std::string& project) const {
     return {};
 }
 
-std::string OrchArbiter::launchRefusal(const std::string& project) const {
+std::string OrchArbiter::launchRefusal(const std::string& project, std::string* conflict) const {
     const std::vector<ArbiterMember> all = photo();
     auto me = std::find_if(all.begin(), all.end(), [&](const ArbiterMember& m) { return m.project == project; });
     if (me == all.end()) return {};
     for (auto& m : all) {
         if (m.project == project) continue;
+        if (conflict) *conflict = m.project;  // lu seulement si une raison est rendue
         if (isActive(*m.engine) && workspacesConflict(me->dir, m.dir))
             return m.name + " travaille déjà dans ce dépôt. Mettez-la en pause, ou donnez à ce projet un clone séparé.";
         if (me->engine->settings.localModes.active() && holdsLocalLane(*m.engine))
             return m.name + " utilise déjà le modèle local. Mettez-la en pause, ou lancez ce projet sans mode d'économie.";
     }
+    if (conflict) conflict->clear();
     return {};
 }
 

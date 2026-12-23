@@ -1462,15 +1462,8 @@ void App::onUsageLimit(claude::ClaudeSession& s) {
     // Compte Claude par défaut : la limite vaut pour toutes les orchestrations sous abonnement. Autre compte : pour la
     // seule propriétaire de la conversation refusée.
     claude::OrchRun* owner = orchManages(s.localId) ? orchRunOf(s.localId) : nullptr;
-    std::vector<claude::OrchRun*> hit;
-    if (s.accountLabel.empty() && !apiBilling()) {
-        for (claude::OrchRun* run : orchRuns_.all())
-            if (run == owner || run->engine.running()) hit.push_back(run);
-    } else if (owner) {
-        hit.push_back(owner);
-    }
     bool paused = false;
-    for (claude::OrchRun* run : hit) {
+    for (claude::OrchRun* run : orchRuns_.limitTargets(owner, s.accountLabel.empty() && !apiBilling())) {
         bool wasPaused = run->engine.state == claude::OrchState::UsagePause;
         orchestratorLimitReached(*run, s.usageLimited);
         paused = paused || (!wasPaused && run->engine.state == claude::OrchState::UsagePause);

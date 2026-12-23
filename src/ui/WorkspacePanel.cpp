@@ -68,7 +68,7 @@ void legendRow(ui::Icon ic, const char* title, const char* text) {
 bool App::projectOrchestrated(const ws::Folder* project) {
     if (!project) return false;
     std::string path = util::pathToUtf8(project->path);
-    if (orchRuns_.find(path)) return true;
+    if (orchEngine(path)) return true;
     auto& c = orchFileCache_[path];
     if (now_ - c.first > 5.0 || c.first == 0) {
         std::error_code ec;
@@ -415,24 +415,14 @@ bool App::drawChain(ws::Folder* f, const ws::ConversationChain& c, const std::st
 }
 
 void App::openProjectOrchestrator(ws::Folder* project) {
-    if (!project) return;
-    if (!(orch_ && orchProject_ == util::pathToUtf8(project->path))) {
-        if (orch_ && orch_->running()) {
-            toast("L'orchestrateur d'un autre projet travaille : mettez-le en pause pour ouvrir celui de « " +
-                      project->name + " ».",
-                  true);
-            return;
-        }
-        if (!loadOrchestrator(project)) return;
-    }
-    openOrchestratorPage(true);
+    if (project) orchShow(util::pathToUtf8(project->path), true);
 }
 
 void App::drawOrchestratorNode(ws::Folder* project) {
     const auto& pal = ui::palette();
     const std::string ppath = util::pathToUtf8(project->path);
-    const claude::OrchRun* run = orchRuns_.find(ppath);
-    const bool loaded = run != nullptr;
+    const claude::Orchestrator* engine = orchEngine(ppath);
+    const bool loaded = engine != nullptr;
     // Discussion du cerveau (copie : le dessin des agents peut modifier le dossier)
     std::string brainId, brainRecap;
     int brainSessions = 0;
@@ -448,7 +438,7 @@ void App::drawOrchestratorNode(ws::Folder* project) {
     ImVec4 stateCol = pal.dim;
     bool active = false;
     if (loaded) {
-        switch (run->engine.state) {
+        switch (engine->state) {
             case claude::OrchState::Idle: state = brainId.empty() ? "pas encore lancé" : "prêt"; break;
             case claude::OrchState::Thinking: state = "réfléchit", stateCol = pal.accent, active = true; break;
             case claude::OrchState::Working: state = "les agents travaillent", stateCol = pal.accent, active = true; break;
@@ -738,8 +728,7 @@ void App::drawFolderNode(ws::Folder* f) {
     int total = f->totalConversations();
     int discussions = ws::countDiscussions(*f);
     std::string label = f->name + (discussions && !agent ? "  (" + std::to_string(discussions) + ")" : "");
-    const claude::OrchRun* run = agent ? orchRuns_.find(util::pathToUtf8(f->parent->path)) : nullptr;
-    const bool agentLive = run != nullptr;  // agent d'un projet dont l'orchestration est chargée
+    const bool agentLive = agent && orchEngine(util::pathToUtf8(f->parent->path));  // agent d'un projet dont l'orchestration est chargée
     AgentView av;
     if (agentLive) av = agentView(f->name);
     bool agentWorking = agentLive && av.working;
@@ -816,8 +805,9 @@ void App::drawFolderNode(ws::Folder* f) {
     bool removed = false;
     if (ImGui::BeginPopup("##folderctx")) {
         if (ImGui::MenuItem("Nouvelle conversation ici")) newConversation(f);
-        if (run && run->engine.canInterrupt(f->name)) {
-            if (ImGui::MenuItem("Interrompre sa tâche…")) requestAgentStop(f->name, run->project);
+        const std::string parentId = agentLive ? util::pathToUtf8(f->parent->path) : std::string();
+        if (const claude::Orchestrator* o = agentLive ? orchEngine(parentId) : nullptr; o && o->canInterrupt(f->name)) {
+            if (ImGui::MenuItem("Interrompre sa tâche…")) requestAgentStop(f->name, parentId);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Coupe la tâche que l'orchestrateur lui a confiée ; les autres agents continuent.");
         }
@@ -1151,8 +1141,8 @@ void App::drawInspector() {
         if (f->isProject && f->name != "Divers") {
             ui::sameLineIfFits(ui::buttonWidth("Orchestrer…"));
             if (ui::chip("Orchestrer…", &pal.dim)) {
-                if (!orch_ || !orch_->running()) loadOrchestrator(f);
-                page_ = 2;
+                orchShow(util::pathToUtf8(f->path), false);
+                page_ = 2;  // lancement refusé ailleurs : la page montre celle qui travaille
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Chaque thème du projet devient un agent ; une conversation « Orchestrateur »\n"
@@ -1172,11 +1162,10 @@ void App::drawInspector() {
                         f->projectKind = info.id;
                         workspace_.saveFolderMeta(f);
                         // L'orchestrateur du projet suit (s'il est chargé et ne travaille pas)
-                        if (claude::OrchRun* run = orchRuns_.find(util::pathToUtf8(f->path));
-                            run && !run->engine.running()) {
-                            run->engine.settings.projectKind = info.id;
-                            run->engine.changed = true;
-                            saveOrchestrator();
+                        if (claude::Orchestrator* o = orchEngine(util::pathToUtf8(f->path)); o && !o->running()) {
+                            o->settings.projectKind = info.id;
+                            o->changed = true;
+                            saveOrchestrations();
                         }
                     }
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", info.tagline);

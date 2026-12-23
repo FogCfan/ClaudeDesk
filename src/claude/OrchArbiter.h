@@ -58,7 +58,7 @@ public:
     bool verifySlot(const std::string& project) const { return verifyHolder(project).empty(); }
     std::string verifyHolder(const std::string& project) const;  // nom de l'autre projet qui vérifie, "" = libre
     // Raison de refuser un lancement ou une reprise (dossier ou voie locale pris par un autre), "" = permis.
-    std::string launchRefusal(const std::string& project) const;
+    std::string launchRefusal(const std::string& project, std::string* conflict = nullptr) const;
 
     // Part de la hausse d'usage qui revient à `project` : somme 1 entre les équipes au travail, au prorata du coût par
     // défaut de leurs modèles (à parts égales si tout est nul). Calculée une fois par image, pour toutes.

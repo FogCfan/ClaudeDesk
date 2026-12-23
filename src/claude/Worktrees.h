@@ -143,6 +143,7 @@ public:
     void tick(CommandRunner& runner, int64_t now, std::function<std::string()> verifyHeld = {});
     bool idle() const { return ops_.empty(); }
     bool verifying() const;  // une vérification (build, tests) est en cours
+    std::string verifyWait() const;  // pourquoi une vérification attend son tour, "" = aucune n'attend
     // Événements à journaliser (relevés et vidés par l'orchestrateur) : {texte, important}.
     std::vector<std::pair<std::string, bool>> events;
 
@@ -174,6 +175,7 @@ private:
     int64_t now_ = 0;
     CommandRunner* runner_ = nullptr;
     std::function<std::string()> verifyHeld_;  // le temps d'un tick
+    std::string verifyWaitNote_;
     // Retenue : l'opération sera relancée au prochain tick.
     bool verifyMustWait(Op& op, std::string& why);
 

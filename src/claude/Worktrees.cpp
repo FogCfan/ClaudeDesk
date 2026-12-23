@@ -388,8 +388,15 @@ bool Integrator::verifying() const {
     return std::any_of(ops_.begin(), ops_.end(), [](const std::unique_ptr<Op>& o) { return o->verifying && !o->done; });
 }
 
+std::string Integrator::verifyWait() const {
+    const bool waiting =
+        std::any_of(ops_.begin(), ops_.end(), [](const std::unique_ptr<Op>& o) { return o->waitingVerify && !o->done; });
+    return waiting ? verifyWaitNote_ : std::string();
+}
+
 bool Integrator::verifyMustWait(Op& op, std::string& why) {
     why = verifyHeld_ ? verifyHeld_() : std::string();
+    if (!why.empty()) verifyWaitNote_ = why;
     op.waitingVerify = !why.empty();
     return op.waitingVerify;
 }

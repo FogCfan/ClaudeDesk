@@ -274,7 +274,10 @@ void App::openProjectExport(ws::Folder* project, const std::string& autoPath) {
     }
     // Ce qui est en mémoire part sur le disque d'abord : l'archive doit contenir l'état actuel.
     saveAll();
-    if (orch_ && orchProject_ == util::pathToUtf8(project->path)) saveOrchestrator();
+    if (claude::Orchestrator* o = orchEngine(util::pathToUtf8(project->path))) {
+        o->changed = true;
+        saveOrchestrations();
+    }
     t.mode = 1;
     t.focus = true;
     t.projectPath = util::pathToUtf8(project->path);
@@ -343,12 +346,12 @@ void App::finishProjectImport() {
     if (t.replacing) {
         if (ws::Folder* old = workspace_.findFolderByPath(final)) {
             const std::string oldPath = util::pathToUtf8(old->path);
-            if (orch_ && orchProject_ == oldPath) {
-                if (orch_->running()) problem = "l'orchestration de l'ancien projet tourne";
-                else {
-                    orchRuns_.requestRemove(oldPath);
-                    showOrchestrator({});
-                }
+            if (!orchRuns_.replaceVerdict(oldPath, old->name).ok)
+                problem = "l'orchestration de l'ancien projet travaille encore";
+            else if (orchEngine(oldPath)) {
+                // Retirée sans être enregistrée (orchClose le ferait) : le dossier est en cours de remplacement.
+                orchRuns_.requestRemove(oldPath);
+                if (orchProject_ == oldPath) showOrchestrator({});
             }
             if (problem.empty()) {
                 for (int i = (int)open_.size() - 1; i >= 0; --i)
@@ -544,7 +547,7 @@ void App::drawTransferWindow() {
                                 t.gitBundle ? ", plus l'historique git" : "",
                                 !p.large.empty() && t.largeViaGit ? (", et " + humanBytes(p.largeBytes) + " par git").c_str() : "");
         }
-        if (orch_ && orchProject_ == t.projectPath && orch_->running())
+        if (!orchRuns_.replaceVerdict(t.projectPath, {}).ok)
             ImGui::TextColored(pal.warn, "L'orchestration travaille : l'archive sera une photo de cet instant.");
 
         ImGui::Spacing();
@@ -650,8 +653,13 @@ void App::drawProjectImportForm(bool& open) {
             ImGui::TextDisabled(t.conflict == 0
                                     ? "L'ancien projet part dans la corbeille de Projets une fois l'import réussi."
                                     : "Les deux projets coexistent ; la copie reçoit de nouveaux identifiants.");
-            orchBlocks = t.conflict == 0 && orch_ && orchProject_ == util::pathToUtf8(existing->path) && orch_->running();
-            if (orchBlocks) ImGui::TextColored(pal.err, "Son orchestration travaille : mettez-la en pause pour le remplacer.");
+            const OrchVerdict v = orchRuns_.replaceVerdict(util::pathToUtf8(existing->path), existing->name);
+            orchBlocks = t.conflict == 0 && !v.ok;
+            if (orchBlocks) {
+                ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
+                ImGui::TextWrapped("%s", v.reason.c_str());
+                ImGui::PopStyleColor();
+            }
         }
         if (!m.sourceCwd.empty()) {
             ImGui::SetNextItemWidth(ui::fitItemWidth(em * 20, "Parcourir…  "));

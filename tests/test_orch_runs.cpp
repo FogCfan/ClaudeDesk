@@ -274,3 +274,196 @@ TEST_CASE("liste à enregistrer, travail par projet et cibles de la fermeture") 
     solo.engine.state = claude::OrchState::Paused;
     CHECK(alone.stopTargets() == std::vector<OrchRun*>{&solo});
 }
+
+namespace {
+
+claude::LaunchFacts facts(const std::string& name) {
+    claude::LaunchFacts f;
+    f.name = name;
+    f.agents = 2;
+    return f;
+}
+const auto kName = [](const std::string& p) { return "Projet " + p; };
+bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+// Orchestration non affichée en « laisser finir » : en pause, une tâche encore au travail.
+void drain(OrchRun& r) {
+    r.engine.fromJson(json::parse(R"({"version": 3, "state": "working", "brainConvId": "c",
+        "settings": {"objective": "o"},
+        "tasks": [{"agent": "Code", "task": "t", "convId": "a", "sent": true, "done": false, "id": 1}]})"));
+    struct : claude::OrchestratorHost {
+        std::vector<claude::AgentInfo> agents() override { return {}; }
+        std::string openBrain(const std::string&, const std::string&, const std::vector<std::string>&,
+                              const std::vector<std::string>&, const std::vector<std::string>&) override { return "c"; }
+        std::string openAgent(const std::string&, const std::string&, const std::string&) override { return "a"; }
+        bool ensureOpen(const std::string&) override { return true; }
+        bool send(const std::string&, const std::string&, const claude::SendOptions&) override { return true; }
+        claude::ParticipantStatus status(const std::string&) override {
+            claude::ParticipantStatus s;
+            s.exists = s.busy = true;
+            return s;
+        }
+        double utilization(const std::string&) override { return 0.1; }
+        int64_t resetsAt(const std::string&) override { return 900000; }
+        bool isSubscription() override { return true; }
+        int64_t now() override { return 1000; }
+        std::string projectDir() override { return {}; }
+    } h;
+    r.engine.state = claude::OrchState::Working;  // la relecture met en pause
+    r.engine.finishThenPause(h);
+}
+
+}  // namespace
+
+TEST_CASE("synthèses : questions et autorisations d'abord, puis les actives, puis les autres") {
+    OrchRuns runs;
+    runs.add("repos").engine.state = claude::OrchState::Finished;
+    OrchRun& w = runs.add("travaille");
+    w.engine.state = claude::OrchState::Working;
+    w.engine.settings.maxCostUsd = 0;  // illimité
+    OrchRun& q = runs.add("question");
+    q.engine.state = claude::OrchState::WaitingHuman;
+    q.engine.questionSeq = 3;
+    q.engine.questions.resize(1);
+    q.engine.questions[0].title = "Quelle base ?";
+    runs.add("autorisation").engine.state = claude::OrchState::Working;
+    drain(runs.add("finit"));
+    const auto list = runs.summarize("travaille", 2000, 0, [](const OrchRun& r) {
+        claude::OrchFacts f;
+        f.name = "Projet " + r.project;
+        f.approvals = r.project == "autorisation" ? 1 : 0;
+        f.agents = 2;
+        return f;
+    });
+    std::vector<std::string> ids;
+    for (auto& s : list) ids.push_back(s.id);
+    CHECK(ids == std::vector<std::string>{"question", "autorisation", "travaille", "finit", "repos"});
+    CHECK(list[0].questions == 1);
+    CHECK(list[0].questionSeq == 3);
+    CHECK(list[0].questionTitle == "Quelle base ?");
+    CHECK(list[2].shown);
+    CHECK(list[2].name == "Projet travaille");
+    CHECK(list[2].budget == -1);
+    CHECK(list[3].draining);
+    CHECK(list[3].active);
+    CHECK(list[3].working == 1);
+    CHECK_FALSE(list[3].pauseReason.empty());
+    CHECK_FALSE(list[4].active);
+    const claude::OrchPool pool = runs.pool(0, 0.3, 0.9);
+    CHECK(pool.automatic);
+    CHECK(pool.working == 1);
+    CHECK(pool.maxAgents >= 4);  // au moins une place par active
+    CHECK(runs.pool(2, 0.3, 0.9).maxAgents == 2);
+}
+
+TEST_CASE("réponse : refusée si la question a changé, n'est plus attendue ou est vide") {
+    OrchRuns runs;
+    OrchRun& a = runs.add("a");
+    a.engine.state = claude::OrchState::WaitingHuman;
+    a.engine.questionSeq = 4;
+    CHECK(runs.answerVerdict("a", 4, "oui").ok);
+    CHECK(contains(runs.answerVerdict("a", 3, "oui").reason, "a changé"));
+    CHECK_FALSE(runs.answerVerdict("a", 4, "  ").ok);
+    CHECK_FALSE(runs.answerVerdict("b", 4, "oui").ok);
+    a.engine.state = claude::OrchState::Working;
+    CHECK_FALSE(runs.answerVerdict("a", 4, "oui").ok);
+}
+
+TEST_CASE("lancement et reprise : chaque raison de refus") {
+    OrchRuns runs;
+    auto why = [&](const claude::LaunchFacts& f, const char* id = "a") { return runs.launchVerdict(id, f, kName).reason; };
+    CHECK(runs.launchVerdict("a", facts("A"), kName).ok);
+    claude::LaunchFacts f = facts("A");
+    f.exists = false;
+    CHECK(contains(why(f), "n'existe plus"));
+    f = facts("A"), f.agents = 0;
+    CHECK(contains(why(f), "aucun agent"));
+    f = facts("A"), f.cliFound = false;
+    CHECK(contains(why(f), "introuvable"));
+    f = facts("A"), f.objectiveMissing = true;
+    CHECK(contains(why(f), "objectif"));
+    f = facts("A"), f.refusal = "Dépôt pris.", f.conflictId = "z";
+    CHECK(why(f) == "Dépôt pris.");
+    CHECK(runs.launchVerdict("a", f, kName).conflictId == "z");
+
+    OrchRun& a = runs.add("a");
+    a.engine.state = claude::OrchState::Working;
+    CHECK(contains(why(facts("A")), "déjà au travail"));
+    CHECK(contains(why(facts("B"), "b"), "une seule orchestration"));
+    CHECK(runs.launchVerdict("b", facts("B"), kName).conflictId == "a");
+    a.engine.state = claude::OrchState::Paused;
+    CHECK(contains(why(facts("A")), "est en pause"));
+    CHECK(runs.resumeVerdict("a", facts("A"), kName).ok);
+    drain(a);
+    CHECK(contains(why(facts("A")), "finit encore"));
+    a.engine.state = claude::OrchState::Finished;
+    CHECK(runs.launchVerdict("a", facts("A"), kName).ok);
+
+    CHECK(contains(runs.resumeVerdict("a", facts("A"), kName).reason, "n'est pas en pause"));
+    CHECK(contains(runs.resumeVerdict("absent", facts("X"), kName).reason, "n'est pas en pause"));
+    a.engine.state = claude::OrchState::Paused;
+    runs.add("b").engine.state = claude::OrchState::Working;
+    CHECK(contains(runs.resumeVerdict("a", facts("A"), kName).reason, "Projet b"));
+    runs.find("b")->engine.state = claude::OrchState::Finished;
+    f = facts("A"), f.refusal = "Dépôt pris.";
+    CHECK(runs.resumeVerdict("a", f, kName).reason == "Dépôt pris.");
+}
+
+TEST_CASE("conception et transfert : une orchestration non affichée qui finit ses tâches garde son projet") {
+    OrchRuns runs;
+    runs.add("affichée");  // au repos : ne doit pas masquer l'autre
+    OrchRun& b = runs.add("b");
+    CHECK(runs.designVerdict("b", "B").ok);
+    CHECK(runs.replaceVerdict("b", "B").ok);
+    drain(b);
+    CHECK_FALSE(b.engine.running());
+    CHECK(contains(runs.designVerdict("b", "B").reason, "finit encore"));
+    CHECK(contains(runs.replaceVerdict("b", "B").reason, "finit encore"));
+    CHECK(runs.designVerdict("affichée", "A").ok);
+    b.engine.state = claude::OrchState::Working;
+    CHECK(contains(runs.designVerdict("b", "B").reason, "travaille"));
+    CHECK(contains(runs.replaceVerdict("b", "B").reason, "travaille"));
+    // Arrêtée : la tâche restée ouverte n'avance plus, elle ne retient plus le projet.
+    b.engine.stop();
+    CHECK(runs.designVerdict("b", "B").ok);
+    CHECK(runs.replaceVerdict("b", "B").ok);
+}
+
+TEST_CASE("limite d'usage du compte : toutes les actives en pause, la pause voulue par l'humain intacte") {
+    struct : claude::OrchestratorHost {
+        std::vector<claude::AgentInfo> agents() override { return {}; }
+        std::string openBrain(const std::string&, const std::string&, const std::vector<std::string>&,
+                              const std::vector<std::string>&, const std::vector<std::string>&) override { return "c"; }
+        std::string openAgent(const std::string&, const std::string&, const std::string&) override { return "a"; }
+        bool ensureOpen(const std::string&) override { return true; }
+        bool send(const std::string&, const std::string&, const claude::SendOptions&) override { return true; }
+        claude::ParticipantStatus status(const std::string&) override { return {}; }
+        double utilization(const std::string&) override { return 1.0; }
+        int64_t resetsAt(const std::string&) override { return 5000; }
+        bool isSubscription() override { return true; }
+        int64_t now() override { return 1000; }
+        std::string projectDir() override { return {}; }
+    } h;
+    OrchRuns runs;
+    OrchRun& a = runs.add("a");
+    OrchRun& b = runs.add("b");
+    OrchRun& human = runs.add("humain");
+    a.engine.state = claude::OrchState::Working;
+    b.engine.state = claude::OrchState::Thinking;
+    human.engine.state = claude::OrchState::Working;
+    human.engine.pause("mise en pause par vous");
+
+    // Autre compte que celui par défaut : la seule propriétaire.
+    CHECK(runs.limitTargets(&b, false) == std::vector<OrchRun*>{&b});
+    CHECK(runs.limitTargets(nullptr, false).empty());
+
+    for (OrchRun* r : runs.limitTargets(nullptr, true)) r->engine.limitReached(h, "five_hour");
+    CHECK(a.engine.state == claude::OrchState::UsagePause);
+    CHECK(b.engine.state == claude::OrchState::UsagePause);
+    CHECK(human.engine.state == claude::OrchState::Paused);
+    CHECK(human.engine.pauseReason == "mise en pause par vous");
+    // Même quand la conversation refusée est la sienne.
+    for (OrchRun* r : runs.limitTargets(&human, true)) r->engine.limitReached(h, "five_hour");
+    CHECK(human.engine.state == claude::OrchState::Paused);
+    CHECK(human.engine.pauseReason == "mise en pause par vous");
+}

@@ -121,6 +121,19 @@ Une seule **travaille** à la fois ; plusieurs peuvent rester chargées (voir «
 - **Lancement** : la plus récente puis `Settings::openOrchestrations` (`planRestore`) ; `resumeOnLaunch` n'est lu que pour
   celles-là. La liste n'est réécrite qu'après ce rechargement (`orchRestored_`).
 - **Fermeture** : `stopTargets` — seule chargée, elle ; à plusieurs, les actives et les pauses posées par un événement.
+- **Interface des pages** (`src/ui/OrchControl.cpp`, 2026-12-23) : `orchList`, `orchPool`, `orchCanLaunch`,
+  `orchLaunch`, `orchShow`, `orchPause`, `orchResume`, `orchStop`, `orchAnswer`, `orchInterrupt`, `orchClose`,
+  `orchEngine`. Synthèses, tri et raisons de refus sont dans `OrchRuns` (testés sans fenêtre).
+  ⚠ Garder l'`id` (chemin du projet) d'une image à l'autre, jamais un pointeur ; hors de la page Orchestrateur, ne pas
+  lire `orch_`. `OrchRun::busy()` (au travail ou finissant ses tâches) garde la conception et le transfert.
+  ```cpp
+  for (const OrchSummary& s : orchList()) {
+      ImGui::TextUnformatted(s.name.c_str());  // toujours avec la question
+      if (s.questions && ImGui::Button("Oui"))
+          if (const OrchVerdict v = orchAnswer(s.id, s.questionSeq, "Oui"); !v.ok) toast(v.reason, true);
+  }
+  const OrchVerdict can = orchCanLaunch(id);  // bouton grisé, can.reason en infobulle
+  ```
 
 ### Arbitre entre orchestrations (`OrchArbiter`)
 

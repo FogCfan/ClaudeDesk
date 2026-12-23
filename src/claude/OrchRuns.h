@@ -37,6 +37,7 @@ struct OrchRun {
     bool removing = false;                  // retrait demandé : ignorée des recherches, détruite par sweep()
 
     bool active() const;    // travaille, finit ses tâches, intègre ou a une tâche de fond
+    bool busy() const;      // idem, sauf arrêtée : ce qui reste d'un arrêt n'avance plus et ne retient rien
     bool autoPaused() const { return pausedForAuth || pausedForApi || resumeWanted; }
     bool retained() const { return engaged || active() || autoPaused(); }  // reste chargée quand on affiche une autre
     void cancelAuto() { pausedForAuth = pausedForApi = resumeWanted = false; }
@@ -59,8 +60,63 @@ struct RestorePlan {
 RestorePlan planRestore(const std::string& latest, const std::vector<std::string>& listed,
                         const std::function<bool(const std::string&)>& exists);
 
+// --- Interface des pages : valeurs copiées, `id` = chemin du projet ----------------------------------------
+struct OrchSummary {
+    std::string id, name;  // projet : toujours fourni, à afficher avec toute question
+    OrchState state = OrchState::Idle;
+    bool shown = false, active = false, draining = false, brainBusy = false;
+    int cycle = 0, maxCycles = 0;                // maxCycles 0 : sans limite
+    int working = 0, queued = 0, agents = 0;     // tâches en cours, en file ; équipe
+    int questions = 0, questionSeq = 0, approvals = 0;  // approvals : autorisations attendues
+    std::string questionTitle;
+    double budget = -1;  // part consommée, -1 : illimité ou jamais lancée
+    std::string budgetLabel;
+    std::string pauseReason, waitReason;  // waitReason : place, quota, vérification d'un autre projet
+    int64_t startedAt = 0, lastEventAt = 0;
+    std::string lastEvent;
+};
+struct OrchPool {
+    int maxAgents = 0;  // plafond d'agents en vigueur (0 : rien d'actif et rien de réglé)
+    int working = 0, waiting = 0;
+    bool automatic = true;
+    double usage = -1, ceiling = 0, reserved = 0;  // fenêtre de 5 h (0..1) ; -1 : inconnue ; 0 : aucun plafond
+};
+struct OrchVerdict {
+    bool ok = true;
+    std::string reason, conflictId;  // reason : phrase prête à afficher
+};
+// Ce que seule l'application sait d'une orchestration chargée.
+struct OrchFacts {
+    std::string name;
+    int agents = 0, approvals = 0;
+    bool brainBusy = false;
+};
+// Ce que l'application vérifie avant un lancement ou une reprise.
+struct LaunchFacts {
+    std::string name;
+    bool exists = true, cliFound = true;
+    int agents = 1;
+    bool objectiveMissing = false;
+    std::string refusal, conflictId;  // dossier ou voie locale pris (OrchArbiter::launchRefusal)
+};
+
 class OrchRuns {
 public:
+    using NameOf = std::function<std::string(const std::string&)>;
+    // Questions et autorisations d'abord, puis les actives, puis les autres ; l'ordre de chargement départage.
+    std::vector<OrchSummary> summarize(const std::string& shown, int64_t now, int64_t windowResetsAt,
+                                       const std::function<OrchFacts(const OrchRun&)>& facts) const;
+    OrchPool pool(int maxAgents, double usage, double ceiling) const;
+    OrchVerdict launchVerdict(const std::string& id, const LaunchFacts& f, const NameOf& name) const;
+    OrchVerdict resumeVerdict(const std::string& id, const LaunchFacts& f, const NameOf& name) const;
+    OrchVerdict answerVerdict(const std::string& id, int questionSeq, const std::string& answer) const;
+    // Gardes de la conception et du transfert, affichée ou non : "" si le projet est libre.
+    OrchVerdict designVerdict(const std::string& id, const std::string& name) const;
+    OrchVerdict replaceVerdict(const std::string& id, const std::string& name) const;
+    // Orchestrations qu'une limite d'usage du compte met en pause. `accountWide` : compte Claude par défaut, sous
+    // abonnement ; sinon la seule propriétaire de la conversation refusée.
+    std::vector<OrchRun*> limitTargets(const OrchRun* owner, bool accountWide) const;
+
     OrchRun* find(const std::string& project) const;
     // Orchestration à qui appartient une conversation (cerveau, agent ou tâche) ; nullptr si aucune.
     OrchRun* ownerOf(const std::string& convId) const;
