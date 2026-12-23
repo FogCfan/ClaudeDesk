@@ -412,7 +412,7 @@ private:
         bool any() const { return budgetEnd >= 0 || tolEnd >= 0 || ceiling >= 0; }
     };
     void drawSessionBar(double used, double base, double spent, double allowance, double tolerance, double ceiling,
-                        float width, float height, SessionBarEdit* edit = nullptr);
+                        float width, float height, SessionBarEdit* edit = nullptr, bool compact = false);
     // Applique un glisser de la barre aux réglages (part de session, tolérance, plafond). roomBase : usage à partir
     // duquel la part est calculée (windowBase en cours d'orchestration, usage actuel avant le départ).
     void applySessionBarEdit(const SessionBarEdit& e, double roomBase, double allowance, double tolerance);

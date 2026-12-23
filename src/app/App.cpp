@@ -385,6 +385,36 @@ int App::run(int argc, char** argv) {
             o.questions = {q};
             orchBudgetOpen_ = optPanel_ == "orchestrator:encours:budget";
         }
+        // --panel orchestrator:jauge:<cas>[:detail] : barre de budget de l'en-tête, chiffres inventés (hors
+        // orchestration 20 %, orchestration 9 %, plafond 98 %). Cas : sanslimite, limite, repere, depasse, plafond,
+        // expiree, absente, api, apisanslimite.
+        if (orch_ && optPanel_.rfind("orchestrator:jauge:", 0) == 0) {
+            const std::string cas = optPanel_.substr(19, optPanel_.find(':', 19) - 19);
+            const int64_t t = util::nowUnix();
+            const double used = cas == "plafond" ? 0.99 : cas == "depasse" ? 0.45 : 0.29;
+            usage_.windows.clear();
+            if (cas != "absente")
+                usage_.onRateLimitEvent({{"rateLimitType", "five_hour"}, {"utilization", used},
+                                         {"resetsAt", cas == "expiree" ? t - 10 : t + 7200}});
+            auto& o = *orch_;
+            o.state = claude::OrchState::Paused;
+            o.pauseReason = "mise en pause par vous";
+            o.cycle = 3;
+            o.settings.maxCycles = 8;
+            settings_.orchUsageCeiling = 0.98;
+            o.settings.usagePause = 0.98;
+            o.settings.budgetTolerance = 0.2;
+            o.settings.sessionShare = cas == "sanslimite" ? 0.0 : cas == "depasse" ? 0.2 : 0.4;
+            if (cas == "repere") o.settings.budgetEnd = 0.6;
+            const bool api = cas.rfind("api", 0) == 0;
+            o.settings.budgetMode = api ? "api" : "subscription";
+            o.subscription = !api;
+            o.settings.maxCostUsd = cas == "api" ? 10.0 : 0.0;
+            o.windowBase = cas == "plafond" ? 0.90 : 0.20;
+            o.windowSpent = cas == "depasse" ? 0.25 : 0.09;
+            o.spentUsd = 3.2;
+            orchBudgetOpen_ = optPanel_.size() > 7 && optPanel_.compare(optPanel_.size() - 7, 7, ":detail") == 0;
+        }
         // --panel orchestrator:pause / :termine / :bloque : les autres états, sans rien lancer.
         if (orch_ && (optPanel_ == "orchestrator:pause" || optPanel_ == "orchestrator:termine")) {
             auto& o = *orch_;
@@ -2244,8 +2274,11 @@ void App::autoRefreshUsage(bool atLaunch) {
         if (const claude::RateWindow* w = usage_.find(name); w && w->resetsAt > 0 && t > w->resetsAt + 5 && usage_.lastUpdate < w->resetsAt + 5)
             resetPassed = true;
     if (resetPassed) stale = true;  // une fenêtre s'est réinitialisée depuis la dernière mesure : nouvelle date à lire
-    // Pendant qu'une conversation travaille, ses réponses apportent déjà des rate_limit_event.
-    if (!resetPassed)
+    // Pendant qu'une conversation travaille, ses réponses apportent déjà des rate_limit_event. Pas forcément assez
+    // souvent sur une longue tâche : avec une orchestration en route, la mesure est aussi relue après 2 minutes.
+    const bool orchestrating = orchRuns_.anyRunning();
+    if (orchestrating && age > 2 * 60) stale = true;
+    if (!resetPassed && !orchestrating)
         for (auto& oc : open_)
             if (oc->session->state == claude::SessionState::Busy || oc->session->state == claude::SessionState::Starting) return;
     if (!stale) return;

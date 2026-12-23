@@ -1314,8 +1314,10 @@ void App::drawOrchestratorBudgetCard(bool sub, bool withBar) {
 //   rouge     = au-delà du plafond du compte
 // Chaque segment porte sa valeur, centrée, s'il est assez large ; la fin du budget et le plafond sont repérés sur
 // une règle sous la barre ; l'infobulle décrit le segment survolé.
+// « compact » (en-tête) : la barre seule, en lecture seule, sans texte, règle, légende ni infobulle ; tout segment
+// non nul fait 2 px au moins et les trois repères (budget, tolérance, plafond) sont des traits distincts.
 void App::drawSessionBar(double used, double base, double spent, double allowance, double tol, double ceiling,
-                         float width, float height, SessionBarEdit* edit) {
+                         float width, float height, SessionBarEdit* edit, bool compact) {
     const auto& pal = ui::palette();
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     if (width <= 0) width = ImGui::GetContentRegionAvail().x;
@@ -1367,13 +1369,21 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
                         (x1 >= p1.x - 0.5f ? ImDrawFlags_RoundCornersRight : 0);
         dl->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p1.y), c, f ? r : 0.0f, f ? f : ImDrawFlags_RoundCornersNone);
     };
+    // Bornes des segments ; en compact, chacun de ceux qui ne sont pas nuls garde au moins 2 px.
+    const float minW = compact ? 2.0f : 0.0f;
+    auto after = [&](float from, double v, bool shown) {
+        return shown ? std::min(p1.x, std::max(X(v), from + minW)) : from;
+    };
+    const float xOthers = after(p0.x, others, others > 0);
+    const float xUsed = after(xOthers, used, spent > 0);
+    const float xZone = allowance > 0 && left > 0 ? after(xUsed, zoneEnd, true) : X(zoneEnd);
     dl->AddRectFilled(p0, p1, ui::col(pal.cardBg), r);
     if (ceiling < 1.0) segment(X(ceiling), p1.x, ui::col(pal.err, 0.13f));
-    if (others > 0) segment(p0.x, X(others), ui::col(grey));
-    if (allowance > 0 && left > 0) segment(X(used), X(zoneEnd), ui::col(planned, 0.42f));
+    if (others > 0) segment(p0.x, xOthers, ui::col(grey));
+    if (allowance > 0 && left > 0) segment(xUsed, xZone, ui::col(planned, 0.42f));
     // Tolérance : hachures
     if (allowance > 0 && tol > 0) {
-        float h0 = X(std::max(used, zoneEnd)), h1 = X(tolEnd);
+        float h0 = std::max(xUsed, std::max(X(zoneEnd), xZone)), h1 = X(tolEnd);
         if (h1 > h0 + 1) {
             dl->PushClipRect(ImVec2(h0, p0.y), ImVec2(h1, p1.y), true);
             for (float x = h0 - height; x < h1; x += 5.0f)
@@ -1381,10 +1391,27 @@ void App::drawSessionBar(double used, double base, double spent, double allowanc
             dl->PopClipRect();
         }
     }
-    if (spent > 0) segment(X(others), X(used), ui::col(oc, 0.9f));
-    if (allowance > 0) dl->AddRect(ImVec2(X(others), p0.y + 1), ImVec2(X(zoneEnd), p1.y - 1), ui::col(planned), 2.0f, 0, 1.5f);
-    if (ceiling < 1.0) dl->AddLine(ImVec2(X(ceiling), p0.y - 3), ImVec2(X(ceiling), p1.y + 3), ui::col(pal.err), 2.0f);
+    if (spent > 0) segment(xOthers, xUsed, ui::col(oc, 0.9f));
+    if (allowance > 0 && !compact)
+        dl->AddRect(ImVec2(xOthers, p0.y + 1), ImVec2(xZone, p1.y - 1), ui::col(planned), 2.0f, 0, 1.5f);
     dl->AddRect(p0, p1, ui::col(ImGui::GetStyleColorVec4(ImGuiCol_Border)), r);
+    if (compact) {
+        // Budget : bleu, dépasse en haut et en bas. Tolérance : orange, dépasse en bas seulement. Plafond : rouge,
+        // le plus haut. Budget confondu avec le plafond : décalé à sa gauche.
+        auto tick = [&](float x, float up, float down, const ImVec4& c) {
+            x = std::clamp(x, p0.x + 1, p1.x - 1);
+            dl->AddRectFilled(ImVec2(x - 1, p0.y - up), ImVec2(x + 1, p1.y + down), ui::col(c));
+        };
+        if (allowance > 0) {
+            float xb = X(zoneEnd);
+            if (ceiling < 1.0 && std::fabs(xb - X(ceiling)) < 3) xb = X(ceiling) - 3;
+            tick(xb, 3, 3, planned);
+            if (tol > 0) tick(std::max(X(tolEnd), xb + 3), 0, 4, pal.warn);
+        }
+        if (ceiling < 1.0) tick(X(ceiling), 5, 5, pal.err);
+        return;
+    }
+    if (ceiling < 1.0) dl->AddLine(ImVec2(X(ceiling), p0.y - 3), ImVec2(X(ceiling), p1.y + 3), ui::col(pal.err), 2.0f);
 
     // --- Repères déplaçables : fin du budget (bleu), fin de la tolérance (jaune), plafond (rouge) ---
     enum Handle { HNone = 0, HBudget, HTol, HCeil };
@@ -1856,9 +1883,55 @@ void App::drawOrchestratorHeaderLine(bool sub) {
                       : o.running()                                            ? pal.accent
                                                                                : pal.dim;
     const std::string state = o.brainPaused() ? "En pause" : claude::orchStateLabel(o.state);
-    // Valeur écrite à côté de la barre : part du budget, ou dépense quand il n'y a pas de limite.
-    std::string value = b.limited ? std::to_string((int)std::lround(std::max(0.0, b.fraction) * 100)) + " %"
-                                  : sub ? pctText(b.spent) : util::formatUsd(b.spent);
+    // Budget : en abonnement, la barre de la session (mêmes chiffres que le détail) et, à côté, la part de
+    // l'orchestration sur son budget, en points de session. En API, le montant ; sans limite, aucune barre.
+    const double u = sub && five && !five->expired(nowT) ? five->current(nowT) : -1;  // -1 : pas de mesure valable
+    const bool budgeted = b.limited && !b.capped;
+    const double allowance = budgeted ? b.allowance : 0.0;
+    const double tol = o.tolerance();
+    const bool hasBar = sub ? u >= 0 : b.limited;
+    std::string value, tip;
+    ImVec4 vc = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    if (!sub) {
+        value = util::formatUsd(b.spent);
+        tip = "Dépense de l'orchestration : " + value;
+        if (b.limited) {
+            value += " sur " + util::formatUsd(b.allowance);
+            tip += "\nReste du budget : " + util::formatUsd(std::max(0.0, b.allowance - b.spent)) + " sur " +
+                   util::formatUsd(b.allowance);
+            if (b.fraction >= 1.0 + tol) vc = pal.err;
+            else if (b.fraction >= 1.0) vc = pal.warn;
+        } else {
+            tip += "\nSans limite";
+        }
+    } else if (u < 0) {
+        value = "mesure en attente";
+        vc = pal.dim;
+        tip = five && five->expired(nowT) ? "Nouvelle session de 5 h : les chiffres reviennent à la prochaine mesure."
+                                          : "Usage du compte pas encore mesuré.";
+    } else {
+        const int iUsed = pctInt(u), iSpent = std::min(pctInt(b.spent), iUsed), iBudget = pctInt(allowance);
+        value = pctOf(iSpent);
+        tip = "Orchestration (vert) : " + pctOf(iSpent) + " de la session de 5 h\nHors orchestration (gris) : " +
+              pctOf(iUsed - iSpent);
+        if (b.capped) {
+            value += " · plafond atteint";
+            vc = pal.warn;
+        } else if (b.limited) {
+            value += " sur " + pctOf(iBudget);
+            if (iSpent > iBudget) tip += "\nBudget dépassé de " + pctOf(iSpent - iBudget) + " (budget : " + pctOf(iBudget) + ")";
+            else tip += "\nReste du budget (bleu) : " + pctOf(iBudget - iSpent) + " sur " + pctOf(iBudget);
+            if (b.fraction >= 1.0 + tol) vc = pal.err;
+            else if (b.fraction >= 1.0) vc = pal.warn;
+        } else {
+            value += " · sans limite";
+            tip += "\nSans limite de budget";
+        }
+        tip += "\nPlafond du compte (rouge) : " + pctText(o.ceiling());
+        if (five->resetsAt > nowT) tip += "\nRéinitialisation dans " + util::humanDuration(five->resetsAt - nowT);
+    }
+    if (b.capped && u >= 0) tip += "\nPlafond atteint : en attente de la prochaine session.";
+    tip += "\n\nCliquer : repères, limite, équivalent API, relance du budget.";
     value += orchBudgetOpen_ ? " ▴" : " ▾";
 
     // Terminée et plus rien au travail : rien à arrêter.
@@ -1876,7 +1949,7 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     float flex = ImGui::GetContentRegionAvail().x - right - stateW - valueW - gap * 4;
     const bool showCycle = flex - cycleW >= fs * 11;
     if (showCycle) flex -= cycleW;
-    const float barW = std::clamp(flex * 0.4f, fs * 3, fs * 14);
+    const float barW = hasBar ? std::clamp(flex * 0.45f, fs * 5, fs * 14) : 0.0f;
     const float comboW = std::clamp(flex - barW, fs * 7, fs * 15);
 
     drawOrchestratorProjectCombo(comboW);
@@ -1895,20 +1968,21 @@ void App::drawOrchestratorHeaderLine(bool sub) {
         drawCycleCounter();
     }
     ImGui::SameLine(0, fs * 0.8f);
-    const float barH = fs * 0.55f;
+    const float barH = fs * 0.6f;
     const float y = ImGui::GetCursorPosY();
-    ImGui::SetCursorPosY(y + (ImGui::GetFrameHeight() - barH) * 0.5f);
-    drawBudgetGauge(std::max(0.0, b.fraction), b.limited ? o.tolerance() : 0.0, barW, barH);
-    if (ImGui::IsItemClicked()) orchBudgetOpen_ = !orchBudgetOpen_;
-    ImGui::SameLine();
-    ImGui::SetCursorPosY(y);
-    const ImVec4 vc = b.capped || b.fraction >= 1.0 ? pal.warn : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    if (hasBar) {
+        ImGui::SetCursorPosY(y + (ImGui::GetFrameHeight() - barH) * 0.5f);
+        if (sub)
+            drawSessionBar(u, o.windowBase, b.spent, allowance, tol, o.ceiling(), barW, barH, nullptr, true);
+        else
+            drawBudgetGauge(std::max(0.0, b.fraction), tol, barW, barH);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip.c_str());
+        if (ImGui::IsItemClicked()) orchBudgetOpen_ = !orchBudgetOpen_;
+        ImGui::SameLine();
+        ImGui::SetCursorPosY(y);
+    }
     if (ui::chip((value + "###orchbudgetchip").c_str(), &vc)) orchBudgetOpen_ = !orchBudgetOpen_;
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s\nCliquer : repères, limite, équivalent API, relance du budget.",
-                          b.capped    ? "Plafond du compte atteint."
-                          : b.limited ? "Part du budget utilisée."
-                                      : "Dépense de l'orchestration (sans limite).");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip.c_str());
 
     ImGui::SameLine();
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - right));

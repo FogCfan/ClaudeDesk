@@ -425,6 +425,11 @@ dans Settings (page Orchestrateur : `orchLeftFrac`).
   état, cycle, jauge, commandes, « Arrêter ▾ », « … » → journal). La jauge ou sa valeur déplie la carte « Budget » ;
   équipe et dernier événement sont en haut de l'onglet « Équipe ».
 - Captures : `--panel orchestrator:encours[:budget]|pause|termine|bloque|detail` (exemples, rien n'est lancé).
+- En-tête, barre de budget : en abonnement, `drawSessionBar(..., compact)` (mêmes calculs que la carte ; aucune barre sans
+  mesure valable) ; en API, `drawBudgetGauge` seulement avec une limite. Capture : `--panel orchestrator:jauge:<cas>[:detail]`
+  (`sanslimite`, `limite`, `repere`, `depasse`, `plafond`, `expiree`, `absente`, `api`, `apisanslimite`).
+- Mesure d'usage : avec une orchestration en route, `autoRefreshUsage` relance `/usage` après 2 min sans mesure, même si des
+  conversations travaillent (fenêtre au premier plan ou tableau de bord détaché).
 - Réglages : une page (`drawOrchestratorSettings`) de groupes repliés (Objectif et budget, Modèles, Exécution en six
   sous-groupes, Économie) avec résumé des écarts au défaut et recherche. Liste, aides, recherche et résumés sans ImGui
   dans `app/OrchSettingsModel` : ⚠ tout nouveau réglage s'y déclare et se dessine sous `show("id")`, sinon la recherche
