@@ -321,7 +321,7 @@ private:
     void drawQuestionFields(OpenConversation& oc, const claude::PermissionRequest& req);
     void sendQuestionAnswers(OpenConversation& oc, const claude::PermissionRequest& req);
     void demoRequests();  // --panel orchestrator:demandes / dashboard:demandes : demandes inventées (captures)
-    void demoSeveral();   // --panel dashboard:plusieurs / a-vous:plusieurs : deux orchestrations inventées
+    void demoSeveral();   // --panel dashboard|a-vous|orchestrator:plusieurs : deux orchestrations inventées
     void drawPageSwitch();                    // Dashboard.cpp
     void drawDashboard(bool detached);        // Dashboard.cpp
     // Formulaire « Déléguer » (DelegateForm.cpp).
@@ -357,6 +357,7 @@ private:
     struct RestState {
         std::string project, error;
         LaunchCheck check;
+        claude::OrchVerdict verdict;  // refus des orchestrations (dépôt ou modèle local pris)
         double readAt = -10;
         bool custom = false;  // barres affichées ; figé tant que la souris est tenue (un glisser ne doit pas sauter)
     } rest_;
@@ -662,6 +663,7 @@ private:
     void drawStopAgentsItems(bool shownOnly = false);
     // Interrompre UN agent (bouton « Arrêter » de sa carte, menu du panneau Projets, Fichier › Arrêter les agents) :
     // confirmation + raison facultative, transmise à l'orchestrateur avec le compte rendu (Orchestrator::interruptAgent).
+    std::string stopNames(bool shownOnly);  // projets qu'un arrêt va toucher, « A, B »
     void requestAgentStop(const std::string& agent, const std::string& project = {});  // "" : celle affichée
     void drawAgentStopDialog();
     void orchestratorInterruptAgent(const std::string& project, const std::string& agent, const std::string& reason);
@@ -684,7 +686,6 @@ private:
     void orchInterrupt(const std::string& id, const std::string& agent, const std::string& reason);
     void orchClose(const std::string& id);  // retire de la liste, si inactive ; le fichier reste
     claude::OrchForm* orchForm(const std::string& id);  // saisie de la réponse, gardée par orchestration
-    std::string orchRunningOther(const std::string& id);  // nom d'une autre qui travaille, "" sinon
     claude::Orchestrator* orchEngine(const std::string& id);  // lecture détaillée ; nullptr si non chargée
     bool orchLoad(const std::string& id);                     // chargée et affichée, sans changer de page
     claude::LaunchFacts orchLaunchFacts(const std::string& id);
@@ -1060,10 +1061,12 @@ private:
     std::shared_ptr<ResumeUi> resume_;      // fenêtre « Reprendre un projet Claude » (ResumePanel.cpp), créée à la demande
     std::shared_ptr<TransferUi> transfer_;  // fenêtre de transfert de projet (TransferPanel.cpp), créée à la demande
 
-    // Orchestrateur : une seule orchestration au travail à la fois. orchRuns_ possède celles chargées ; orch_ (non
+    // Orchestrations : plusieurs peuvent travailler. orchRuns_ possède celles chargées ; orch_ (non
     // propriétaire) et orchProject_ désignent celle qui est affichée et ne changent que par showOrchestrator.
     claude::OrchRuns orchRuns_;
     claude::Orchestrator* orch_ = nullptr;
+    std::string orchPick_;  // projet choisi dans la liste, affiché à l'image suivante
+    std::map<std::string, std::string> orchSavedWords_;  // liste des projets : état des non chargés, lu à l'ouverture
     bool orchRestored_ = false;  // liste enregistrée relue : elle peut être réécrite
     std::unique_ptr<claude::LocalRuntime> localRt_;
     // Isolation des agents (worktrees) : commandes git et de vérification, avec la chaîne de build dans le PATH.

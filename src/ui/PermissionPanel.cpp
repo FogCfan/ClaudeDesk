@@ -333,6 +333,8 @@ void App::demoSeveral() {
         o.cycle = i ? 1 : 3;
         o.settings.maxCycles = 8;
         o.settings.agentApprovals = "ask";
+        o.settings.budgetMode = "subscription";  // sans quoi le premier tour l'« apprend » et l'annonce
+        o.subscription = true;
         o.log.push_back({now - 60, i ? "Mise en pause : les tâches en cours se terminent." : "Question posée."});
         claude::OrchTask t;
         t.agent = projects[i]->agents().front()->name;
@@ -356,6 +358,9 @@ void App::demoSeveral() {
                    {"description", i ? "Relever les capteurs" : "Lancer les tests du paiement"}};
         oc->session->permissions.push_back(std::move(p));
         o.agentConv[t.agent] = oc->session->localId;
+        o.tasks.front().convId = oc->session->localId;  // sans conversation, la tâche serait tenue pour perdue
+        // Page Orchestrateur : le tour relèverait la tâche d'une orchestration active, sans processus derrière elle.
+        if (i == 0 && optPanel_.rfind("orchestrator", 0) == 0) o.tasks.clear();
         if (i == 0) {
             o.state = claude::OrchState::WaitingHuman;
             claude::HumanQuestion q;
@@ -366,6 +371,15 @@ void App::demoSeveral() {
             ++o.questionSeq;
         } else
             o.state = claude::OrchState::Paused;
+    }
+    // Page Orchestrateur : le projet qui pose la question est affiché ; « :refus » en ajoute un troisième dans le même
+    // dépôt, dont le lancement est refusé.
+    if (optPanel_.rfind("orchestrator:plusieurs", 0) == 0) {
+        showOrchestrator(util::pathToUtf8(projects.front()->path));
+        if (optPanel_ == "orchestrator:plusieurs:refus")
+            if (ws::Folder* p = workspace_.createProject("Boutique mobile", projects.front()->effectiveCwd());
+                p && workspace_.createFolder(p, "Écrans"))
+                loadOrchestrator(p);
     }
     active_ = firstVisibleTab();
     selectTab_ = -1;

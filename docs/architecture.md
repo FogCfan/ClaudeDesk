@@ -99,7 +99,10 @@ pas de commit) + `brainPush` (défaut oui) : le cerveau décide du push par `@@P
 chemin UTF-8), à des adresses stables ; `ownerOf` retrouve celle d'une conversation (cerveau, agent ou tâche). Le retrait
 est différé (`requestRemove`, appliqué par `sweep()` au début de `tickOrchestrator`). `App::orch_` est un pointeur **non
 propriétaire** vers l'orchestration affichée et `orchProject_` son projet : seul `showOrchestrator(project)` les modifie.
-Une seule **travaille** à la fois ; plusieurs peuvent rester chargées (voir « Événements communs »).
+Plusieurs peuvent **travailler** à la fois (2026-12-23) : `tickOrchestrator` les avance toutes sous l'arbitre ; une pause ou
+une erreur ne touche que la sienne. La liste des projets de la page change seulement l'affichage (choix appliqué à l'image
+suivante, `orchPick_`) et donne l'état de chacun en un mot (`stateWord`, `savedStateWord` pour les non chargés).
+« Arrêter » depuis la page ne touche que le projet affiché ; le menu général nomme les projets (`stopNames`).
 
 - **Hôte** : `AppOrchHost(App&, OrchRun&)` — dossier, voie locale, journal et cerveau viennent de son orchestration, jamais de
   celle affichée ; la notification nomme le projet dès que deux sont chargées.
@@ -116,8 +119,9 @@ Une seule **travaille** à la fois ; plusieurs peuvent rester chargées (voir «
 - **Compte** : connexion perdue et plafond API passent par `pauseAll` / `release` ; ne repart que celle dont le motif de
   pause est resté celui posé par l'événement. Limite d'usage : toutes celles qui travaillent si le compte par défaut a
   refusé, sinon la seule propriétaire.
-- **Une seule au travail** : `nextResume` en relance une à la fois et l'affiche ; les autres disent ce qu'elles attendent.
-  Une reprise refusée par l'arbitre reste en pause, avec sa raison, sans nouvel essai.
+- **Reprises** : `nextResume` en relance une par image parmi celles que l'arbitre laisse passer, sans changer
+  l'affichage ; les autres disent ce qu'elles attendent et sont retentées. `retryRefused` fait de même après une pause
+  d'usage pendant laquelle le dépôt a été pris.
 - **Lancement** : la plus récente puis `Settings::openOrchestrations` (`planRestore`) ; `resumeOnLaunch` n'est lu que pour
   celles-là. La liste n'est réécrite qu'après ce rechargement (`orchRestored_`).
 - **Fermeture** : `stopTargets` — seule chargée, elle ; à plusieurs, les actives et les pauses posées par un événement.
@@ -128,7 +132,7 @@ Une seule **travaille** à la fois ; plusieurs peuvent rester chargées (voir «
   lire `orch_`. `OrchRun::busy()` (au travail ou finissant ses tâches) garde la conception et le transfert.
   Tableau de bord, barre du haut, « À vous » et « Déléguer » passent par là et montrent plusieurs orchestrations ; leur
   formulaire de question est `App::drawRunQuestion(id)` (RequestBar.cpp), la saisie restant dans `OrchRun::form`.
-  Captures : `--panel dashboard:plusieurs`, `a-vous:plusieurs[:voir]`.
+  Captures : `--panel dashboard:plusieurs`, `a-vous:plusieurs[:voir]`, `orchestrator:plusieurs[:selecteur|:refus]`.
   ```cpp
   for (const OrchSummary& s : orchList()) {
       ImGui::TextUnformatted(s.name.c_str());  // toujours avec la question
@@ -153,6 +157,8 @@ défaut.
 - **Vérification** : une seule à la fois ; `Integrator::tick` reçoit la raison d'attente, l'étape reste `Verifying`.
 - **Dossiers** : lancement et reprise refusés si une autre active a un dossier identique, imbriqué ou dans le même dépôt
   git (`workspacesConflict`, lu dans `.git` / `commondir` sans lancer git). Une pause sans travail en cours libère.
+  ⚠ En pause simple, le moteur ne relève les tâches qu'à la reprise : l'arbitre juge « au travail » sur la conversation,
+  sinon une pause garderait places et dépôt.
 - **Voie locale** : un seul projet à la fois en slow / ultra low.
 - L'arbitre ne change jamais un modèle, un effort ni un réglage.
 - **Session de 5 h** (2026-12-23) : `usageShare` répartit la hausse mesurée entre les équipes au travail (coût par défaut

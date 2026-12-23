@@ -82,24 +82,39 @@ fs::path gitCommonDir(fs::path dir) {
     return {};
 }
 
-int heldSlots(const Orchestrator& o) {
+// Une pause simple (ou d'usage) ne relève pas les comptes rendus, c'est fait à la reprise : une tâche dont le tour est
+// fini ne travaille plus, et ne retient ni place ni dossier.
+bool atWork(const ArbiterMember& m, const OrchTask& t) {
+    if (!t.sent || t.done) return false;
+    const Orchestrator& o = *m.engine;
+    const bool parked = (o.state == OrchState::Paused && !o.draining()) || o.state == OrchState::UsagePause;
+    if (!parked || t.viaLocal) return true;
+    if (t.integrating) return !o.integ.idle();
+    if (!m.status) return true;
+    const ParticipantStatus st = m.status(t.convId);
+    return st.busy || st.needsHuman;
+}
+
+int heldSlots(const ArbiterMember& m) {
     int n = 0;
-    for (auto& t : o.tasks)
-        if (t.sent && !t.done && !t.mission) ++n;
+    for (auto& t : m.engine->tasks)
+        if (!t.mission && atWork(m, t)) ++n;
     return n;
 }
 
 // Travaille, ou peut se remettre à envoyer sans reprise. Une pause sans travail en cours ne retient rien.
-bool isActive(const Orchestrator& o) {
+bool isActive(const ArbiterMember& m) {
+    const Orchestrator& o = *m.engine;
     if (o.state == OrchState::Thinking || o.state == OrchState::Working || o.state == OrchState::WaitingHuman) return true;
     if (o.state == OrchState::Idle) return false;
-    return o.tasksWorking() > 0 || o.jobsRunning() > 0 || !o.integ.idle();
+    return o.jobsRunning() > 0 || !o.integ.idle() ||
+           std::any_of(o.tasks.begin(), o.tasks.end(), [&](const OrchTask& t) { return atWork(m, t); });
 }
 
-bool holdsLocalLane(const Orchestrator& o) {
-    for (auto& t : o.tasks)
+bool holdsLocalLane(const ArbiterMember& m) {
+    for (auto& t : m.engine->tasks)
         if (t.viaLocal && !t.done) return true;
-    return o.settings.localModes.active() && isActive(o);
+    return m.engine->settings.localModes.active() && isActive(m);
 }
 
 }  // namespace
@@ -120,9 +135,9 @@ std::vector<SlotRun> OrchArbiter::slotRuns(const std::vector<ArbiterMember>& all
     std::vector<SlotRun> runs;
     for (auto& m : all) {
         SlotRun r;
-        r.active = isActive(*m.engine);
+        r.active = isActive(m);
         r.maxParallel = std::max(1, m.engine->settings.maxParallel);
-        r.held = heldSlots(*m.engine);
+        r.held = heldSlots(m);
         if (auto it = memo_.find(m.project); it != memo_.end()) {
             r.wants = it->second.wantedFrame > 0 && it->second.wantedFrame + 1 >= frame_;
             r.servedAt = it->second.servedAt;
@@ -152,7 +167,7 @@ std::string OrchArbiter::slotReason(const std::string& project) const {
     int total = 0, most = 0;
     std::string other;
     for (auto& m : photo()) {
-        const int held = heldSlots(*m.engine);
+        const int held = heldSlots(m);
         total += held;
         if (m.project != project && held > most) most = held, other = m.name;
     }
@@ -175,9 +190,9 @@ std::string OrchArbiter::launchRefusal(const std::string& project, std::string* 
     for (auto& m : all) {
         if (m.project == project) continue;
         if (conflict) *conflict = m.project;  // lu seulement si une raison est rendue
-        if (isActive(*m.engine) && workspacesConflict(me->dir, m.dir))
+        if (isActive(m) && workspacesConflict(me->dir, m.dir))
             return m.name + " travaille déjà dans ce dépôt. Mettez-la en pause, ou donnez à ce projet un clone séparé.";
-        if (me->engine->settings.localModes.active() && holdsLocalLane(*m.engine))
+        if (me->engine->settings.localModes.active() && holdsLocalLane(m))
             return m.name + " utilise déjà le modèle local. Mettez-la en pause, ou lancez ce projet sans mode d'économie.";
     }
     if (conflict) conflict->clear();

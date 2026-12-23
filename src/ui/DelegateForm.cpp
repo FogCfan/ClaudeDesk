@@ -107,7 +107,6 @@ LaunchCheck App::launchCheckFor(ws::Folder* f) {
     LaunchCheck c;
     c.claudeFound = !claudeExe_.empty();
     c.hasProject = f != nullptr;
-    c.runningName = orchRunningOther(f ? util::pathToUtf8(f->path) : std::string());
     if (f) {
         std::error_code ec;
         const std::string cwd = f->effectiveCwd();
@@ -180,7 +179,6 @@ void App::delegateRefresh() {
         c.unreadable = delegate_.preview.unreadable;
         c.objective = delegateObjective(draft, delegate_.preview.settings.objective);
     }
-    c.runningName.clear();  // dit par orchCanLaunch
     delegate_.block = delegateBlock(c, orchCanLaunch(delegate_.project, c.objective));
 }
 
@@ -312,11 +310,7 @@ void App::drawDelegateForm(bool detached) {
              : s.agentApprovals == "all" ? "tout accepter"
                                          : "accepter les modifs");
         if (ui::beginDisclosure("autres", "Autres choix", summary.c_str())) {
-            // Le moteur n'a qu'une orchestration en cours : pas de changement de projet pendant ce temps.
-            const bool busy = !orchRunningOther(delegate_.project).empty();
-            ImGui::BeginDisabled(busy);
             settings = ui::chip("Tous les réglages", &pal.link);
-            ImGui::EndDisabled();
             ui::endDisclosure();
         }
     }

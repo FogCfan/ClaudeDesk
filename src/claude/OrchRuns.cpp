@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <climits>
 
+#include <nlohmann/json.hpp>
+
 #include "util/Strings.h"
 
 namespace claude {
@@ -122,7 +124,7 @@ OrchPool OrchRuns::pool(int maxAgents, double usage, double ceiling) const {
     return p;
 }
 
-OrchVerdict OrchRuns::launchVerdict(const std::string& id, const LaunchFacts& f, const NameOf& name) const {
+OrchVerdict OrchRuns::launchVerdict(const std::string& id, const LaunchFacts& f) const {
     if (!f.exists) return refuse("Ce projet n'existe plus dans vos projets.");
     if (f.agents <= 0) return refuse(quoted(f.name) + " n'a aucun agent : créez un dossier par agent.");
     if (!f.cliFound) return refuse("Claude Code est introuvable sur cette machine.");
@@ -134,23 +136,17 @@ OrchVerdict OrchRuns::launchVerdict(const std::string& id, const LaunchFacts& f,
         if (st == OrchState::Paused)
             return refuse(quoted(f.name) + " est en pause : reprenez-la, ou arrêtez-la avant d'en lancer une neuve.", id);
     }
-    if (const OrchRun* other = otherRunning(id))
-        return refuse(quoted(name(other->project)) + " travaille déjà : une seule orchestration à la fois.",
-                      other->project);
     if (!f.refusal.empty()) return refuse(f.refusal, f.conflictId);
     if (f.objectiveMissing) return refuse("Donnez d'abord un objectif à cette orchestration.");
     return {};
 }
 
-OrchVerdict OrchRuns::resumeVerdict(const std::string& id, const LaunchFacts& f, const NameOf& name) const {
+OrchVerdict OrchRuns::resumeVerdict(const std::string& id, const LaunchFacts& f) const {
     if (!f.exists) return refuse("Ce projet n'existe plus dans vos projets.");
     const OrchRun* r = find(id);
     if (!r || (r->engine.state != OrchState::Paused && r->engine.state != OrchState::UsagePause))
         return refuse("L'orchestration de " + quoted(f.name) + " n'est pas en pause.");
     if (!f.cliFound) return refuse("Claude Code est introuvable sur cette machine.");
-    if (const OrchRun* other = otherRunning(id))
-        return refuse(quoted(name(other->project)) + " travaille déjà : une seule orchestration à la fois.",
-                      other->project);
     if (!f.refusal.empty()) return refuse(f.refusal, f.conflictId);
     return {};
 }
@@ -202,12 +198,6 @@ RestorePlan planRestore(const std::string& latest, const std::vector<std::string
     return p;
 }
 
-OrchRun* OrchRuns::otherRunning(const std::string& project) const {
-    for (auto& r : runs_)
-        if (!r->removing && r->project != project && r->engine.running()) return r.get();
-    return nullptr;
-}
-
 int OrchRuns::pauseAll(AutoPause cause, const std::string& reason) {
     int n = 0;
     for (OrchRun* r : all()) {
@@ -247,26 +237,61 @@ void OrchRuns::queueLaunchResumes(const std::string& note) {
         }
 }
 
-OrchRun* OrchRuns::nextResume(const std::string& preferred, const std::function<std::string(const std::string&)>& name) {
-    OrchRun* next = nullptr;
+OrchRun* OrchRuns::nextResume(const std::string& preferred) {
+    std::vector<OrchRun*> waiting;
     for (OrchRun* r : all()) {
         if (!r->resumeWanted) continue;
         if (r->engine.state != OrchState::Paused || r->engine.pauseReason != r->autoReason) r->resumeWanted = false;
-        else if (!next || r->project == preferred) next = r;
+        else waiting.insert(r->project == preferred ? waiting.begin() : waiting.end(), r);
     }
-    if (!next) return nullptr;
-    OrchRun* busy = otherRunning("");
-    if (!busy) {
-        next->resumeWanted = false;
-        return next;
-    }
-    const std::string why = "reprendra quand « " + name(busy->project) + " » ne travaillera plus";
-    for (OrchRun* r : all())
-        if (r->resumeWanted && r->engine.pauseReason != why) {
-            r->engine.pauseReason = r->autoReason = why;
+    for (OrchRun* r : waiting) {
+        const std::string why = arbiter.launchRefusal(r->project);
+        if (why.empty()) {
+            r->resumeWanted = false;
+            return r;
+        }
+        const std::string note = "reprise automatique en attente : " + why;
+        if (r->engine.pauseReason != note) {
+            r->engine.pauseReason = r->autoReason = note;
             r->engine.changed = true;
         }
+    }
     return nullptr;
+}
+
+void OrchRuns::retryRefused(OrchRun& run, OrchState before, const std::string& note) {
+    if (before != OrchState::UsagePause || run.engine.state != OrchState::Paused) return;
+    if (arbiter.launchRefusal(run.project).empty()) return;  // en pause pour une autre raison
+    run.resumeWanted = true;
+    run.autoReason = run.engine.pauseReason;
+    run.resumeNote = note;
+}
+
+const char* stateWord(const OrchSummary& s) {
+    if (s.questions > 0) return "question";
+    if (s.approvals > 0) return "autorisation";
+    if (s.draining) return "finit";
+    switch (s.state) {
+        case OrchState::Thinking:
+        case OrchState::Working: return "travaille";
+        case OrchState::WaitingHuman: return "question";
+        case OrchState::Paused:
+        case OrchState::UsagePause: return "en pause";
+        case OrchState::Finished: return "terminée";
+        default: return "au repos";
+    }
+}
+
+const char* savedStateWord(const std::string& fileText) {
+    const auto j = nlohmann::json::parse(fileText, nullptr, false);
+    if (!j.is_object()) return "";
+    const auto it = j.find("state");
+    const std::string st = it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+    if (st == "waitingHuman") return "question";
+    if (st == "finished") return "terminée";
+    // Relue du disque, une orchestration interrompue en plein travail est en pause.
+    if (st == "paused" || st == "usagePause" || st == "thinking" || st == "working") return "en pause";
+    return "";
 }
 
 std::vector<std::string> OrchRuns::openList() const {

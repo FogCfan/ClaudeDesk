@@ -100,15 +100,19 @@ struct LaunchFacts {
     std::string refusal, conflictId;  // dossier ou voie locale pris (OrchArbiter::launchRefusal)
 };
 
+// État d'une orchestration en un mot (sélecteur de projet). `savedStateWord` : d'après l'enregistrement d'un projet
+// non chargé, sans le relire comme un moteur ; "" s'il n'y en a pas.
+const char* stateWord(const OrchSummary& s);
+const char* savedStateWord(const std::string& fileText);
+
 class OrchRuns {
 public:
-    using NameOf = std::function<std::string(const std::string&)>;
     // Questions et autorisations d'abord, puis les actives, puis les autres ; l'ordre de chargement départage.
     std::vector<OrchSummary> summarize(const std::string& shown, int64_t now, int64_t windowResetsAt,
                                        const std::function<OrchFacts(const OrchRun&)>& facts) const;
     OrchPool pool(int maxAgents, double usage, double ceiling) const;
-    OrchVerdict launchVerdict(const std::string& id, const LaunchFacts& f, const NameOf& name) const;
-    OrchVerdict resumeVerdict(const std::string& id, const LaunchFacts& f, const NameOf& name) const;
+    OrchVerdict launchVerdict(const std::string& id, const LaunchFacts& f) const;
+    OrchVerdict resumeVerdict(const std::string& id, const LaunchFacts& f) const;
     OrchVerdict answerVerdict(const std::string& id, int questionSeq, const std::string& answer) const;
     // Gardes de la conception et du transfert, affichée ou non : "" si le projet est libre.
     OrchVerdict designVerdict(const std::string& id, const std::string& name) const;
@@ -127,8 +131,6 @@ public:
     std::vector<OrchRun*> all() const;  // sans celles en cours de retrait
     OrchArbiter arbiter;                // partage des places, des dossiers et des ressources uniques
     bool anyRunning() const;
-    // Première qui travaille, hors `project` (verrou « une seule à la fois ») ; nullptr si aucune.
-    OrchRun* otherRunning(const std::string& project) const;
 
     // Événements du compte : toutes les orchestrations qui travaillent se mettent en pause.
     int pauseAll(AutoPause cause, const std::string& reason);
@@ -136,9 +138,12 @@ public:
     void release(AutoPause cause, const std::string& note);
     // Au lancement : celles enregistrées pour repartir (resumeOnLaunch).
     void queueLaunchResumes(const std::string& note);
-    // Prochaine à reprendre (`preferred` d'abord), une seule à la fois ; nullptr tant qu'une autre travaille, et le
-    // motif de celles qui attendent le dit. `name` : nom à montrer d'un projet.
-    OrchRun* nextResume(const std::string& preferred, const std::function<std::string(const std::string&)>& name);
+    // Prochaine à reprendre (`preferred` d'abord) parmi celles que l'arbitre laisse passer ; les autres attendent, et
+    // leur motif dit pourquoi. nullptr si aucune ne peut repartir.
+    OrchRun* nextResume(const std::string& preferred);
+    // Reprise d'office après une pause d'usage, refusée par l'arbitre (dépôt ou modèle local pris entre-temps) :
+    // retentée dès que la place se libère. `before` : état avant le tour de boucle.
+    void retryRefused(OrchRun& run, OrchState before, const std::string& note);
 
     std::vector<std::string> openList() const;  // à enregistrer : engagées et non arrêtées
     std::vector<RunWork> work() const;

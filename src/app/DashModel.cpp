@@ -147,8 +147,6 @@ bool opensOnDashboard(size_t requests, size_t orchestrations, size_t conversatio
 
 std::string launchBlock(const LaunchCheck& c) {
     if (!c.claudeFound) return "Claude Code est introuvable sur cet ordinateur.";
-    if (!c.runningName.empty())
-        return "Une seule orchestration à la fois : « " + c.runningName + " » est en cours.";
     if (!c.hasProject) return "Choisissez un projet.";
     if (c.unreadable) return "L'orchestration enregistrée est illisible : voyez « Tous les réglages ».";
     if (c.ownActive) return "Ce projet a déjà une orchestration en cours ou en pause.";

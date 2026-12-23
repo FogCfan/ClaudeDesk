@@ -645,3 +645,103 @@ TEST_CASE("fermeture : « sauvegarder » avec une active et une en pause ne marq
     CHECK_FALSE(paused.engine.resumeOnLaunch);
     CHECK(paused.engine.pauseReason == "à votre demande");
 }
+
+TEST_CASE("plusieurs : l'une en pause ou en erreur, l'autre finit sous le plafond commun") {
+    for (const bool error : {false, true}) {
+        CAPTURE(error);
+        OrchArbiter arb;
+        arb.maxAgents = 1;
+        Side a("a"), b("b");
+        link(arb, {&a, &b});
+        launch(a);
+        launch(b);
+        frame(&arb, {&a, &b});
+        CHECK(a.held() + b.held() == 1);
+        auto busy = [&] { return a.h.busyAgents().size() + b.h.busyAgents().size(); };
+        if (error) {  // le cerveau de « a » plante : elle seule en souffre
+            a.h.convs["brain"].stopped = true;
+            a.h.convs["brain"].busy = false;
+            a.o.pause("erreur interne : panne simulée");
+        } else {
+            a.o.pause("à votre demande");
+        }
+        for (int i = 0; i < 80 && b.o.state != OrchState::Finished; ++i) {
+            frame(&arb, {&a, &b});
+            CHECK(busy() <= 1);
+            finishOne(a);  // ce qui était parti se termine
+            finishOne(b);
+        }
+        CHECK(b.o.state == OrchState::Finished);
+        CHECK(a.o.state == OrchState::Paused);
+    }
+}
+
+TEST_CASE("plusieurs : répondre ou cliquer pour l'une n'envoie rien à l'autre") {
+    OrchRuns runs;
+    Host ha, hb;
+    OrchRun& a = runs.add("a");
+    OrchRun& b = runs.add("b");
+    for (auto [run, h] : {std::pair<OrchRun*, Host*>{&a, &ha}, {&b, &hb}}) {
+        run->engine.settings.objective = "Objectif";
+        REQUIRE(run->engine.start(*h));
+        h->answer("brain", "@@HUMAIN\nQuelle base ?\n@@FIN");
+        run->engine.tick(*h);
+        REQUIRE(run->engine.state == OrchState::WaitingHuman);
+    }
+    // Même numéro de question dans les deux : la réponse suit le projet, pas l'affichage.
+    REQUIRE(a.engine.questionSeq == b.engine.questionSeq);
+    const size_t sentA = ha.models.size(), sentB = hb.models.size();
+    CHECK(runs.answerVerdict("a", a.engine.questionSeq, "SQLite").ok);
+    REQUIRE(runs.find("a")->engine.answerHuman(ha, "SQLite"));
+    CHECK(ha.models.size() == sentA + 1);
+    CHECK(hb.models.size() == sentB);
+    CHECK(b.engine.state == OrchState::WaitingHuman);
+    CHECK(b.form.seq == -1);
+}
+
+TEST_CASE("plusieurs : une reprise d'usage refusée par le dépôt est retentée quand il se libère") {
+    Tmp tmp;
+    OrchRuns runs;
+    Host ha, hb;
+    OrchRun& a = runs.add("a");
+    OrchRun& b = runs.add("b");
+    ha.project = "a", hb.project = "b";
+    ha.dir = hb.dir = tmp.dir("commun");
+    ha.arbiter = hb.arbiter = &runs.arbiter;
+    runs.arbiter.members = [&] {
+        return std::vector<ArbiterMember>{{"a", "Projet a", ha.dir, &a.engine, {}},
+                                          {"b", "Projet b", hb.dir, &b.engine, {}}};
+    };
+    a.engine.settings.objective = b.engine.settings.objective = "Objectif";
+    REQUIRE(a.engine.start(ha));
+    a.engine.limitReached(ha, "five_hour");  // en pause d'usage : le dossier est libéré
+    REQUIRE(a.engine.state == OrchState::UsagePause);
+    REQUIRE(b.engine.start(hb));
+    a.engine.resume(ha);  // la fin de la pause, comme dans la boucle
+    runs.retryRefused(a, OrchState::UsagePause, "repris");
+    CHECK(a.engine.state == OrchState::Paused);
+    CHECK(a.resumeWanted);
+    CHECK(runs.nextResume("") == nullptr);
+    CHECK(a.engine.pauseReason.find("Projet b travaille déjà") != std::string::npos);
+    b.engine.pause("à la main");
+    CHECK(runs.nextResume("") == &a);
+    // Une pause qui ne vient pas de l'arbitre n'est pas retentée.
+    runs.retryRefused(b, OrchState::Working, "repris");
+    CHECK_FALSE(b.resumeWanted);
+}
+
+TEST_CASE("plusieurs : en pause, une fois ses agents finis, le dépôt et la place sont rendus") {
+    Tmp tmp;
+    OrchArbiter arb;
+    Side a("a"), b("b");
+    a.h.dir = b.h.dir = tmp.dir("commun");
+    link(arb, {&a, &b});
+    launch(a);
+    frame(&arb, {&a, &b});
+    REQUIRE(a.held() > 0);
+    a.o.pause("à votre demande");
+    CHECK_FALSE(b.o.start(b.h));  // ses agents travaillent encore
+    for (const std::string& id : a.h.busyAgents()) a.h.answer(id, "**Fait** : fini.");
+    CHECK(a.held() > 0);  // compte rendu relevé à la reprise seulement
+    CHECK(b.o.start(b.h));
+}

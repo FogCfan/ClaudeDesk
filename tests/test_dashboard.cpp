@@ -114,8 +114,6 @@ TEST_CASE("déléguer : chaque raison de blocage") {
         return app::launchBlock(c);
     };
     CHECK(why([](auto& c) { c.claudeFound = false; }) == "Claude Code est introuvable sur cet ordinateur.");
-    CHECK(why([](auto& c) { c.runningName = "Boutique"; }) ==
-          "Une seule orchestration à la fois : « Boutique » est en cours.");
     CHECK(why([](auto& c) { c.hasProject = false; }) == "Choisissez un projet.");
     CHECK(why([](auto& c) { c.unreadable = true; }) ==
           "L'orchestration enregistrée est illisible : voyez « Tous les réglages ».");

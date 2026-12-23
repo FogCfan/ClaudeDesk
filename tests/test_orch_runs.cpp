@@ -1,8 +1,11 @@
 #include <doctest/doctest.h>
 
+#include <filesystem>
+
 #include <nlohmann/json.hpp>
 
 #include "claude/OrchRuns.h"
+#include "util/Paths.h"
 
 using claude::OrchRun;
 using claude::OrchRuns;
@@ -170,7 +173,6 @@ OrchRun& working(OrchRuns& runs, const char* project) {
     r.engine.state = claude::OrchState::Working;
     return r;
 }
-std::string plain(const std::string& p) { return p; }
 }  // namespace
 
 TEST_CASE("reprise au lancement : la plus récente, la liste, les disparus ; un vieux resumeOnLaunch hors liste ignoré") {
@@ -183,22 +185,29 @@ TEST_CASE("reprise au lancement : la plus récente, la liste, les disparus ; un 
     CHECK(claude::planRestore("", {}, exists).load.empty());
 }
 
-TEST_CASE("reprise au lancement : seules les orchestrations marquées, une à la fois") {
+TEST_CASE("reprise au lancement : seules les orchestrations marquées, et celles que l'arbitre laisse passer") {
     OrchRuns runs;
     OrchRun& a = runs.add("/p/a");
     OrchRun& b = runs.add("/p/b");
     OrchRun& c = runs.add("/p/c");
+    const auto dir = std::filesystem::temp_directory_path();
+    runs.arbiter.members = [&] {  // « a » et « b » travaillent dans le même dossier
+        std::vector<claude::ArbiterMember> out;
+        for (OrchRun* r : runs.all())
+            out.push_back({r->project, r->project, util::pathToUtf8(r == &c ? std::filesystem::path() : dir), &r->engine, {}});
+        return out;
+    };
     for (OrchRun* r : {&a, &b, &c}) r->engine.state = claude::OrchState::Paused;
     a.engine.resumeOnLaunch = b.engine.resumeOnLaunch = true;
     runs.queueLaunchResumes("repris");
     CHECK_FALSE(c.resumeWanted);
-    CHECK(runs.nextResume("/p/b", plain) == &b);
+    CHECK(runs.nextResume("/p/b") == &b);
     b.engine.state = claude::OrchState::Working;
-    CHECK(runs.nextResume("/p/b", plain) == nullptr);
+    CHECK(runs.nextResume("/p/b") == nullptr);
     CHECK(a.resumeWanted);
-    CHECK(a.engine.pauseReason.find("/p/b") != std::string::npos);  // la raison de l'attente est visible
+    CHECK(a.engine.pauseReason.find("/p/b travaille déjà") != std::string::npos);  // la raison de l'attente est visible
     b.engine.state = claude::OrchState::Finished;
-    CHECK(runs.nextResume("/p/b", plain) == &a);
+    CHECK(runs.nextResume("/p/b") == &a);
     CHECK_FALSE(a.resumeWanted);
 }
 
@@ -217,8 +226,8 @@ TEST_CASE("connexion : seules les orchestrations qu'elle a mises en pause repart
     runs.release(claude::AutoPause::Api, "");  // un autre événement ne la relève pas
     CHECK_FALSE(a.resumeWanted);
     runs.release(claude::AutoPause::Auth, "repris");
-    CHECK(runs.nextResume("/p/b", plain) == &a);  // bien que « b » soit affichée
-    CHECK(runs.nextResume("/p/b", plain) == nullptr);
+    CHECK(runs.nextResume("/p/b") == &a);  // bien que « b » soit affichée
+    CHECK(runs.nextResume("/p/b") == nullptr);
     CHECK(human.engine.pauseReason == "à votre demande");
 }
 
@@ -229,7 +238,7 @@ TEST_CASE("connexion : une pause reprise puis voulue par l'humain reste une paus
     a.engine.state = claude::OrchState::Working;
     a.engine.pause("à votre demande");
     runs.release(claude::AutoPause::Auth, "repris");
-    CHECK(runs.nextResume("/p/a", plain) == nullptr);
+    CHECK(runs.nextResume("/p/a") == nullptr);
     CHECK_FALSE(a.autoPaused());
 }
 
@@ -239,7 +248,7 @@ TEST_CASE("connexion : nouvelle déconnexion avant la reprise") {
     runs.pauseAll(claude::AutoPause::Auth, "connexion expirée");
     runs.release(claude::AutoPause::Auth, "repris");
     runs.pauseAll(claude::AutoPause::Auth, "connexion expirée");
-    CHECK(runs.nextResume("/p/a", plain) == nullptr);
+    CHECK(runs.nextResume("/p/a") == nullptr);
     CHECK(a.pausedForAuth);
 }
 
@@ -283,7 +292,6 @@ claude::LaunchFacts facts(const std::string& name) {
     f.agents = 2;
     return f;
 }
-const auto kName = [](const std::string& p) { return "Projet " + p; };
 bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 
 // Orchestration non affichée en « laisser finir » : en pause, une tâche encore au travail.
@@ -371,8 +379,8 @@ TEST_CASE("réponse : refusée si la question a changé, n'est plus attendue ou 
 
 TEST_CASE("lancement et reprise : chaque raison de refus") {
     OrchRuns runs;
-    auto why = [&](const claude::LaunchFacts& f, const char* id = "a") { return runs.launchVerdict(id, f, kName).reason; };
-    CHECK(runs.launchVerdict("a", facts("A"), kName).ok);
+    auto why = [&](const claude::LaunchFacts& f, const char* id = "a") { return runs.launchVerdict(id, f).reason; };
+    CHECK(runs.launchVerdict("a", facts("A")).ok);
     claude::LaunchFacts f = facts("A");
     f.exists = false;
     CHECK(contains(why(f), "n'existe plus"));
@@ -384,29 +392,27 @@ TEST_CASE("lancement et reprise : chaque raison de refus") {
     CHECK(contains(why(f), "objectif"));
     f = facts("A"), f.refusal = "Dépôt pris.", f.conflictId = "z";
     CHECK(why(f) == "Dépôt pris.");
-    CHECK(runs.launchVerdict("a", f, kName).conflictId == "z");
+    CHECK(runs.launchVerdict("a", f).conflictId == "z");
 
     OrchRun& a = runs.add("a");
     a.engine.state = claude::OrchState::Working;
     CHECK(contains(why(facts("A")), "déjà au travail"));
-    CHECK(contains(why(facts("B"), "b"), "une seule orchestration"));
-    CHECK(runs.launchVerdict("b", facts("B"), kName).conflictId == "a");
+    CHECK(runs.launchVerdict("b", facts("B")).ok);  // une autre au travail ne bloque pas
     a.engine.state = claude::OrchState::Paused;
     CHECK(contains(why(facts("A")), "est en pause"));
-    CHECK(runs.resumeVerdict("a", facts("A"), kName).ok);
+    CHECK(runs.resumeVerdict("a", facts("A")).ok);
     drain(a);
     CHECK(contains(why(facts("A")), "finit encore"));
     a.engine.state = claude::OrchState::Finished;
-    CHECK(runs.launchVerdict("a", facts("A"), kName).ok);
+    CHECK(runs.launchVerdict("a", facts("A")).ok);
 
-    CHECK(contains(runs.resumeVerdict("a", facts("A"), kName).reason, "n'est pas en pause"));
-    CHECK(contains(runs.resumeVerdict("absent", facts("X"), kName).reason, "n'est pas en pause"));
+    CHECK(contains(runs.resumeVerdict("a", facts("A")).reason, "n'est pas en pause"));
+    CHECK(contains(runs.resumeVerdict("absent", facts("X")).reason, "n'est pas en pause"));
     a.engine.state = claude::OrchState::Paused;
     runs.add("b").engine.state = claude::OrchState::Working;
-    CHECK(contains(runs.resumeVerdict("a", facts("A"), kName).reason, "Projet b"));
-    runs.find("b")->engine.state = claude::OrchState::Finished;
+    CHECK(runs.resumeVerdict("a", facts("A")).ok);
     f = facts("A"), f.refusal = "Dépôt pris.";
-    CHECK(runs.resumeVerdict("a", f, kName).reason == "Dépôt pris.");
+    CHECK(runs.resumeVerdict("a", f).reason == "Dépôt pris.");
 }
 
 TEST_CASE("conception et transfert : une orchestration non affichée qui finit ses tâches garde son projet") {
@@ -466,4 +472,29 @@ TEST_CASE("limite d'usage du compte : toutes les actives en pause, la pause voul
     for (OrchRun* r : runs.limitTargets(&human, true)) r->engine.limitReached(h, "five_hour");
     CHECK(human.engine.state == claude::OrchState::Paused);
     CHECK(human.engine.pauseReason == "mise en pause par vous");
+}
+
+TEST_CASE("sélecteur de projet : un mot par état, chargé ou relu du disque") {
+    claude::OrchSummary s;
+    CHECK(std::string(claude::stateWord(s)) == "au repos");
+    s.state = claude::OrchState::Working;
+    CHECK(std::string(claude::stateWord(s)) == "travaille");
+    s.approvals = 1;
+    CHECK(std::string(claude::stateWord(s)) == "autorisation");
+    s.questions = 1;
+    CHECK(std::string(claude::stateWord(s)) == "question");
+    s = {};
+    s.state = claude::OrchState::Paused;
+    CHECK(std::string(claude::stateWord(s)) == "en pause");
+    s.draining = true;
+    CHECK(std::string(claude::stateWord(s)) == "finit");
+    claude::Orchestrator o;
+    CHECK(std::string(claude::savedStateWord(o.toJson().dump())).empty());
+    o.state = claude::OrchState::Working;  // interrompue : en pause une fois relue
+    CHECK(std::string(claude::savedStateWord(o.toJson().dump())) == "en pause");
+    o.state = claude::OrchState::WaitingHuman;
+    CHECK(std::string(claude::savedStateWord(o.toJson().dump())) == "question");
+    o.state = claude::OrchState::Finished;
+    CHECK(std::string(claude::savedStateWord(o.toJson().dump())) == "terminée");
+    CHECK(std::string(claude::savedStateWord("{illisible")).empty());
 }

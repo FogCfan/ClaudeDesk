@@ -705,15 +705,8 @@ void App::drawDashOrchestration(const DashWork& w, bool detached) {
         orchShow(id, false);
     };
     claude::Orchestrator* e = orchEngine(id);
-    const std::string other = orchRunningOther(id);
-    if (!e || !s.shown) {
-        ImGui::BeginDisabled(!other.empty());
-        if (ui::chip("Ouvrir", &pal.link)) goPage();
-        ImGui::EndDisabled();
-        if (!other.empty()) dimWrapped("Une seule orchestration à la fois : « " + other + " » est en cours.");
-        if (!e) return;
-    } else if (ui::chip("Ouvrir", &pal.link))
-        goPage();
+    if (ui::chip("Ouvrir", &pal.link)) goPage();
+    if (!e) return;
     const bool paused = e->state == claude::OrchState::Paused || e->state == claude::OrchState::UsagePause;
     if (e->running() && e->state != claude::OrchState::WaitingHuman && !paused) {
         ImGui::SameLine();

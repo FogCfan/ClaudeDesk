@@ -85,11 +85,19 @@ void App::requestQuit() {
 }
 
 void App::stopAgents(AgentStop mode, bool closing, bool shownOnly) {
+    // Noms à citer, relevés avant l'arrêt : seulement à plusieurs orchestrations chargées.
+    const std::string names = orchRuns_.size() > 1 ? stopNames(shownOnly) : std::string();
+    const std::string about = names.empty() ? std::string() : " (" + names + ")";
+    // Depuis la page Orchestrateur, les conversations des autres projets ne sont pas touchées.
+    std::set<const OpenConversation*> mine;
+    if (shownOnly)
+        for (auto& [oc, who] : orchestrationConversations()) mine.insert(oc);
     orchestratorStopAgents(mode, closing, shownOnly);
     int n = 0;
     for (auto& oc : open_) {
         auto& s = *oc->session;
         if (!sessionWorking(s) || isOrchConversation(s.localId)) continue;
+        if (shownOnly && !mine.count(oc.get())) continue;
         ++n;
         if (mode == AgentStop::Finish) continue;
         s.interrupt();
@@ -113,12 +121,13 @@ void App::stopAgents(AgentStop mode, bool closing, bool shownOnly) {
         return;
     }
     switch (mode) {
-        case AgentStop::Interrupt: toast("Agents interrompus."); break;
+        case AgentStop::Interrupt: toast("Agents interrompus" + about + "."); break;
         case AgentStop::Finish:
-            toast(n ? "Les agents finissent leur réponse en cours ; aucune nouvelle tâche ne partira."
-                    : "Les agents finissent leur tâche en cours ; l'orchestration se met ensuite en pause.");
+            toast((n ? "Les agents finissent leur réponse en cours ; aucune nouvelle tâche ne partira"
+                     : "Les agents finissent leur tâche en cours ; l'orchestration se met ensuite en pause") +
+                  about + ".");
             break;
-        case AgentStop::Save: toast("Agents suspendus : « Reprendre » relancera les tâches interrompues."); break;
+        case AgentStop::Save: toast("Agents suspendus" + about + " : « Reprendre » relancera les tâches interrompues."); break;
     }
 }
 
@@ -161,9 +170,7 @@ void App::tickBackground() {
     // Un agent attend une autorisation ou une réponse : sans fenêtre, il attendrait indéfiniment.
     for (auto& oc : open_)
         if (!oc->session->permissions.empty()) {
-            // Son projet est affiché, sauf si une autre orchestration travaille.
-            if (claude::OrchRun* run = orchRunOf(oc->session->localId); run && !orchRuns_.otherRunning(run->project))
-                showOrchestrator(run->project);
+            if (claude::OrchRun* run = orchRunOf(oc->session->localId)) showOrchestrator(run->project);
             leaveBackground("Un agent attend votre autorisation : fenêtre rouverte.");
             return;
         }
@@ -204,6 +211,10 @@ void App::tickLaunchResume() {
 // Trois choix, communs au menu, à la commande de l'orchestrateur et à la fenêtre de fermeture.
 void App::drawStopAgentsItems(bool shownOnly) {
     WorkSummary w = workSummary();
+    // L'arrêt général dit quels projets il touche.
+    if (!shownOnly && orchRuns_.size() > 1)
+        if (const std::string names = stopNames(false); !names.empty())
+            ImGui::TextDisabled("Projets : %s", util::truncateUtf8(names, 60).c_str());
     if (ImGui::MenuItem("Interrompre maintenant", nullptr, false, w.any() || w.orchRunning)) stopAgents(AgentStop::Interrupt, false, shownOnly);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Les réponses en cours sont coupées ; l'orchestration est arrêtée.");
@@ -218,21 +229,41 @@ void App::drawStopAgentsItems(bool shownOnly) {
         ImGui::SetTooltip("Les réponses en cours sont coupées et l'état est gardé : « Reprendre » relance\n"
                           "chaque tâche interrompue là où elle en était.");
 
-    // Un seul agent : ceux qui ont une tâche en cours ou en file.
-    std::vector<std::string> stoppable;
-    if (orch_)
-        if (ws::Folder* pf = orchProjectFolder())
-            for (ws::Folder* ch : pf->agents())
-                if (orch_->canInterrupt(ch->name)) stoppable.push_back(ch->name);
+    // Un seul agent : ceux qui ont une tâche en cours ou en file (le menu général les prend dans tous les projets).
+    struct One {
+        std::string agent, project, label;
+    };
+    std::vector<One> stoppable;
+    for (claude::OrchRun* run : orchRuns_.all()) {
+        ws::Folder* pf = orchFolder(*run);
+        if (!pf || (shownOnly && run->project != orchProject_)) continue;
+        for (ws::Folder* ch : pf->agents())
+            if (run->engine.canInterrupt(ch->name))
+                stoppable.push_back({ch->name, run->project,
+                                     !shownOnly && orchRuns_.size() > 1 ? ch->name + " — " + pf->name : ch->name});
+    }
     if (ImGui::BeginMenu("Interrompre un agent", !stoppable.empty())) {
-        for (auto& a : stoppable)
-            if (ImGui::MenuItem(a.c_str())) requestAgentStop(a);
+        for (size_t i = 0; i < stoppable.size(); ++i) {
+            ImGui::PushID((int)i);
+            if (ImGui::MenuItem(stoppable[i].label.c_str())) requestAgentStop(stoppable[i].agent, stoppable[i].project);
+            ImGui::PopID();
+        }
         ImGui::EndMenu();
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(stoppable.empty() ? "Aucun agent n'a de tâche en cours ou en file."
                                             : "Coupe la tâche d'un seul agent ; les autres continuent et l'orchestrateur\n"
                                               "reçoit son compte rendu, marqué interrompu, avec votre raison.");
+}
+
+std::string App::stopNames(bool shownOnly) {
+    std::string names;
+    for (claude::OrchRun* run : orchRuns_.stopTargets()) {
+        if ((shownOnly && run->project != orchProject_) || (!run->active() && !run->autoPaused())) continue;
+        names += (names.empty() ? "" : ", ") + orchName(run->project);
+    }
+    if (shownOnly && names.empty() && !orchProject_.empty()) names = orchName(orchProject_);
+    return names;
 }
 
 void App::requestAgentStop(const std::string& agent, const std::string& project) {

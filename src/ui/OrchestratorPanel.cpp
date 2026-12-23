@@ -8,6 +8,7 @@
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#include <imgui_internal.h>  // liste des projets ouverte pour une capture
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
@@ -137,7 +138,9 @@ std::string permissionSummary(const claude::PermissionRequest& p) {
 
 class AppOrchHost : public claude::OrchestratorHost {
 public:
-    AppOrchHost(App& a, claude::OrchRun& r) : app(a), run(r) {
+    AppOrchHost(App& a, claude::OrchRun& r) : app(a), run(r) { wire(a); }
+    // L'arbitre lit les réglages communs et la photo des orchestrations chargées.
+    static void wire(App& a) {
         a.orchRuns_.arbiter.maxAgents = a.settings_.orchMaxAgents;
         a.orchRuns_.arbiter.usageCeiling = a.settings_.orchUsageCeiling;
         a.orchRuns_.arbiter.members = [&a] {
@@ -505,8 +508,8 @@ bool App::loadOrchestrator(ws::Folder* project) {
     if (!project || !project->isProject) return false;
     const std::string path = util::pathToUtf8(project->path);
     claude::OrchRun* old = orchRuns_.find(path);
-    if (orch_ && orch_->running()) return false;
-    if (old && path != orchProject_ && old->active()) {  // chargée et au travail : la mémoire fait foi
+    // Chargée et au travail (affichée ou non) : la mémoire fait foi.
+    if (old && (old->busy() || (path != orchProject_ && old->active()))) {
         showOrchestrator(path);
         return true;
     }
@@ -617,11 +620,6 @@ void App::syncOpenOrchestrations() {
 bool App::orchestratorStart() {
     if (!orch_) return false;
     claude::OrchRun& run = *shownRun();
-    if (const claude::OrchRun* busy = orchRuns_.otherRunning(run.project)) {
-        const ws::Folder* f = orchFolder(*busy);
-        toast("Une orchestration travaille déjà : " + (f ? f->name : busy->project) + ".", true);
-        return false;
-    }
     AppOrchHost h(*this, run);
     bool ok = orch_->start(h);
     if (ok) run.cancelAuto(), run.engaged = true;
@@ -634,19 +632,14 @@ void App::orchestratorResume() {
     if (claude::OrchRun* run = shownRun()) orchestratorResume(*run);
 }
 
-// Une seule au travail à la fois : la reprise est refusée tant qu'une autre travaille, et celle qui repart est affichée.
+// Refusée par l'arbitre (dépôt ou modèle local pris), elle reste en pause avec la raison. L'affichage ne change pas.
 void App::orchestratorResume(claude::OrchRun& run) {
-    if (const claude::OrchRun* busy = orchRuns_.otherRunning(run.project)) {
-        const ws::Folder* f = orchFolder(*busy);
-        toast("Une orchestration travaille déjà : " + (f ? f->name : busy->project) + ".", true);
-        return;
-    }
     AppOrchHost h(*this, run);
     run.cancelAuto();
     run.engine.resume(h);
     if (run.engine.running()) {
         run.engaged = true;
-        showOrchestrator(run.project);
+        if (!orch_) showOrchestrator(run.project);
     }
     saveOrchestrator(run);
     syncOpenOrchestrations();
@@ -900,7 +893,11 @@ claude::LocalLane* App::localLane(const claude::OrchRun& run) {
     if (!run.engine.settings.localModes.active()) return nullptr;
     const claude::VerificationSettings& v = run.engine.settings.localModes.verification;
     // Réglages changés (vérification du projet, serveur local) : nouvelle voie, seulement quand elle est vide.
-    if (localRt_ && localRt_->idle() &&
+    const std::vector<claude::OrchRun*> all = orchRuns_.all();
+    const bool taken = !run.busy() && std::any_of(all.begin(), all.end(), [](const claude::OrchRun* r) {
+        return r->busy() && r->engine.settings.localModes.active();
+    });
+    if (localRt_ && localRt_->idle() && !taken &&
         (localRt_->verification.frozenPaths != v.frozenPaths || localRt_->verification.hiddenTestsDir != v.hiddenTestsDir ||
          localRt_->verification.checks != v.checks || localRt_->llm.toJson() != settings_.localLlm.toJson()))
         localRt_.reset();
@@ -917,7 +914,9 @@ void App::tickOrchestration(claude::OrchRun& run) {
     AppOrchHost h(*this, run);
     o.blockedModels = settings_.modelAccess.blocked(accountPlan());  // ex. Fable hors abonnement Pro
     autoApproveAgents(nullptr, &run);  // avant le tick : une demande réglée d'office ne passe pas pour une attente de l'humain
+    const claude::OrchState before = o.state;
     o.tick(h);
+    orchRuns_.retryRefused(run, before, "Orchestration reprise : la place s'est libérée.");
     if (o.running()) run.engaged = true;  // travaille : reste chargée et sera rechargée au lancement
     // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
     if (o.state == claude::OrchState::WaitingHuman && o.questionSeq != run.seenQuestion) {
@@ -952,12 +951,9 @@ void App::tickOrchestrator() {
         }
     }
     if (localRt_) localRt_->tick(util::nowUnix());
-    // Reprises dues (connexion retrouvée, plafond levé, lancement) : une à la fois.
-    if (claude::OrchRun* run = orchRuns_.nextResume(orchProject_, [this](const std::string& project) {
-            const claude::OrchRun* r = orchRuns_.find(project);
-            const ws::Folder* f = r ? orchFolder(*r) : nullptr;
-            return f ? f->name : project;
-        })) {
+    // Reprises dues (connexion retrouvée, plafond levé, lancement, place libérée) : une par image, sous l'arbitre.
+    AppOrchHost::wire(*this);
+    if (claude::OrchRun* run = orchRuns_.nextResume(orchProject_)) {
         const std::string note = run->resumeNote;
         orchestratorResume(*run);
         const ws::Folder* f = orchFolder(*run);
@@ -965,7 +961,18 @@ void App::tickOrchestrator() {
         if (run->engine.running()) toast(who + note);
         else toast(who + "reprise refusée — " + run->engine.pauseReason, true);
     }
-    for (claude::OrchRun* run : orchRuns_.all()) tickOrchestration(*run);
+    // Une erreur sur l'une la met en pause : les autres continuent.
+    for (claude::OrchRun* run : orchRuns_.all()) {
+        try {
+            tickOrchestration(*run);
+        } catch (const std::exception& e) {
+            if (!run->engine.running()) continue;
+            run->engine.pause(std::string("erreur interne : ") + e.what());
+            run->engine.changed = true;
+            const ws::Folder* f = orchFolder(*run);
+            toast((f ? f->name : run->project) + " : orchestration en pause après une erreur — " + e.what(), true);
+        }
+    }
     // Messages directs retenus le temps du récap d'un cerveau (y compris d'un projet déchargé depuis).
     for (auto& [project, ui] : orchUi_)
         if (!ui.heldChat.empty() && shownRun()) flushHeldBrainChat(project);
@@ -1016,6 +1023,7 @@ void App::autoLoadOrchestrator() {
             return p && p->isProject && fs::exists(p->path / kOrchFile, ec);
         });
     const std::vector<std::string> listed = settings_.openOrchestrations;
+    AppOrchHost::wire(*this);
     std::string shown, working;
     for (auto& path : plan.load) {
         showOrchestrator("");  // chacune reste chargée : la précédente n'est ni quittée ni déchargée
@@ -1024,13 +1032,14 @@ void App::autoLoadOrchestrator() {
         if (std::find(listed.begin(), listed.end(), path) != listed.end()) run.engaged = true;
         if (shown.empty()) shown = path;
         if (!run.engine.running()) continue;
-        if (working.empty()) {
-            working = path;
-        } else {  // relue avec une question en attente alors qu'une autre travaille déjà : elle attend son tour
-            run.autoReason = "en attente : une autre orchestration travaille";
+        // Relue avec une question en attente dans un dépôt où une autre travaille déjà : elle attend son tour.
+        if (const std::string why = orchRuns_.arbiter.launchRefusal(run.project); !why.empty()) {
+            run.autoReason = "reprise automatique en attente : " + why;
             run.engine.pause(run.autoReason);
             run.resumeWanted = true;
             saveOrchestrator(run);
+        } else if (working.empty()) {
+            working = path;
         }
     }
     showOrchestrator(working.empty() ? shown : working);
@@ -1747,23 +1756,71 @@ bool App::drawBudgetCustom(claude::OrchestratorSettings& s, const claude::Orches
 
 // Avancement + budget, côte à côte quand la place le permet.
 // Démarrer / Pause / Reprendre / Arrêter (carte « Avancement » et en-tête réduit).
-// Liste des projets (page Orchestrateur) : verrouillée pendant le travail.
+// Liste des projets (page Orchestrateur) : chacun avec son état en un mot, les questions en tête. Choisir change
+// ce qui est affiché, sans rien arrêter.
 void App::drawOrchestratorProjectCombo(float width) {
+    const auto& pal = ui::palette();
+    const float fs = ImGui::GetFontSize();
     ws::Folder* proj = orchProjectFolder();
-    const bool locked = orch_ && orch_->running();
-    ImGui::BeginDisabled(locked);
     ImGui::SetNextItemWidth(width);
-    if (ImGui::BeginCombo("##orchproj", proj ? proj->name.c_str() : "Choisir un projet…")) {
+    if (optPanel_ == "orchestrator:plusieurs:selecteur")  // capture : liste ouverte
+        ImGui::OpenPopupEx(ImHashStr("##ComboPopup", 0, ImGui::GetID("##orchproj")));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::max(width, fs * 18), 0), ImVec2(fs * 30, fs * 22));
+    if (!ImGui::BeginCombo("##orchproj", proj ? proj->name.c_str() : "Choisir un projet…")) return;
+
+    struct Row {
+        std::string id, name, word, tip;
+        int rank = 3;
+    };
+    if (ImGui::IsWindowAppearing()) {  // les projets non chargés : lus une fois, à l'ouverture
+        orchSavedWords_.clear();
         for (auto& p : workspace_.projects()) {
-            if (p->name == "Divers") continue;
-            std::string label = p->name + "  (" + std::to_string(p->agents().size()) + " agents)";
-            if (ImGui::Selectable(label.c_str(), p.get() == proj)) loadOrchestrator(p.get());
+            std::string txt;
+            if (util::readFile(p->path / kOrchFile, txt))
+                orchSavedWords_[util::pathToUtf8(p->path)] = claude::savedStateWord(txt);
         }
-        ImGui::EndCombo();
     }
-    ImGui::EndDisabled();
-    if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Mettez l'orchestration en pause pour changer de projet.");
+    std::vector<Row> rows;
+    std::set<std::string> loaded;
+    for (const OrchSummary& o : orchList()) {
+        if (o.name == "Divers") continue;
+        loaded.insert(o.id);
+        Row r{o.id, o.name, claude::stateWord(o), std::to_string(o.agents) + " agents"};
+        r.rank = o.questions > 0 || o.approvals > 0 ? 0 : o.active ? 1 : 2;
+        if (o.cycle > 0) r.tip += " · cycle " + std::to_string(o.cycle);
+        if (!o.budgetLabel.empty()) r.tip += "\n" + o.budgetLabel;
+        const std::string& why = !o.questionTitle.empty() ? o.questionTitle
+                                 : !o.pauseReason.empty() ? o.pauseReason
+                                                          : o.waitReason;
+        if (!why.empty()) r.tip += "\n" + why;
+        rows.push_back(std::move(r));
+    }
+    for (auto& p : workspace_.projects()) {
+        const std::string id = util::pathToUtf8(p->path);
+        if (p->name == "Divers" || loaded.count(id)) continue;
+        const auto it = orchSavedWords_.find(id);
+        const std::string word = it != orchSavedWords_.end() && !it->second.empty() ? it->second : "au repos";
+        Row r{id, p->name, word, std::to_string(p->agents().size()) + " agents"};
+        r.rank = word == "question" ? 0 : 3;
+        rows.push_back(std::move(r));
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.rank < b.rank; });
+
+    for (const Row& r : rows) {
+        ImGui::PushID(r.id.c_str());
+        const float wordW = ImGui::CalcTextSize(r.word.c_str()).x;
+        const float room = ImGui::GetContentRegionAvail().x - wordW - fs;
+        std::string name = r.name;
+        while (name.size() > 8 && ImGui::CalcTextSize(name.c_str()).x > room) name = util::truncateUtf8(name, name.size() - 6);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::Selectable(name.c_str(), r.id == orchProject_)) orchPick_ = r.id;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", r.name.c_str(), r.tip.c_str());
+        const bool asks = r.rank == 0;
+        const ImVec4 c = asks ? pal.warn : r.word == "travaille" || r.word == "finit" ? pal.accent : pal.dim;
+        ImGui::GetWindowDrawList()->AddText(ImVec2(ImGui::GetItemRectMax().x - wordW, at.y), ui::col(c), r.word.c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndCombo();
 }
 
 // « cycle 18 / 20 » : en couleur d'alerte à l'avant-dernier cycle et au-delà (on voit venir l'arrêt).
@@ -1788,7 +1845,6 @@ void App::drawCycleCounter() {
 // Orchestration lancée : tout l'en-tête tient sur une ligne (projet, état, cycle, budget, commandes).
 void App::drawOrchestratorHeaderLine(bool sub) {
     const auto& pal = ui::palette();
-    AppOrchHost host(*this, *shownRun());
     auto& o = *orch_;
     const float fs = ImGui::GetFontSize();
     const float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -1810,8 +1866,10 @@ void App::drawOrchestratorHeaderLine(bool sub) {
                                   : sub ? pctText(b.spent) : util::formatUsd(b.spent);
     value += orchBudgetOpen_ ? " ▴" : " ▾";
 
+    // Terminée et plus rien au travail : rien à arrêter.
+    const bool stoppable = !finished || o.tasksWorking() > 0;
     // Boutons de droite : mesurés d'abord, le projet et la barre se partagent le reste.
-    float right = ui::buttonWidth("Arrêter ▾") + gap + ui::buttonWidth("…");
+    float right = (stoppable ? ui::buttonWidth("Arrêter ▾") + gap : 0.0f) + ui::buttonWidth("…");
     if (o.running()) right += ui::buttonWidth("Pause") + gap;
     if (paused) right += ui::buttonWidth("Reprendre") + gap;
     const std::string cycle = o.settings.maxCycles > 0
@@ -1860,37 +1918,34 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     ImGui::SameLine();
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - right));
     if (o.running()) {
-        if (ImGui::Button("Pause")) {
-            o.pause("mise en pause par vous (les tours en cours se terminent)");
-            saveOrchestrator();
-        }
+        if (ImGui::Button("Pause")) orchPause(orchProject_);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Aucune nouvelle tâche n'est envoyée ; les agents finissent leur tour en cours.");
         ImGui::SameLine();
     }
     if (paused) {
         ui::pushAccentButton();
-        if (ImGui::Button("Reprendre")) {
-            o.resume(host);
-            saveOrchestrator();
-        }
+        if (ImGui::Button("Reprendre")) orchestratorResume();
         ui::popAccentButton();
         ImGui::SameLine();
     }
-    if (ImGui::Button("Arrêter ▾")) ImGui::OpenPopup("##orchstop");
-    if (ImGui::BeginPopup("##orchstop")) {
-        if (ImGui::MenuItem("Arrêter l'orchestration")) {
-            o.stop();
-            saveOrchestrator();
+    if (stoppable) {
+        if (ImGui::Button("Arrêter ▾")) ImGui::OpenPopup("##orchstop");
+        if (ImGui::BeginPopup("##orchstop")) {
+            if (ImGui::MenuItem("Arrêter l'orchestration")) {
+                if (claude::OrchRun* run = shownRun()) run->cancelAuto();
+                o.stop();
+                saveOrchestrator();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Les tours en cours ne sont pas interrompus.");
+            if (o.running() || o.tasksWorking() > 0) {
+                ImGui::Separator();
+                ImGui::TextDisabled("Les agents");
+                drawStopAgentsItems(true);
+            }
+            ImGui::EndPopup();
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Les tours en cours ne sont pas interrompus.");
-        if (o.running() || o.tasksWorking() > 0) {
-            ImGui::Separator();
-            ImGui::TextDisabled("Les agents");
-            drawStopAgentsItems(true);
-        }
-        ImGui::EndPopup();
+        ImGui::SameLine();
     }
-    ImGui::SameLine();
     if (ImGui::Button("…")) ImGui::OpenPopup("##orchmore");
     if (ImGui::BeginPopup("##orchmore")) {
         if (ImGui::MenuItem(("Journal (" + std::to_string(o.log.size()) + ")").c_str())) orchShowJournal_ = true;
@@ -1986,6 +2041,7 @@ void App::drawOrchestratorRest() {
         rest_.project = project;
         rest_.readAt = now_;
         rest_.check = launchCheckFor(proj);
+        rest_.verdict = orchCanLaunch(project, "-");  // « - » : l'objectif saisi est jugé juste après
     }
     auto heading = [&](const char* text) {
         ImGui::PushFont(fontBold, 0.0f);
@@ -2101,7 +2157,7 @@ void App::drawOrchestratorRest() {
     ImGui::Spacing();
     LaunchCheck check = rest_.check;
     check.objective = text;
-    const std::string block = launchBlock(check);
+    const std::string block = delegateBlock(check, rest_.verdict);
     ImGui::BeginDisabled(!block.empty());
     ui::pushAccentButton();
     const bool go = ImGui::Button(again ? "Relancer" : "Démarrer", ImVec2(fs * 8, 0));
@@ -3903,6 +3959,11 @@ void App::drawOrchestratorPage() {
     const auto& pal = ui::palette();
     float fs = ImGui::GetFontSize();
 
+    // Projet choisi dans la liste : affiché en début d'image, pour qu'une page ne mêle jamais deux orchestrations.
+    if (!orchPick_.empty()) {
+        loadOrchestrator(workspace_.findFolderByPath(util::pathFromUtf8(orchPick_)));
+        orchPick_.clear();
+    }
     // Projet par défaut : celui sélectionné dans l'arbre, sinon le dernier orchestré.
     if (!orch_) {
         ws::Folder* sel = workspace_.findFolderByPath(util::pathFromUtf8(selectedFolder_));

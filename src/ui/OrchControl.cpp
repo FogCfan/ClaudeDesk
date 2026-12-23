@@ -73,7 +73,7 @@ claude::LaunchFacts App::orchLaunchFacts(const std::string& id) {
 App::OrchVerdict App::orchCanLaunch(const std::string& id, const std::string& objective) {
     claude::LaunchFacts facts = orchLaunchFacts(id);
     if (!util::trim(objective).empty()) facts.objectiveMissing = false;
-    return orchRuns_.launchVerdict(id, facts, [this](const std::string& p) { return orchName(p); });
+    return orchRuns_.launchVerdict(id, facts);
 }
 
 bool App::orchLoad(const std::string& id) {
@@ -85,16 +85,15 @@ App::OrchVerdict App::orchLaunch(const std::string& id, const std::string& objec
     claude::LaunchFacts facts = orchLaunchFacts(id);
     const bool given = !util::trim(objective).empty();
     if (given) facts.objectiveMissing = false;
-    const auto name = [this](const std::string& p) { return orchName(p); };
-    OrchVerdict v = orchRuns_.launchVerdict(id, facts, name);
+    OrchVerdict v = orchRuns_.launchVerdict(id, facts);
     if (!v.ok) return v;
     // Chargée au besoin (et relue du disque) ; l'arbitre la connaît alors et peut encore refuser.
     if (!loadOrchestrator(workspace_.findFolderByPath(util::pathFromUtf8(id))) && !(orch_ && orchProject_ == id))
-        return {false, "Impossible d'ouvrir cette orchestration : une autre travaille.", orchProject_};
+        return {false, "Impossible d'ouvrir cette orchestration.", id};
     showOrchestrator(id);
     facts = orchLaunchFacts(id);
     if (given) facts.objectiveMissing = false;
-    v = orchRuns_.launchVerdict(id, facts, name);
+    v = orchRuns_.launchVerdict(id, facts);
     if (!v.ok) return v;
     if (given) orch_->settings.objective = objective, orch_->changed = true;
     if (budget) applyDraftBudget(orch_->settings, budgetChoice_[id], *budget), orch_->changed = true;
@@ -104,14 +103,7 @@ App::OrchVerdict App::orchLaunch(const std::string& id, const std::string& objec
 }
 
 void App::orchShow(const std::string& id, bool discussion) {
-    if (!orchLoad(id)) {
-        if (orch_ && orch_->running())
-            toast("L'orchestrateur d'un autre projet travaille : mettez-le en pause pour ouvrir celui de « " +
-                      orchName(id) + " ».",
-                  true);
-        return;
-    }
-    openOrchestratorPage(discussion);
+    if (orchLoad(id)) openOrchestratorPage(discussion);
 }
 
 void App::orchPause(const std::string& id, const std::string& reason) {
@@ -126,9 +118,8 @@ void App::orchPause(const std::string& id, const std::string& reason) {
 
 App::OrchVerdict App::orchResume(const std::string& id) {
     if (!orchRuns_.find(id) && !orchLoad(id))
-        return {false, "Impossible d'ouvrir cette orchestration : une autre travaille.", orchProject_};
-    const OrchVerdict v =
-        orchRuns_.resumeVerdict(id, orchLaunchFacts(id), [this](const std::string& p) { return orchName(p); });
+        return {false, "Impossible d'ouvrir cette orchestration.", id};
+    const OrchVerdict v = orchRuns_.resumeVerdict(id, orchLaunchFacts(id));
     if (!v.ok) return v;
     claude::OrchRun& run = *orchRuns_.find(id);
     orchestratorResume(run);
@@ -161,11 +152,6 @@ void App::orchClose(const std::string& id) {
 claude::OrchForm* App::orchForm(const std::string& id) {
     claude::OrchRun* run = orchRuns_.find(id);
     return run ? &run->form : nullptr;
-}
-
-std::string App::orchRunningOther(const std::string& id) {
-    const claude::OrchRun* other = orchRuns_.otherRunning(id);
-    return other ? orchName(other->project) : std::string();
 }
 
 claude::Orchestrator* App::orchEngine(const std::string& id) {

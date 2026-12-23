@@ -83,7 +83,6 @@ struct LaunchCheck {
     bool claudeFound = true, hasProject = true, folderOk = true, ownActive = false, unreadable = false;
     size_t agents = 0;
     std::string objective;
-    std::string runningName;  // autre orchestration en cours, "" sinon
 };
 std::string launchBlock(const LaunchCheck& c);
 // Formulaire « Déléguer » : le refus des orchestrations d'abord, puis ce qu'il ne voit pas (équipe et dossier du
