@@ -634,6 +634,8 @@ std::string kTokens(int64_t n);
 // Compte rendu d'agent ramené à `cap` octets : la section structurée (à partir du dernier « **Fait** ») est gardée
 // entière si elle tient, avec le DÉBUT du texte dans la place restante ; sinon début + fin. Le milieu saute : le
 // début dit souvent l'essentiel (commit fait ou non), la fin porte le compte rendu demandé.
+// Sépare, dans un compte rendu, le premier texte de celui rendu après un retrait de mentions.
+extern const char* const kRetouchTitle;
 std::string clipReport(const std::string& report, size_t cap);
 // Titre du commit d'intégration d'une tâche (ligne **Fait** du compte rendu, sinon la tâche sans son « Contexte : »).
 std::string commitTitle(const std::string& report, const std::string& task);
@@ -765,6 +767,9 @@ struct OrchTask {
     std::string account;        // compte qui a servi (affichage, compte rendu)
     bool freeAccount = false;   // servi par un compte gratuit / local : coût hors budget
     std::string priorReport;    // compte rendu d'avant le renvoi pour correction (gardé en tête du compte rendu final)
+    bool retouching = false;    // le dernier renvoi demandait un retrait de mentions, pas une correction
+    // Compte rendu dont vient le message de commit : celui de la tâche, pas celui d'un renvoi.
+    const std::string& titleReport() const { return priorReport.empty() ? report : priorReport; }
     std::string waitReason;     // pourquoi la tâche n'est pas encore partie (affichage, non sauvegardé)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
     bool sent = false, done = false, failed = false, notifiedHuman = false;

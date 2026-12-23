@@ -1265,10 +1265,16 @@ static std::string cutAtSentence(const std::string& s, size_t max) {
     return s;
 }
 
+const char* const kRetouchTitle = "\n\n— Retouche demandée ensuite : retrait de mentions —\n";
+
 std::string clipReport(const std::string& rep, size_t cap) {
     // Faible dépassement : transmis entier. Une coupe n'épargne alors que quelques centaines de caractères, et relire
     // le fichier (consigne comprise) en coûte plusieurs milliers, plus un tour.
     if (rep.size() <= cap + cap / 2) return rep;
+    // Retouche : le premier texte est coupé comme s'il était seul (ses chiffres ne paient pas la suite), le reste à part.
+    if (const size_t at = rep.find(kRetouchTitle); at != std::string::npos)
+        return clipReport(rep.substr(0, at), cap) + kRetouchTitle +
+               clipReport(rep.substr(at + std::strlen(kRetouchTitle)), std::max<size_t>(500, cap / 3));
     const std::string mark = "\n(… omis — texte complet dans la conversation de l'agent)\n";
     if (cap > mark.size() + 200) cap -= mark.size();  // le marqueur compte dans le plafond
 
@@ -5672,6 +5678,28 @@ std::string commitTitle(const std::string& report, const std::string& task) {
     return clean(task);
 }
 
+namespace {
+
+// Vrai si chaque ligne non vide de `first` se retrouve telle quelle dans `second` : il le redit en entier.
+bool repeatsAllLines(const std::string& second, const std::string& first) {
+    std::vector<std::string> lines;
+    for (const std::string& l : util::splitLines(second)) lines.push_back(util::trim(l));
+    for (const std::string& l : util::splitLines(first))
+        if (const std::string t = util::trim(l); !t.empty() && std::find(lines.begin(), lines.end(), t) == lines.end()) return false;
+    return true;
+}
+
+// Compte rendu final d'une tâche renvoyée à l'agent : ce qu'il avait rendu avant, puis la suite, sous un titre qui dit
+// pourquoi. Après un retrait de mentions, une suite qui redit tout le premier texte le remplace.
+std::string afterResend(const OrchTask& t, const std::string& next) {
+    if (t.priorReport.empty()) return next;
+    if (t.retouching) return repeatsAllLines(next, t.priorReport) ? next : t.priorReport + kRetouchTitle + next;
+    return t.priorReport + "\n\n— Après correction demandée par ClaudeDesk (" + std::to_string(t.fixRounds) + ") —\n" +
+           next;
+}
+
+}  // namespace
+
 // Isolation des agents : l'intégrateur avance (commits, fusions, vérifications, avance de la cible), puis ses
 // résultats deviennent des comptes rendus — ou des corrections renvoyées à l'agent, sans passer par le cerveau.
 void Orchestrator::tickIsolation(OrchestratorHost& h) {
@@ -5770,6 +5798,7 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
                          conflict ? "conflit de fusion renvoyé à l'agent" : "vérification rouge renvoyée à l'agent", t.lastFailure);
                 t.integrating = false;
                 t.priorReport = t.report;
+                t.retouching = false;
                 t.turnsAtSend = st.turns;
                 t.costAtSend = st.costUsd;  // déjà compté dans la dépense : seule la correction s'ajoutera
                 t.followedUp = false;
@@ -5800,7 +5829,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
         if (!st.exists) {
             t.done = t.failed = true;
             t.doneAt = h.now();
-            t.report = "(conversation fermée avant la fin de la tâche)";
+            t.report = afterResend(t, "(conversation fermée avant la fin de la tâche)");
             addLog(&h, t.agent + " : conversation fermée.", true);
             continue;
         }
@@ -5898,6 +5927,9 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
                 SendOptions opt{settings.workerMode, t.model, t.effort, false, isBrowserAgent(t.agent), t.lane};
                 opt.noAttribution = settings.noAttribution;
                 if (sendTo(h, t.convId, msg, opt)) {
+                    // Ce qu'il a déjà rendu est gardé : sa réponse à la retouche ne le redit pas forcément.
+                    t.priorReport = afterResend(t, !util::trim(st.reportText).empty() ? st.reportText : st.lastText);
+                    t.retouching = true;
                     t.turnsAtSend = st.turns;
                     friction(h, "compte_rendu", t.agent, "", "traces de pilotage, relancé", t.traces.front());
                     addLog(&h, "✎ " + t.agent + " : traces de pilotage dans ses fichiers, renvoyé pour les retirer (" +
@@ -5913,27 +5945,25 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
         if (st.turns > t.turnsAtSend) {
             t.report = !util::trim(st.reportText).empty() ? st.reportText : st.lastText;
             if (reportIsEmpty(t.report) && t.retries > 0) {
-                t.failed = true;
+                t.failed = !t.retouching || t.priorReport.empty();  // retouche muette : le travail est déjà rendu
                 friction(h, "compte_rendu", t.agent, "", "compte rendu vide après relance", t.task);
                 t.report = "(compte rendu vide, même après une relance automatique" +
                            std::string(t.account.empty() ? "" : " — compte « " + t.account + " »") + ")\n" + t.report;
             }
-            if (!t.priorReport.empty())
-                t.report = t.priorReport + "\n\n— Après correction demandée par ClaudeDesk (" + std::to_string(t.fixRounds) +
-                           ") —\n" + t.report;
+            t.report = afterResend(t, t.report);
             // Compte gratuit ou local : le coût affiché est l'équivalent Claude, il ne consomme pas le budget.
             if (!st.freeAccount) spentUsd += std::max(0.0, st.costUsd - t.costAtSend);
             addLog(&h, "✓ " + t.agent + " a terminé" + (t.account.empty() ? std::string() : " (via " + t.account + ")") + ".");
         } else {
             t.failed = true;
-            t.report = "(le processus de l'agent s'est arrêté avant la fin du tour)";
+            t.report = afterResend(t, "(le processus de l'agent s'est arrêté avant la fin du tour)");
             addLog(&h, t.agent + " : processus arrêté.", true);
         }
         if (t.isolated && isolationOn(h) && !t.failed && integ.ready()) {
             // Isolation : le compte rendu attend l'intégration (commit, fusion, vérification).
             t.done = false;
             t.integrating = true;
-            integ.submit(t.agent, commitTitle(t.report, t.task), t.tests);
+            integ.submit(t.agent, commitTitle(t.titleReport(), t.task), t.tests);
             continue;
         }
         if (t.isolated) integ.finish(t.agent);
@@ -6639,6 +6669,7 @@ json Orchestrator::toJson() const {
         if (t.afterId) jt.back().update({{"after", t.after}, {"afterId", t.afterId}});
         if (t.retries) jt.back()["retries"] = t.retries;
         if (t.traceFix) jt.back()["traceFix"] = true;
+        if (t.retouching) jt.back()["retouching"] = true;
         if (!t.traces.empty()) jt.back()["traces"] = t.traces;
         if (t.mission)
             jt.back().update({{"mission", true}, {"awaiting", t.awaiting}, {"rounds", t.rounds},
@@ -7020,6 +7051,7 @@ void Orchestrator::fromJson(const json& j) {
         t.afterId = jt.value("afterId", 0);
         t.retries = jt.value("retries", 0);
         t.traceFix = jt.value("traceFix", false);
+        t.retouching = jt.value("retouching", false);
         for (auto& r : jt.value("traces", json::array()))
             if (r.is_string()) t.traces.push_back(r.get<std::string>());
         t.mission = jt.value("mission", false);

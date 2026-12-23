@@ -4444,6 +4444,79 @@ TEST_CASE("audit : traces de pilotage renvoyées une fois à l'agent avant le co
     fs::remove_all(dir);
 }
 
+TEST_CASE("audit : le renvoi pour traces garde le premier compte rendu") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("cd_test_retouche_" + util::newUuid().substr(0, 8));
+    fs::create_directories(dir / "docs");
+    const std::string first = "**Message de commit** : feat(mesure): banc de mesure\n**Fait** : mesure écrite\n"
+                              "**Vérifié** : 521 tests, 0 échec";
+    auto run = [&](const std::string& second, bool reload, bool dies) {
+        util::writeFileAtomic(dir / "docs" / "H.md", "mesurée au cycle 172\n");
+        FakeHost h;
+        h.projDir = util::pathToUtf8(dir);
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@DELEGUER 02 Build\nMesure.\n@@FIN");
+        o.tick(h);
+        h.added["conv:02 Build"] = {{"docs/H.md", "mesurée au cycle 172"}};
+        h.answer("conv:02 Build", first);
+        o.tick(h);
+        REQUIRE(h.convs["conv:02 Build"].received.size() == 2);
+        Orchestrator back;
+        if (reload) back.fromJson(o.toJson());
+        Orchestrator& e = reload ? back : o;
+        if (reload && e.state != o.state) e.resume(h);
+        util::writeFileAtomic(dir / "docs" / "H.md", "mesurée le 2026-12-23\n");
+        if (dies) {
+            h.convs["conv:02 Build"].st.busy = false;
+            h.convs["conv:02 Build"].st.stopped = true;
+        } else
+            h.answer("conv:02 Build", second);
+        e.tick(h);
+        REQUIRE(e.tasks.size() == 1);
+        REQUIRE(e.tasks[0].done);
+        return std::pair{e.tasks[0].report, commitTitle(e.tasks[0].titleReport(), e.tasks[0].task)};
+    };
+    auto count = [](const std::string& s, const std::string& what) {
+        int n = 0;
+        for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) ++n;
+        return n;
+    };
+    const std::string retouch = "**Message de commit** : docs: mentions retirées\n**Fait** : une ligne reformulée";
+    for (bool reload : {false, true}) {
+        CAPTURE(reload);
+        const auto [report, title] = run(retouch, reload, false);
+        CHECK(report.find("521 tests") != std::string::npos);
+        CHECK(report.find("une ligne reformulée") != std::string::npos);
+        CHECK(report.find("retrait de mentions") != std::string::npos);
+        CHECK(report.find("correction demandée") == std::string::npos);
+        CHECK(title == "feat(mesure): banc de mesure");
+    }
+    // Second compte rendu complet : il reprend chaque ligne du premier, qui n'est pas envoyé deux fois.
+    const auto [full, title] = run(first + "\nMentions retirées.", false, false);
+    CHECK(count(full, "521 tests") == 1);
+    CHECK(full.find("retrait de mentions") == std::string::npos);
+    CHECK(title == "feat(mesure): banc de mesure");
+    // Processus arrêté pendant la retouche : le premier compte rendu reste.
+    CHECK(run("", false, true).first.find("521 tests") != std::string::npos);
+    fs::remove_all(dir);
+}
+
+TEST_CASE("orchestrateur : la coupe d'un compte rendu retouché traite le premier texte à part") {
+    std::string first = "**Fait** : débit 1234 img/s, ";
+    for (int i = 0; i < 20; ++i) first += "détail du travail numéro " + std::to_string(i) + ". ";
+    first += "Latence 56 ms.\n**Vérifié** : 521 tests";
+    std::string second = "**Fait** : ";
+    for (int i = 0; i < 100; ++i) second += "retouche décrite longuement. ";
+    second += "\n**Reste / bloquant** : rien";
+    const size_t cap = first.size() + 100;
+    const std::string shown = clipReport(first + kRetouchTitle + second, cap);
+    CHECK(shown.find(first) == 0);  // entier : il tient seul sous le plafond
+    CHECK(shown.find("**Reste / bloquant** : rien") != std::string::npos);
+    CHECK(shown.size() < first.size() + second.size());
+}
+
 TEST_CASE("audit : fichiers de consignes trop lourds signalés au départ (imports @ compris)") {
     namespace fs = std::filesystem;
     fs::path dir = fs::temp_directory_path() / ("cd_test_ctxfiles_" + util::newUuid().substr(0, 8));

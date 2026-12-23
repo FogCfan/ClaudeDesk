@@ -297,7 +297,9 @@ Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste*
 cerveau : `chainedFollowUp`), `ressource=<nom>` (exclusive pour toute la tâche, dans `reservationConflict`),
 `@@CERVEAU modele=… effort=…` (`brainSelfModel`), `brainExtraDirs` (--add-dir), « produit propre » (`cleanProduct` :
 consignes, commits neutres `Integrator::commitMessage`, `scanTraces` sur `addedTextsSince` → renvoi une fois à
-l'agent, `steeringAllowed`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé
+l'agent, `steeringAllowed`), ce renvoi garde le premier compte rendu (`priorReport`, sous `kRetouchTitle`, coupé à part par
+`clipReport`), sauf si la réponse en redit chaque ligne, et le message de commit vient toujours du premier
+(`OrchTask::titleReport`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé
 (`retryEmptyReport`, compte gratuit sans commandes → `noShellAccounts_` → `SendOptions::avoidAccounts`), preuve
 absente signalée (`reportHasProof`), `clipReport` garde Reste/Vérifié/Décisions entiers, alerte `contextFilesNote`
 (`autoLoadedFiles` suit les imports `@`), état des tâches `doneLog_` dans `brainRefresher`).
