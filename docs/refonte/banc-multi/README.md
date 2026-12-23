@@ -16,6 +16,7 @@
 | h. isolation par worktrees | réussi | 2 fichiers dans l'`orch/integration` de chaque dépôt, aucun croisé ; 4 vérifications de 4 s à la suite (0,0-4,0 ; 4,1-8,1 ; 8,1-12,1 ; 12,2-16,2) |
 | i. limite de 5 h | réussi | `usagePause` ×2, reprise seule 30 s après la réinitialisation, `finished` ×2 ; Gamma, mise en pause à la main, reste `paused` |
 | j. autorisations | réussi | une demande par projet, avec sa commande ; après accord à Alpha, Beta attend encore (4,1 s, jusqu'à son propre accord) |
+| k. refus d'outil | non relancé le 2026-12-23 | attendu : un `outil_refuse` dans le journal des frictions, cible `Bash`, secret absent du journal |
 
 Aucun défaut de l'application relevé par ces scénarios.
 

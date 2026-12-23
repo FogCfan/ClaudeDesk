@@ -108,10 +108,13 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Corrections du moteur : avertissement « code modifié ailleurs » limité aux vrais risques de conflit ; comptes rendus coupés seulement au-delà de 1,5 fois le plafond (49 comptes rendus : 2 coupes au lieu de 10) ; interdits du projet (`permissions.deny`) transmis à l'orchestrateur. Effet à constater après la prochaine compilation de la Release.
 - Vocabulaire, lot 1 (réglages et guide) : 583 → 389 textes à revoir.
 - Raccourcis affichés justes sous macOS (`src/util/Shortcuts.cpp`).
+- Vocabulaire des mots de tous les jours : page Orchestrateur (`f64a741`), autres panneaux (`fb2d3ba`), messages du moteur (`856025b`). Le libellé du curseur « Compte rendu transmis (max) » indique la marge de 1,5 (`f64a741`).
+- Aperçu et essai au clic des demandes d'autorisation (`43e8eed`).
+- Journal des refus d'outils et de commandes, secrets masqués (`d36c5e5`). Total des coûts par lancement dans l'audit (`d753f1f`).
+- Compte rendu conservé quand une retouche est redemandée avant la fusion (`cb7b136`).
 
 **En cours**
-- Vocabulaire, lot 2 (`OrchestratorPanel.cpp`), puis lot 3 (autres panneaux et messages du moteur).
-- Total des coûts par objectif dans l'audit ; relevé des outils et commandes refusés aux agents ; libellé du curseur « Compte rendu transmis (max) », qui ne dit pas la marge de 1,5.
+- Aucun.
 
 **À faire**
 - « chef de projet » devient « orchestrateur » partout, y compris dans le lexique ; raccourcir « Part du reste de la limite de 5 h, pour l'orchestration ».
@@ -128,6 +131,4 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 
 #### Choix qui attendent l'humain
 - Le nom « Excellence », à confirmer.
-- C-03 (palette Ctrl+K) et B-09 (mots de tous les jours).
-- Idée à décider : enregistrer les directives refusées et les relances, pour mesurer leur fréquence.
 - Quels autres concepts prototyper : F « Satellite », G « Cahier », H « Chronologie », I « Carte » (`03-concepts-experimentaux.md`).
