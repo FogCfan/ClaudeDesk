@@ -721,6 +721,17 @@ d'événements, jamais par le système. Un clic échoue si l'élément est absen
 
 ## Captures (`--panel`) : liste complète
 
+- `python3 outils/balayage_ecrans.py [--clair] [--ecrans <motifs>] [--tailles <l>x<h>,…]` : ouvre chaque valeur de
+  `--panel` (lue dans le code) en mac-debug isolé, à quatre tailles ; signale les écrans figés, arrêtés ou vides (code
+  de sortie 1, images des échecs dans `_captures/balayage/`). `--liste` donne les valeurs sans rien lancer.
+
+Valeurs sans rubrique ci-dessous : `dashboard|detached|light|welcome|newproject|history|selection|shortcuts|reminder|synthesis`,
+`gfx|usage:mesure|projets`, `config[:1|:2|:3|:4|:5|:6|:7]`, `tour[<N>]`, `guide[<N>]`, `comptes:apercu`, `maj:cours`,
+`version:disponible|version:preparation|version:attente|version:agents|version:echec|version:reglage`,
+`artefacts[:doc|:galerie|:inspecteur|:page|:plusieurs|:tableau|:un|:visionneuse]`, `reprise!<N>`,
+`orchestrator:reglages|orchestrator:detail|orchestrator:pause|orchestrator:termine|orchestrator:bloque|orchestrator:rotation`,
+`orchestrator:glisser:<repère>:<0..1>`, `artefacts:lire:<fichier>`, `artefacts:piloter:<fichier>`.
+
 `--panel autorisation` : deux demandes d'autorisation inventées (une dans la conversation ouverte, une dans « À vous ») pour contrôler leurs boutons ; rien n'est lancé. Banc de clics, parcours `d`.
 
 Syntaxe d'une instance isolée : `CLAUDE.md`, « Vérification visuelle ». Les `--panel` généraux y sont aussi.
