@@ -259,9 +259,9 @@ def transcriptions():
 
 
 def volume(f):
-    """Tailles en caractères sérialisés : résultats d'outils (tout, et Read seul), contenus écrits (Write, Edit), appels.
-    Aucun contenu n'est gardé."""
-    noms, lu, lu_read, ecrit, appels = {}, 0, 0, 0, 0
+    """Tailles en caractères sérialisés : texte des résultats d'outils (tout, et Read seul), contenus écrits (Write, Edit),
+    nombre d'images et d'appels. Un tool_use_id répété n'est compté qu'une fois. Aucun contenu n'est gardé."""
+    noms, vus, lu, lu_read, ecrit, appels, images = {}, set(), 0, 0, 0, 0, 0
     with open(f, encoding="utf-8", errors="replace") as h:
         for l in h:
             try:
@@ -280,19 +280,33 @@ def volume(f):
                     if x.get("name") in ("Write", "Edit"):
                         ecrit += len(json.dumps(x.get("input"), ensure_ascii=False))
                 elif x.get("type") == "tool_result":
-                    n = len(json.dumps(x.get("content"), ensure_ascii=False))
+                    # Un même résultat peut apparaître plusieurs fois dans le fichier : compté une fois.
+                    tid = x.get("tool_use_id")
+                    if tid is not None:
+                        if tid in vus:
+                            continue
+                        vus.add(tid)
+                    cc = x.get("content")
+                    if isinstance(cc, list):
+                        # Images (base64) : comptées en nombre, jamais en caractères.
+                        blocs = [b for b in cc if isinstance(b, dict) and b.get("type") == "image"]
+                        images += len(blocs)
+                        n = sum(len(json.dumps(b, ensure_ascii=False)) for b in cc
+                                if not (isinstance(b, dict) and b.get("type") == "image"))
+                    else:
+                        n = len(json.dumps(cc, ensure_ascii=False))
                     lu += n
-                    if noms.get(x.get("tool_use_id")) == "Read":
+                    if noms.get(tid) == "Read":
                         lu_read += n
-    return {"lu": lu, "luRead": lu_read, "ecrit": ecrit, "appels": appels}
+    return {"lu": lu, "luRead": lu_read, "ecrit": ecrit, "appels": appels, "images": images}
 
 
 def tableau_volumes(rs, jour=None):
     """Par tâche mesurée : appels, contexte final, volume lu et écrit. Relie le compte rendu à la transcription de même
     agent et de même cycle la plus proche de sa date ; « candidats » dit combien il y en avait (plus d'un = lien incertain)."""
     idx = transcriptions()
-    lignes = ["| Étape | Agent | Modèle | Appels (mesure) | Outils appelés (transcription) | Contexte final | Lu (car.) | dont Read (car.) | Écrit (car.) | Candidats |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+    lignes = ["| Étape | Agent | Modèle | Appels (mesure) | Outils appelés (transcription) | Contexte final | Lu (car., texte) | dont Read (car.) | Écrit (car.) | Images | Candidats |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in sorted((r for r in rs if r["mesure"] and r.get("unix")), key=lambda r: r["unix"]):
         if jour and time.strftime("%Y-%m-%d", time.localtime(r["unix"])) != jour:
             continue
@@ -304,7 +318,7 @@ def tableau_volumes(rs, jour=None):
             continue
         v = volume(min(cands, key=lambda t: abs(t[2] - r["unix"]))[3])
         lignes.append(f"| {r['etape']} | {r['agent']} | {m.get('modele', '—')} | {m.get('appels', '—')} | {v['appels']} | "
-                      f"{m.get('contexte', '—')} | {v['lu']} | {v['luRead']} | {v['ecrit']} | {len(cands)} |")
+                      f"{m.get('contexte', '—')} | {v['lu']} | {v['luRead']} | {v['ecrit']} | {v['images']} | {len(cands)} |")
     return "\n".join(lignes)
 
 

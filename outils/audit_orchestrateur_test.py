@@ -83,6 +83,26 @@ with tempfile.TemporaryDirectory() as tmp:
     verifie("volume : seuls les résultats Read comptés à part", v["luRead"] == len('"abcde"'), str(v))
     verifie("volume : écrit = entrée sérialisée du Write", v["ecrit"] == len(json.dumps({"content": "xy"}, ensure_ascii=False)), str(v))
     verifie("volume : deux appels d'outils", v["appels"] == 2, str(v))
+
+    # Résultat mêlant texte et image : l'image (base64) ne compte ni dans le texte lu, ni en caractères ;
+    # elle est comptée à part. Un tool_use_id répété n'est compté qu'une fois.
+    tr2 = t / "transcription2.jsonl"
+    bloc_texte = {"type": "text", "text": "abcde"}
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "Q" * 5000}}
+    lignes2 = [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "p", "name": "Read", "input": {"file_path": "x.png"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "p", "content": [bloc_texte, image]}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "q", "name": "Bash", "input": {"command": "ls"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "q", "content": "abc"}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "q", "content": "abc"}]}},
+    ]
+    tr2.write_text("\n".join(json.dumps(l, ensure_ascii=False) for l in lignes2) + "\n", encoding="utf-8")
+    v2 = audit.volume(tr2)
+    verifie("volume : image comptée à part (nombre 1)", v2.get("images") == 1, str(v2))
+    verifie("volume : texte d'un résultat mixte seul compté dans lu",
+            v2["lu"] == len(json.dumps(bloc_texte, ensure_ascii=False)) + len('"abc"'), str(v2))
+    verifie("volume : texte du Read mixte seul dans dont Read",
+            v2["luRead"] == len(json.dumps(bloc_texte, ensure_ascii=False)), str(v2))
     verifie("cycle de la consigne lu", audit.consigne_cycle(tr) == 2)
 
 print(f"{cas} cas, {len(echecs)} échec(s)")
