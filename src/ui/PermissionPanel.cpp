@@ -7,6 +7,7 @@
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Dictation.h"
 #include "ui/Theme.h"
@@ -233,9 +234,11 @@ void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionReque
         // Au tableau de bord, chaque raccourci est écrit sur son bouton ; muet tant que la demande vient de changer.
         const bool keys = dashboard && !(ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled);
         auto hot = [&](ImGuiKey k) { return keys && ImGui::Shortcut(ImGuiMod_Alt | k, ImGuiInputFlags_RouteGlobal); };
-        const std::string yesLbl = dashboard ? yes + std::string("  Alt+A") : std::string(yes);
-        const std::string noLbl = dashboard ? no + std::string("  Alt+R") : std::string(no);
-        const char* alwaysLbl = dashboard ? "Toujours autoriser  Alt+T" : "Toujours autoriser";
+        const std::string yesLbl = (dashboard ? yes + std::string("  ") + util::shortcutText("Alt+A") : std::string(yes)) + "##allow";
+        const std::string noLbl = (dashboard ? no + std::string("  ") + util::shortcutText("Alt+R") : std::string(no)) + "##deny";
+        const std::string alwaysStr = dashboard ? "Toujours autoriser  " + util::shortcutText("Alt+T") + "##always"
+                                        : std::string("Toujours autoriser##always");
+        const char* alwaysLbl = alwaysStr.c_str();
         ui::pushAccentButton();
         bool allow = ImGui::Button(yesLbl.c_str());
         allow = hot(ImGuiKey_A) || allow;
@@ -447,11 +450,11 @@ void App::drawPermissionPanel(OpenConversation& oc) {
         }
         drawRequestDetail(p);
         ImGui::Dummy(ImVec2(0, 4));
-        bool allow = ImGui::Button("Autoriser  (Alt+A)") || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_A, ImGuiInputFlags_RouteGlobal);
+        bool allow = ImGui::Button(("Autoriser  (" + util::shortcutText("Alt+A") + ")##allow").c_str()) || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_A, ImGuiInputFlags_RouteGlobal);
         bool always = false;
         if (p.suggestions.is_array() && !p.suggestions.empty()) {
             ImGui::SameLine();
-            always = ImGui::Button("Toujours autoriser  (Alt+T)") || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_T, ImGuiInputFlags_RouteGlobal);
+            always = ImGui::Button(("Toujours autoriser  (" + util::shortcutText("Alt+T") + ")##always").c_str()) || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_T, ImGuiInputFlags_RouteGlobal);
             if (ImGui::IsItemHovered()) {
                 ImGui::BeginTooltip();
                 for (auto& sg : p.suggestions) ImGui::BulletText("%s", describeSuggestion(sg).c_str());
@@ -459,7 +462,7 @@ void App::drawPermissionPanel(OpenConversation& oc) {
             }
         }
         ImGui::SameLine();
-        bool deny = ImGui::Button("Refuser  (Alt+R)") || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_R, ImGuiInputFlags_RouteGlobal);
+        bool deny = ImGui::Button(("Refuser  (" + util::shortcutText("Alt+R") + ")##deny").c_str()) || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_R, ImGuiInputFlags_RouteGlobal);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1);
         ui::withMic("##why", ImGui::CalcItemWidth(), [&](float w) {

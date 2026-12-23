@@ -46,3 +46,15 @@ TEST_CASE("raccourcis : la version sans plateforme suit la compilation") {
     CHECK(shortcutText("Ctrl+K") == "Ctrl+K");
 #endif
 }
+
+TEST_CASE("raccourcis : Alt devient Option sous macOS seulement") {
+    CHECK(util::shortcutText("Alt+A", true) == "Option+A");
+    CHECK(util::shortcutText("Alt+A", false) == "Alt+A");
+    CHECK(util::shortcutText("Alt+A / Alt+T / Alt+R", true) == "Option+A / Option+T / Option+R");
+    CHECK(util::shortcutText("Alternative", true) == "Alternative");
+}
+
+TEST_CASE("raccourcis : Quitter est Cmd+Q sous macOS, Alt+F4 sous Windows") {
+    CHECK(util::shortcutText("Alt+F4", true) == "Cmd+Q");
+    CHECK(util::shortcutText("Alt+F4", false) == "Alt+F4");
+}

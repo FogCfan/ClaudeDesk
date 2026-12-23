@@ -60,7 +60,7 @@ bool App::launchObjectiveField(const char* id, std::string& text, float width, i
         if (focus) ImGui::SetKeyboardFocusHere();
         return ImGui::InputTextEx(id, hint, text.data(), (int)text.capacity() + 1,
                                   ImVec2(w, ImGui::GetTextLineHeight() * lines),
-                                  ImGuiInputTextFlags_Multiline | ImGuiInputTextFlags_WordWrap |
+                                  static_cast<ImGuiInputTextFlags>(ImGuiInputTextFlags_Multiline) | ImGuiInputTextFlags_WordWrap |
                                       ImGuiInputTextFlags_CallbackResize,
                                   growString, &text);
     });

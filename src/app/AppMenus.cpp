@@ -87,7 +87,7 @@ void App::drawMenuBar() {
                 ImGui::EndMenu();
             }
         }
-        if (ImGui::MenuItem("Quitter", "Alt+F4")) requestQuit();
+        if (ImGui::MenuItem("Quitter", util::shortcutText("Alt+F4").c_str())) requestQuit();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Session", s != nullptr)) {
