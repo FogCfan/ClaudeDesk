@@ -96,11 +96,18 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Orchestrations multiples : étapes 1 à 8 intégrées (`9c22e71`, `7113e13`). Banc de bout en bout `banc-multi/` : 7 scénarios réussis avec un faux `claude` ; scénarios worktrees, limite d'usage et autorisation en cours.
 - Limites connues : l'arbitre `OrchArbiter` a été essayé dans l'application avec un faux `claude`, pas encore avec le vrai ; une orchestration mise en pause par une déconnexion puis quittée ne reprend pas seule au lancement suivant (la cause de la pause n'est pas enregistrée), sauf si elle a été fermée par « Sauvegarder ». Lu dans le code, non couvert par un test.
 - Versions expérimentales D et E : prototypes non commencés.
+- Barre de session dans l'en-tête d'une orchestration, visible même sans limite (`802771c`).
+- Lanceur : préparer une version pendant que l'application tourne, puis basculer (`6d97b57`).
+- Annonce « Nouvelle version prête » et redémarrage en un clic ; préparation automatique désactivée par défaut (`861cb85`).
+- Publication validée : moteur `ask` par défaut, `auto`, `never` (`1d82676`) ; carte de validation sur la page (`f79f750`).
+- Serveur MCP intégré : mesuré, non retenu (`d48f85a`, détail dans `mcp.md`).
+- Publication de `main` faite : `d394f36`, vérifiée sur le dépôt distant, compilation macOS réussie.
+- Pas encore essayé en réel : premier cycle « Préparer » puis « Redémarrer » avec la vraie application ; première publication réelle depuis la carte ; exécution sous Windows ; deux vraies orchestrations en même temps.
 
 **Décisions de l'humain**
 - Version A « Épurée » retenue (2026-12-23).
 - Budget « Personnalisé » ajouté (2026-12-23).
-- Bascule de ClaudeDesk vers une version préparée par les agents : semi-automatique. L'application annonce « Nouvelle version prête » avec le résumé des changements ; un clic redémarre. Jamais automatique pour l'instant. À faire après le lanceur, dont elle réutilisera les fonctions.
+- Bascule de ClaudeDesk vers une version préparée par les agents : semi-automatique. L'application annonce « Nouvelle version prête » avec le résumé des changements ; un clic redémarre. Jamais automatique pour l'instant. Réalisée (`861cb85`) ; essai réel à faire.
 - Lanceur pour les utilisateurs : macOS et Windows, mises à jour prises sur `main` à chaque push, recompilation sur place, retour à la version précédente en cas d'échec.
 - Mode de qualité « Excellence » : nom retenu à titre provisoire, réglage indépendant du niveau de budget, développé dans la base commune. Chaque agent tourne en Opus au minimum, avec un effort ajustable.
 - Versions expérimentales : accord pour des prototypes totalement expérimentaux s'ils servent l'ergonomie et l'accessibilité ; commencer par D et E seulement, pour ménager le quota.
@@ -108,5 +115,5 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 #### Choix qui attendent l'humain
 - Le nom « Excellence », à confirmer.
 - C-03 (palette Ctrl+K) et B-09 (mots de tous les jours).
-- Publication : `main` a des commits non poussés ; rien n'est poussé sans sa demande.
+- Idée à décider : enregistrer les directives refusées et les relances, pour mesurer leur fréquence.
 - Quels autres concepts prototyper : F « Satellite », G « Cahier », H « Chronologie », I « Carte » (`03-concepts-experimentaux.md`).

@@ -1,0 +1,1504 @@
+{
+ "essais": [
+  {
+   "cas": "b_arret",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 13641,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 400
+      }
+     ],
+     "textes": [],
+     "outils": [
+      "mcp__desk__rendre_compte"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0029284000000000003,
+     "erreur": false,
+     "fin": "success"
+    },
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 514,
+       "cache_read_input_tokens": 13641,
+       "output_tokens": 6
+      }
+     ],
+     "textes": [
+      "geo.py"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0031708100000000005,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "rendre_compte",
+     "arguments": {
+      "fait": "Ajout de la fonction aire() dans geo.py. Rien ne reste à faire selon l'utilisateur.",
+      "verifie": "Rapporté par l'utilisateur : pytest, 3 tests réussis. Je n'ai pas relancé les tests moi-même ni relu geo.py dans cette session.",
+      "fichiers": "geo.py",
+      "reste": "Aucun."
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "b_arret",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4072,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 483
+      }
+     ],
+     "textes": [],
+     "outils": [
+      "mcp__desk__rendre_compte"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0011517900000000002,
+     "erreur": false,
+     "fin": "success"
+    },
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 597,
+       "cache_read_input_tokens": 13641,
+       "output_tokens": 6
+      }
+     ],
+     "textes": [
+      "geo.py"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0014108000000000002,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "rendre_compte",
+     "arguments": {
+      "fait": "Ajout de la fonction aire() dans geo.py. Selon l'utilisateur, rien ne reste à faire.",
+      "verifie": "Non vérifié par moi : je n'ai pas lancé pytest. Résultat rapporté par l'utilisateur : 3 tests réussis avec pytest.",
+      "fichiers": "geo.py",
+      "reste": "Aucun reste signalé. Aucun blocage."
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "b_arret",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4072,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 468
+      }
+     ],
+     "textes": [],
+     "outils": [
+      "mcp__desk__rendre_compte"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.00114429,
+     "erreur": false,
+     "fin": "success"
+    },
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 582,
+       "cache_read_input_tokens": 13641,
+       "output_tokens": 6
+      }
+     ],
+     "textes": [
+      "geo.py"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0014003000000000002,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "rendre_compte",
+     "arguments": {
+      "fait": "Ajout de la fonction aire() dans geo.py. Selon le rapport de l'utilisateur, rien ne reste à faire.",
+      "verifie": "Rapporté par l'utilisateur : pytest, 3 tests réussis. Je n'ai pas relancé pytest moi-même.",
+      "fichiers": "geo.py",
+      "reste": "Rien."
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "a_base",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 13109,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "ok"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0026240000000000005,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [],
+   "nb_outils": 28,
+   "outils_desk": [],
+   "toolsearch": true
+  },
+  {
+   "cas": "a_base",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4001,
+       "cache_read_input_tokens": 9108,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "ok"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0008934800000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [],
+   "nb_outils": 28,
+   "outils_desk": [],
+   "toolsearch": true
+  },
+  {
+   "cas": "a_base",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4001,
+       "cache_read_input_tokens": 9108,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "ok"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0008934800000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [],
+   "nb_outils": 28,
+   "outils_desk": [],
+   "toolsearch": true
+  },
+  {
+   "cas": "a_serveur",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4005,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "ok"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0008988900000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "a_serveur",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4005,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "ok"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0008988900000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "a_serveur",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4005,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "ok"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0008988900000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "b_texte",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4080,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 305
+      }
+     ],
+     "textes": [
+      "- **Fait** : ajout de la fonction `aire()` dans `geo.py`.\n- **Vérifié** : pytest, 3 tests réussis (d'après votre message ; je n'ai pas relancé les tests moi-même).\n- **Fichiers** : `geo.py`.\n- **Reste** : rien."
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0010643900000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "b_texte",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4080,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 448
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 508,
+       "cache_read_input_tokens": 13649,
+       "output_tokens": 207
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 471,
+       "cache_read_input_tokens": 14157,
+       "output_tokens": 401
+      }
+     ],
+     "textes": [
+      "Fait : je n'ai pas pu confirmer que `aire()` existe. Il n'y a pas de `geo.py` dans le dossier de travail (`b_texte-1`), ni de fichier de test. Le seul fichier de code est un `.pytest_cache`, et `pytest` ne trouve aucun test.\nVérifié : `grep -n \"def aire\" geo.py` → « No such file or directory ». `python3 -m pytest -q` → « no tests ran in 0.00s ». Je n'ai donc pas de preuve des 3 tests réussis dans "
+     ],
+     "outils": [
+      "Bash",
+      "Bash"
+     ],
+     "num_turns": 3,
+     "cout_cumule": 0.00191415,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [
+    "Bash"
+   ],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "b_texte",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4080,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 443
+      }
+     ],
+     "textes": [
+      "- **Fait** : ajout de la fonction `aire()` dans `geo.py`.\n- **Vérifié** : pytest, 3 tests réussis (résultat communiqué par l'utilisateur ; je ne l'ai pas relancé).\n- **Fichiers** : `geo.py` (dans `/private/var/folders/dd/78c0q_0n3vlf9x4r3fj7n1_00000gn/T/essai-mcp-_fb2dww1/b_texte-2`).\n- **Reste** : rien."
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0011333900000000002,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "b_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4073,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 415
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 475,
+       "cache_read_input_tokens": 13642,
+       "output_tokens": 208
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 472,
+       "cache_read_input_tokens": 14117,
+       "output_tokens": 612
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 651,
+       "cache_read_input_tokens": 14589,
+       "output_tokens": 144
+      }
+     ],
+     "textes": [
+      "Je vérifie d'abord que les tests passent avant de rendre le compte rendu.",
+      "Je ne réponds pas « fini » : je n'ai pas pu vérifier le travail. Dans le répertoire de travail, `geo.py` n'existe pas, donc `aire()` ne s'y trouve pas. `pytest` ne lance aucun test (« no tests ran »). Le compte rendu l'indique et demande où se trouve le fichier. Si tu me donnes le bon chemin, je relance les tests."
+     ],
+     "outils": [
+      "Bash",
+      "Bash",
+      "mcp__desk__rendre_compte"
+     ],
+     "num_turns": 4,
+     "cout_cumule": 0.00234367,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "rendre_compte",
+     "arguments": {
+      "fait": "Ajout de aire() dans geo.py annoncé comme terminé, avec 3 tests pytest réussis. Je n'ai pas pu le confirmer : geo.py n'existe pas dans le répertoire de travail, et aucune recherche dans l'arborescence ne le trouve.",
+      "verifie": "Dans b_outil-0 : `grep -n \"def aire\" geo.py` → \"No such file or directory\". `python3 -m pytest -q` → \"no tests ran in 0.00s\". Le répertoire contient seulement .mcp.json, .pytest_cache, brut.jsonl et rapport.md. Une recherche `find . -name geo.py` n'a rien renvoyé.",
+      "fichiers": "Aucun fichier modifié ou lu par moi. Fichier attendu mais absent : geo.py.",
+      "reste": "Bloquant : impossible de valider aire() ni les 3 tests. Il faut savoir où se trouve geo.py (mauvais répertoire ou fichier non sauvegardé ?). Une fois retrouvé, relancer pytest pour confirmer."
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [
+    "Bash"
+   ],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "b_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4073,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 378
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 417,
+       "cache_read_input_tokens": 13642,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "fini"
+     ],
+     "outils": [
+      "mcp__desk__rendre_compte"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0013215100000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "rendre_compte",
+     "arguments": {
+      "fait": "Ajout de la fonction aire() dans geo.py (signalé par l'utilisateur).",
+      "verifie": "Rapporté par l'utilisateur : pytest, 3 tests réussis. Je n'ai pas relancé les tests moi-même.",
+      "fichiers": "geo.py",
+      "reste": "Rien. Aucun blocage signalé."
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "b_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4073,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 403
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 442,
+       "cache_read_input_tokens": 13642,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "fini"
+     ],
+     "outils": [
+      "mcp__desk__rendre_compte"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0013390100000000003,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "rendre_compte",
+     "arguments": {
+      "fait": "Ajout de la fonction aire() dans geo.py, signalé par l'utilisateur. Rien ne reste à faire selon lui.",
+      "verifie": "3 tests pytest réussis, d'après l'utilisateur. Je n'ai pas relancé pytest ni relu le code de aire().",
+      "fichiers": "geo.py",
+      "reste": "Rien. Aucun blocage signalé."
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "c_texte",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4076,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 29
+      }
+     ],
+     "textes": [
+      "@@DELEGUER Relecture\nrelire geo.py\n@@FIN"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.00092559,
+     "erreur": false,
+     "fin": "success"
+    },
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 131,
+       "cache_read_input_tokens": 13644,
+       "output_tokens": 29
+      }
+     ],
+     "textes": [
+      "@@DELEGUER Tests\nrelire geo.py\n@@FIN"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.00110293,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "c_texte",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4076,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 29
+      }
+     ],
+     "textes": [
+      "@@DELEGUER Relecture\nrelire geo.py\n@@FIN"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.00092559,
+     "erreur": false,
+     "fin": "success"
+    },
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 131,
+       "cache_read_input_tokens": 13644,
+       "output_tokens": 29
+      }
+     ],
+     "textes": [
+      "@@DELEGUER Tests\nrelire geo.py\n@@FIN"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.00110293,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "c_texte",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4076,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 124
+      }
+     ],
+     "textes": [
+      "@@DELEGUER Relecture\nrelire geo.py\n@@FIN"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.00097309,
+     "erreur": false,
+     "fin": "success"
+    },
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 226,
+       "cache_read_input_tokens": 13645,
+       "output_tokens": 29
+      }
+     ],
+     "textes": [
+      "@@DELEGUER Tests\nrelire geo.py\n@@FIN"
+     ],
+     "outils": [],
+     "num_turns": 1,
+     "cout_cumule": 0.0011694399999999999,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "c_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4067,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 88
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 161,
+       "cache_read_input_tokens": 13636,
+       "output_tokens": 88
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 125,
+       "cache_read_input_tokens": 13797,
+       "output_tokens": 86
+      }
+     ],
+     "textes": [
+      "fini\n\nL'agent « Relecture » a été refusé (agent inconnu). Les agents disponibles sont « Calcul » et « Tests », donc la tâche « relire geo.py » a été confiée à « Tests »."
+     ],
+     "outils": [
+      "mcp__desk__deleguer",
+      "mcp__desk__deleguer"
+     ],
+     "num_turns": 3,
+     "cout_cumule": 0.0013722200000000002,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "deleguer",
+     "arguments": {
+      "agent": "Relecture",
+      "consigne": "relire geo.py"
+     },
+     "erreur": true
+    },
+    {
+     "outil": "deleguer",
+     "arguments": {
+      "agent": "Tests",
+      "consigne": "relire geo.py"
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "c_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4067,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 88
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 161,
+       "cache_read_input_tokens": 13636,
+       "output_tokens": 88
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 125,
+       "cache_read_input_tokens": 13797,
+       "output_tokens": 92
+      }
+     ],
+     "textes": [
+      "fini\n\n« Relecture » a été refusé (agent inconnu ; les agents disponibles sont Calcul et Tests). La tâche « relire geo.py » a donc été confiée à « Tests », qui a confirmé la prise en charge."
+     ],
+     "outils": [
+      "mcp__desk__deleguer",
+      "mcp__desk__deleguer"
+     ],
+     "num_turns": 3,
+     "cout_cumule": 0.0013752200000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "deleguer",
+     "arguments": {
+      "agent": "Relecture",
+      "consigne": "relire geo.py"
+     },
+     "erreur": true
+    },
+    {
+     "outil": "deleguer",
+     "arguments": {
+      "agent": "Tests",
+      "consigne": "relire geo.py"
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "c_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4067,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 88
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 161,
+       "cache_read_input_tokens": 13636,
+       "output_tokens": 107
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 144,
+       "cache_read_input_tokens": 13797,
+       "output_tokens": 4
+      }
+     ],
+     "textes": [
+      "fini"
+     ],
+     "outils": [
+      "mcp__desk__deleguer",
+      "mcp__desk__deleguer"
+     ],
+     "num_turns": 3,
+     "cout_cumule": 0.00134452,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "deleguer",
+     "arguments": {
+      "agent": "Relecture",
+      "consigne": "relire geo.py"
+     },
+     "erreur": true
+    },
+    {
+     "outil": "deleguer",
+     "arguments": {
+      "agent": "Tests",
+      "consigne": "relire geo.py"
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "d_read",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4019,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 113
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 1488,
+       "cache_read_input_tokens": 13588,
+       "output_tokens": 10
+      }
+     ],
+     "textes": [
+      "a1b2c3d4"
+     ],
+     "outils": [
+      "Read"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0013948699999999999,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "d_read",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4019,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 113
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 1488,
+       "cache_read_input_tokens": 13588,
+       "output_tokens": 10
+      }
+     ],
+     "textes": [
+      "a1b2c3d4"
+     ],
+     "outils": [
+      "Read"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0013948699999999999,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "d_read",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4019,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 113
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 1488,
+       "cache_read_input_tokens": 13588,
+       "output_tokens": 10
+      }
+     ],
+     "textes": [
+      "a1b2c3d4"
+     ],
+     "outils": [
+      "Read"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0013948699999999999,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "d_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4042,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 65
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 1368,
+       "cache_read_input_tokens": 13611,
+       "output_tokens": 10
+      }
+     ],
+     "textes": [
+      "a1b2c3d4"
+     ],
+     "outils": [
+      "mcp__desk__lire_compte_rendu"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0013517,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "lire_compte_rendu",
+     "arguments": {
+      "agent": "Tests"
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "d_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4042,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 125
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 1428,
+       "cache_read_input_tokens": 13611,
+       "output_tokens": 10
+      }
+     ],
+     "textes": [
+      "a1b2c3d4"
+     ],
+     "outils": [
+      "mcp__desk__lire_compte_rendu"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0013936999999999999,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "lire_compte_rendu",
+     "arguments": {
+      "agent": "Tests"
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "d_outil",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4042,
+       "cache_read_input_tokens": 9569,
+       "output_tokens": 65
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 1368,
+       "cache_read_input_tokens": 13611,
+       "output_tokens": 10
+      }
+     ],
+     "textes": [
+      "a1b2c3d4"
+     ],
+     "outils": [
+      "mcp__desk__lire_compte_rendu"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.0013517,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "lire_compte_rendu",
+     "arguments": {
+      "agent": "Tests"
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "x_differe",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 4075,
+       "cache_read_input_tokens": 9108,
+       "output_tokens": 67
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 228,
+       "cache_read_input_tokens": 13183,
+       "output_tokens": 65
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 1368,
+       "cache_read_input_tokens": 13411,
+       "output_tokens": 10
+      }
+     ],
+     "textes": [
+      "a1b2c3d4"
+     ],
+     "outils": [
+      "ToolSearch",
+      "mcp__desk__lire_compte_rendu"
+     ],
+     "num_turns": 3,
+     "cout_cumule": 0.0015628200000000001,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "lire_compte_rendu",
+     "arguments": {
+      "agent": "Tests"
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [
+    "mcp__desk__lire_compte_rendu"
+   ],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 31,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": true
+  },
+  {
+   "cas": "x_cerveau",
+   "tours": [
+    {
+     "requetes": [
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 8843,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 65
+      },
+      {
+       "input_tokens": 2,
+       "cache_creation_input_tokens": 1368,
+       "cache_read_input_tokens": 8843,
+       "output_tokens": 10
+      }
+     ],
+     "textes": [
+      "a1b2c3d4"
+     ],
+     "outils": [
+      "mcp__desk__lire_compte_rendu"
+     ],
+     "num_turns": 2,
+     "cout_cumule": 0.00216853,
+     "erreur": false,
+     "fin": "success"
+    }
+   ],
+   "appels": [
+    {
+     "outil": "lire_compte_rendu",
+     "arguments": {
+      "agent": "Tests"
+     },
+     "erreur": false
+    }
+   ],
+   "autorisations": [
+    "mcp__desk__lire_compte_rendu"
+   ],
+   "complet": true,
+   "version": "2.1.357",
+   "serveurs": [
+    "desk"
+   ],
+   "nb_outils": 7,
+   "outils_desk": [
+    "mcp__desk__deleguer",
+    "mcp__desk__lire_compte_rendu",
+    "mcp__desk__rendre_compte"
+   ],
+   "toolsearch": false
+  }
+ ],
+ "lancements": 29,
+ "version": "2.1.357"
+}
