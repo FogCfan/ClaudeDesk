@@ -93,8 +93,8 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Version retenue : A « Épurée », choisie par l'humain après essai et fusionnée dans la base commune (`65ce5e6`). Elle comprend A-02, A-03, A-06, A-07, A-09, B-03, B-04, C-01, C-02, C-07.
 - Versions B et C arrêtées ; branches `exp/ui-b` et `exp/ui-c` conservées pour mémoire.
 - Budget « Personnalisé » (barre et curseurs) ajouté à la demande de l'humain : page Orchestrateur, « Déléguer » et réglages (`5e2f7a4`).
-- Orchestrations multiples : étapes 1 à 6 intégrées ; étape 7 (ouverture à plusieurs, avec A-08) en cours ; étape 8 (essai de bout en bout et documentation) à faire.
-- Limites connues : l'arbitre `OrchArbiter` n'a pas été essayé avec deux projets réels ; une orchestration quittée pendant une déconnexion ne reprend pas seule à la reconnexion.
+- Orchestrations multiples : étapes 1 à 8 intégrées (`9c22e71`, `7113e13`). Banc de bout en bout `banc-multi/` : 7 scénarios réussis avec un faux `claude` ; scénarios worktrees, limite d'usage et autorisation en cours.
+- Limites connues : l'arbitre `OrchArbiter` a été essayé dans l'application avec un faux `claude`, pas encore avec le vrai ; une orchestration mise en pause par une déconnexion puis quittée ne reprend pas seule au lancement suivant (la cause de la pause n'est pas enregistrée), sauf si elle a été fermée par « Sauvegarder ». Lu dans le code, non couvert par un test.
 - Versions expérimentales D et E : prototypes non commencés.
 
 **Décisions de l'humain**
