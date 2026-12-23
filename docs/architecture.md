@@ -706,6 +706,8 @@ d'événements, jamais par le système. Un clic échoue si l'élément est absen
 
 ## Captures (`--panel`) : liste complète
 
+`--panel autorisation` : deux demandes d'autorisation inventées (une dans la conversation ouverte, une dans « À vous ») pour contrôler leurs boutons ; rien n'est lancé. Banc de clics, parcours `d`.
+
 Syntaxe d'une instance isolée : `CLAUDE.md`, « Vérification visuelle ». Les `--panel` généraux y sont aussi.
 
 Projets : `--panel projets:legende|projets:fichiers|projets:sessions|projets:clic` (légende des icônes, explorateur du dossier de travail déplié, agents à plusieurs sessions dépliés, clics simulés sur une conversation avec badge d'état).

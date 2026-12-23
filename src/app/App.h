@@ -411,6 +411,7 @@ private:
     bool orchPublish(const std::string& id, PublishChoice choice, const std::string& shown);  // OrchestratorPanel.cpp
     std::map<std::string, PublishCardState> publishUi_;
     void demoPublish(const std::string& cas);  // --panel publier:<cas> (captures)
+    void demoAuthorization();                  // --panel autorisation (captures)
     void dashReadSaved();  // orchestrations enregistrées et nouvelles depuis le dernier passage (lu une fois)
     void drawDashList(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool narrow);
     void drawDashDetail(const std::vector<DashRequest>& requests, const std::vector<DashWork>& works, bool detached);

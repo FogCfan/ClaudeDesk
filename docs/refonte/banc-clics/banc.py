@@ -79,6 +79,16 @@ def scenario_c():
     return b, "%d étapes ; confirmation demandée deux fois, refus « rien n'a été envoyé » ; rien de publié" % n
 
 
+def scenario_d():
+    """Une demande d'autorisation : ses trois boutons sont visibles ; « Refuser » la fait disparaître."""
+    b = Bench("clics-d")
+    buttons = ["Autoriser  (Option+A)", "Toujours autoriser  (Option+T)", "Refuser  (Option+R)"]
+    n = play(b, [{"pause": 2}] + [{"voir": label} for label in buttons] + shot(b, "d-boutons") +
+             [{"cliquer": buttons[2]}, {"absent": buttons[2]}] + shot(b, "d-refus"),
+             "--panel", "autorisation", "--screenshot", os.path.join(b.tmp, "fin.bmp"), "--after", "900", "--nowait")
+    return b, "%d étapes ; trois boutons visibles ; « Refuser » retire la demande" % n
+
+
 def scenario_x():
     """Preuve que le banc détecte : un clic impossible fait échouer le scénario."""
     b = Bench("clics-x")
@@ -103,7 +113,7 @@ def main():
         i = args.index("--captures")
         SHOTS = os.path.abspath(args[i + 1])
         del args[i:i + 2]
-    every = {"a": scenario_a, "b": scenario_b, "c": scenario_c, "x": scenario_x}
+    every = {"a": scenario_a, "b": scenario_b, "c": scenario_c, "d": scenario_d, "x": scenario_x}
     failed = 0
     for key in args or every:
         try:

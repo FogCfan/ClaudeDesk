@@ -392,6 +392,41 @@ void App::demoSeveral() {
             if (r.convId.empty()) barKey_ = barDrawer_ = r.key;
 }
 
+// --panel autorisation : deux demandes inventées (« npm test » et un relevé). La première est dans la conversation
+// ouverte ; la seconde, dans une conversation en arrière-plan, passe par « À vous ». Rien n'est lancé : seulement sur
+// une instance de capture.
+void App::demoAuthorization() {
+    if (optScreenshot_.empty() || optDataDir_.empty() || optWorkspace_.empty()) return;
+    using json = nlohmann::json;
+    const auto cwd = workspace_.root().parent_path() / "depots" / "paiement";
+    std::error_code ec;
+    std::filesystem::create_directories(cwd, ec);
+    ws::Folder* project = workspace_.createProject("Boutique en ligne", util::pathToUtf8(cwd));
+    if (!project || !workspace_.createFolder(project, "Paiement")) return;
+    ws::Folder* agent = project->agents().front();
+    auto ask = [](claude::ClaudeSession& s, const std::string& id, const std::string& command,
+                  const std::string& description) {
+        claude::PermissionRequest p;
+        p.requestId = id;
+        p.toolName = "Bash";
+        p.input = {{"command", command}, {"description", description}};
+        json rule = {{"toolName", "Bash"}, {"ruleContent", command}};
+        p.suggestions = json::array({json{{"type", "addRules"}, {"behavior", "allow"}, {"destination", "session"},
+                                          {"rules", json::array({rule})}}});
+        s.permissions.push_back(std::move(p));
+    };
+    OpenConversation* background = newConversation(agent, {}, false);
+    if (!background) return;
+    background->hiddenTab = true;
+    background->session->title = "Relevé des capteurs";
+    ask(*background->session, "demo-fond", "python3 releve.py --essai", "Relever les capteurs");
+    OpenConversation* shown = newConversation(agent, {}, true);
+    if (!shown) return;
+    shown->session->title = "Tests du paiement";
+    ask(*shown->session, "demo-ouvert", "npm test", "Lancer les tests du paiement");
+    selectTab_ = -1;
+}
+
 void App::drawPermissionPanel(OpenConversation& oc) {
     auto& s = *oc.session;
     if (s.permissions.empty()) return;
@@ -463,12 +498,17 @@ void App::drawPermissionPanel(OpenConversation& oc) {
         }
         ImGui::SameLine();
         bool deny = ImGui::Button(("Refuser  (" + util::shortcutText("Alt+R") + ")##deny").c_str()) || ImGui::Shortcut(ImGuiMod_Alt | ImGuiKey_R, ImGuiInputFlags_RouteGlobal);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(-1);
-        ui::withMic("##why", ImGui::CalcItemWidth(), [&](float w) {
-            ImGui::SetNextItemWidth(w);
-            return ImGui::InputTextWithHint("##why", "Raison du refus / consigne pour Claude (optionnel)", &oc.denyReason);
-        });
+        {
+            const char* whyHint = "Raison du refus / consigne pour Claude (optionnel)";
+            const ImGuiStyle& st = ImGui::GetStyle();
+            // Le champ passe sous les boutons s'il ne peut pas afficher son texte indicatif en entier.
+            ui::sameLineIfFits(ImGui::CalcTextSize(whyHint).x + 2 * st.FramePadding.x + ImGui::GetFrameHeight() + st.ItemSpacing.x);
+            ImGui::SetNextItemWidth(-1);
+            ui::withMic("##why", ImGui::CalcItemWidth(), [&](float w) {
+                ImGui::SetNextItemWidth(w);
+                return ImGui::InputTextWithHint("##why", whyHint, &oc.denyReason);
+            });
+        }
         if (allow || always) {
             answerRequest(oc, p.requestId, true, always);
             oc.denyReason.clear();
