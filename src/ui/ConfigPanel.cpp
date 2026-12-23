@@ -302,7 +302,9 @@ void App::drawModelCards(std::string& model, claude::ClaudeSession* s) {
     bool pinned = false;
     for (auto& f : claude::modelFamilies()) pinned = pinned || (model != f.alias && claude::findModelFamily(model) == &f);
     if (customModel || pinned) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-    if (ImGui::TreeNode("Options avancées : version précise, modèle de secours")) {
+    const bool advanced = ImGui::TreeNode("Options avancées###options-avancees");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Version précise et modèle de secours.");
+    if (advanced) {
         ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
         ImGui::TextWrapped("Les noms ci-dessus suivent toujours la dernière version. Pour figer une version (ou en garder "
                            "une ancienne), choisissez-la ici.");
@@ -335,7 +337,7 @@ void App::drawEffortSelector(std::string& effort, claude::ClaudeSession* s) {
     (void)s;
     ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
     ImGui::TextWrapped("Combien Claude réfléchit avant de répondre. Plus de réflexion : réponses plus soignées, mais plus "
-                       "lentes et plus gourmandes en forfait.");
+                       "lentes, et elles consomment plus de forfait.");
     ImGui::PopStyleColor();
     const claude::Choice* cur = &choices[0];
     for (auto& c : choices) {
@@ -872,8 +874,10 @@ void App::drawConfigInstructions(OpenConversation* oc) {
     if (oc) {
         std::string ctx = oc->injectContext ? contextFor(*oc) : "";
         ImGui::Spacing();
-        if (ImGui::TreeNodeEx(("Mémoire du projet ajoutée (" + util::humanTokens((int64_t)ctx.size()) + " caractères)###ctx").c_str(),
-                              ImGuiTreeNodeFlags_SpanAvailWidth)) {
+        const bool memoryOpen = ImGui::TreeNodeEx("Mémoire du projet ajoutée###ctx", ImGuiTreeNodeFlags_SpanAvailWidth);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s caractères", util::humanTokens((int64_t)ctx.size()).c_str());
+        if (memoryOpen) {
             if (ctx.empty()) ImGui::TextDisabled("Aucune (désactivée ou conversation hors projet).");
             else ui::selectableText("##ctxview", ctx, ImGui::GetContentRegionAvail().x, fontMono);
             ImGui::TreePop();
