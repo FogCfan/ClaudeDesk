@@ -540,21 +540,23 @@ bool App::loadOrchestrator(ws::Folder* project) {
             }
         }
     }
-    // Conversation du cerveau absente du disque (arrêt juste après une rotation, avant la correction qui l'écrit
-    // aussitôt) : on reprend la plus récente conversation « Orchestrateur » du projet, sinon la prochaine relance
-    // en crée une. Sans cela la page reste sur « introuvable » et on ne peut plus lui écrire.
-    if (!orch_->brainConvId.empty() && !workspace_.findConversation(orch_->brainConvId).second) {
+    // Conversation du cerveau absente du disque, ou identifiant vide alors que l'orchestration a déjà travaillé : on
+    // reprend la plus récente conversation « Orchestrateur » du projet. Aucune ? L'identifiant est gardé tel quel (il
+    // peut redevenir lisible) et la reprise en ouvrira une neuve. Jamais effacé : la page resterait sur « introuvable ».
+    const bool worked = orch_->cycle > 0 || orch_->state != claude::OrchState::Idle;
+    if ((worked || !orch_->brainConvId.empty()) && !workspace_.findConversation(orch_->brainConvId).second) {
         const ws::ConversationMeta* best = nullptr;
         for (auto& m : project->conversations)
             if (m.title == "Orchestrateur" && (!best || m.updated > best->updated)) best = &m;
-        std::string lost = orch_->brainConvId;
-        orch_->brainConvId = best ? best->id : std::string();
-        orch_->changed = true;
-        toast("Conversation de l'orchestrateur " + lost.substr(0, 8) + " introuvable : " +
+        if (best) {
+            orch_->brainConvId = best->id;
+            orch_->changed = true;
+        }
+        toast(std::string("Conversation de l'orchestrateur introuvable : ") +
                   (best ? "reprise de la plus récente (" + best->id.substr(0, 8) + ")."
-                        : std::string("une neuve sera créée à la relance.")),
+                        : std::string("une neuve sera créée à la reprise.")),
               true);
-        saveOrchestrator();
+        if (best) saveOrchestrator();
     }
     run.seenQuestion = orch_->questionSeq;
     return true;

@@ -3471,7 +3471,19 @@ void Orchestrator::resume(OrchestratorHost& h) {
     if (to != OrchState::Working && to != OrchState::WaitingHuman) to = OrchState::Thinking;
     pauseReason.clear();
     if (!exhausted()) finalRequested_ = false;  // budget relevé : on repart normalement
-    if (!brainConvId.empty()) h.ensureOpen(brainConvId);
+    // Conversation du cerveau perdue (identifiant vide ou fichier disparu) : une neuve prend la suite, avec le rappel de
+    // l'objectif et l'état des tâches. Sans cela chaque « Reprendre » retombait aussitôt en pause.
+    if (brainConvId.empty() || !h.ensureOpen(brainConvId)) {
+        if (std::string id = h.openBrain(brainConvId, brainPrompt(), brainTools(), brainAllowRules(), brainDirs()); !id.empty()) {
+            brainConvId = id;
+            brainRefresh_ = true;
+            brainRotating_ = false;
+            ParticipantStatus st = h.status(id);
+            brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
+            brainCostAtSend_ = st.costUsd;
+            addLog(&h, "Conversation de l'orchestrateur introuvable : une nouvelle prend la suite.", true);
+        }
+    }
     reviveTasks(h);
     absorbUntracked(h);  // usage consommé ailleurs pendant la pause : il ne revient pas à l'orchestration
     state = to;

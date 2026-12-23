@@ -1596,6 +1596,35 @@ TEST_CASE("orchestrateur : @@PAUSE suspend sans question puis reprend seul à la
     CHECK(orchestratorMessageTitle(msg).find("Reprise après sa pause") == 0);
 }
 
+TEST_CASE("orchestrateur : conversation du cerveau perdue — la reprise en ouvre une neuve et garde le plan") {
+    for (const char* lost : {"", "disparue"}) {
+        CAPTURE(lost);
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "Construire E7 Twin";
+        REQUIRE(o.start(h));
+        // État relevé le 2026-12-23 : en pause, plan de reprise écrit, identifiant du cerveau vide.
+        nlohmann::json j = o.toJson();
+        j["state"] = "paused";
+        j["resumeState"] = "thinking";
+        j["pauseReason"] = "conversation de l'orchestrateur introuvable";
+        j["pauseNote"] = "Reprise : 04 puis 02.";
+        j["cycle"] = 11;
+        j["brainConvId"] = lost;
+        Orchestrator r;
+        r.fromJson(j);
+        h.convs.clear();
+        r.resume(h);
+        CHECK(r.state == OrchState::Thinking);
+        CHECK(r.pauseReason.empty());
+        REQUIRE_FALSE(r.brainConvId.empty());
+        REQUIRE(h.convs[r.brainConvId].received.size() == 1);
+        const std::string msg = h.convs[r.brainConvId].received.back();
+        CHECK(msg.find("Construire E7 Twin") != std::string::npos);     // rappel de l'objectif
+        CHECK(msg.find("> Reprise : 04 puis 02.") != std::string::npos);  // plan de reprise
+    }
+}
+
 TEST_CASE("orchestrateur : une annonce de pause enregistrée comme question est convertie au rechargement") {
     FakeHost h;
     Orchestrator o;
