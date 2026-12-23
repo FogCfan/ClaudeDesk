@@ -12,6 +12,7 @@
 #include <imgui.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Dictation.h"
 #include "ui/Anim.h"
@@ -124,7 +125,7 @@ void App::drawPageSwitch() {
         return r;
     };
     if (pageButton("Cockpit", page_ == 0 && !dash_, "page0")) page_ = 0;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Page principale : conversations et projets (Ctrl+1)");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Page principale : conversations et projets (%s)", util::shortcutText("Ctrl+1").c_str());
     std::string lbl = "Tableau de bord";
     if (working) lbl += "  ● " + std::to_string(working);
     if (attention) lbl += "  ⚠ " + std::to_string(attention);
@@ -134,8 +135,8 @@ void App::drawPageSwitch() {
         else page_ = 1;
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Toutes les conversations en cours d'un coup d'œil (Ctrl+2)\n"
-                          "● = Claude travaille   ⚠ = attend votre décision");
+        ImGui::SetTooltip("Toutes les conversations en cours d'un coup d'œil (%s)\n"
+                          "● = Claude travaille   ⚠ = attend votre décision", util::shortcutText("Ctrl+2").c_str());
     {
         const auto& runs = orchList();
         const int active = activeOrchestrations(runs);
@@ -155,9 +156,9 @@ void App::drawPageSwitch() {
         if (question) ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) {
             const std::string count = active > 1 ? "\n" + std::to_string(active) + " orchestrations actives" : "";
-            ImGui::SetTooltip("Le chef de projet automatique et son équipe d'agents (Ctrl+3)\n"
+            ImGui::SetTooltip("Le chef de projet automatique et son équipe d'agents (%s)\n"
                               "● = l'orchestration avance   ❓ = elle attend votre réponse%s",
-                              count.c_str());
+                              util::shortcutText("Ctrl+3").c_str(), count.c_str());
         }
     }
     {
@@ -166,8 +167,8 @@ void App::drawPageSwitch() {
         dl += "###designpage";
         if (pageButton(dl.c_str(), page_ == 3, "page3")) page_ = 3;
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Concevoir un projet et son équipe d'agents à partir d'une description (Ctrl+4)\n"
-                              "● = Claude est en train de concevoir");
+            ImGui::SetTooltip("Concevoir un projet et son équipe d'agents à partir d'une description (%s)\n"
+                              "● = Claude est en train de concevoir", util::shortcutText("Ctrl+4").c_str());
     }
     {
         // Comptes d'IA : un compte en pause après un refus (429…) ou sans clé se signale d'un point.
@@ -181,8 +182,8 @@ void App::drawPageSwitch() {
         if (pageButton(al.c_str(), page_ == 4, "page4")) page_ = 4;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Comptes d'IA (Claude, gratuits, locaux, payants), budgets, abonnements et routage "
-                              "automatique des tâches (Ctrl+5)%s",
-                              down ? "\n◌ = comptes en pause ou à compléter" : "");
+                              "automatique des tâches (%s)%s",
+                              util::shortcutText("Ctrl+5").c_str(), down ? "\n◌ = comptes en pause ou à compléter" : "");
     }
 }
 
@@ -671,7 +672,7 @@ void App::drawDashRequest(const DashRequest& r, const std::vector<DashRequest>& 
 #ifdef __APPLE__
                     ImGui::TextDisabled("1 à 9 : choisir · ⌘Entrée : envoyer");
 #else
-                    ImGui::TextDisabled("1 à 9 : choisir · Ctrl+Entrée : envoyer");
+                    ImGui::TextDisabled("%s", util::shortcutText("1 à 9 : choisir · Ctrl+Entrée : envoyer").c_str());
 #endif
                 }
             }

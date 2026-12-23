@@ -9,6 +9,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
@@ -252,7 +253,7 @@ void App::drawTour() {
     ImGui::TextColored(pal.accent, "%s", st.title);
     ImGui::PopFont();
     ui::MdStyle md{fontUi, fontBold, fontMono, true, fontItalic};
-    ui::renderMarkdown(ui::parseMarkdown(st.body), md, 55000 + tourStep_);
+    ui::renderMarkdown(ui::parseMarkdown(util::shortcutText(st.body)), md, 55000 + tourStep_);
     ImGui::Dummy(ImVec2(0, 4));
     ImGui::Separator();
     bool last = tourStep_ == (int)steps.size() - 1;
@@ -929,7 +930,7 @@ void App::drawGuideWindow() {
         static std::vector<ui::MdBlock> blocks;
         static int parsedFor = -1;
         if (parsedFor != guideSection_) {
-            blocks = ui::parseMarkdown(s.body);
+            blocks = ui::parseMarkdown(util::shortcutText(s.body));
             parsedFor = guideSection_;
         }
         ui::MdStyle md{fontUi, fontBold, fontMono, false, fontItalic};

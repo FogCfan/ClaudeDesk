@@ -10,6 +10,7 @@
 #include <imgui.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "claude/CommandLine.h"
 #include "ui/Dictation.h"
@@ -1012,7 +1013,7 @@ void App::drawConfigGeneral() {
 
     ImGui::SeparatorText("Comportement");
     ui::checkboxWrapped("Entrée envoie le message (Maj+Entrée : nouvelle ligne)", &settings_.enterSends,
-                        "Décoché : Entrée = nouvelle ligne, Ctrl+Entrée = envoyer.");
+                        util::shortcutText("Décoché : Entrée = nouvelle ligne, Ctrl+Entrée = envoyer.").c_str());
     ui::checkboxWrapped("Faire clignoter la barre des tâches quand Claude a fini", &settings_.notifyOnFinish);
     ui::checkboxWrapped("Mesurer l'usage automatiquement", &settings_.autoRefreshUsage,
                         "Au lancement, puis quand la mesure a plus de 5 min. La commande /usage est gratuite :\n"

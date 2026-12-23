@@ -7,6 +7,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "claude/Models.h"
 #include "ui/Anim.h"
@@ -58,9 +59,9 @@ void App::drawMenuBar() {
     }
     if (!compact || burger) {
     if (ImGui::BeginMenu("Fichier")) {
-        if (ImGui::MenuItem("Nouvelle conversation", "Ctrl+N")) newConversation(nullptr);
+        if (ImGui::MenuItem("Nouvelle conversation", util::shortcutText("Ctrl+N").c_str())) newConversation(nullptr);
         if (ImGui::MenuItem("Nouveau projet…")) openNewProject_ = true;
-        if (ImGui::MenuItem("Concevoir un projet avec le Designer…", "Ctrl+4")) page_ = 3;
+        if (ImGui::MenuItem("Concevoir un projet avec le Designer…", util::shortcutText("Ctrl+4").c_str())) page_ = 3;
         if (ImGui::MenuItem("Importer…")) openImport();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Discussions de Claude (application, terminal, claude.ai) ou projet d'un autre ordinateur");
@@ -74,7 +75,7 @@ void App::drawMenuBar() {
             ImGui::SetTooltip("Archive .zip pour continuer le projet sur une autre machine");
         ImGui::Separator();
         if (ImGui::MenuItem("Exporter la conversation (Markdown)", nullptr, false, oc != nullptr)) exportMarkdown(*oc);
-        if (ImGui::MenuItem("Réglages…", "Ctrl+,")) {
+        if (ImGui::MenuItem("Réglages…", util::shortcutText("Ctrl+,").c_str())) {
             showConfig_ = true, configTab_ = 0, page_ = 0;
             ImGui::SetWindowFocus("Configuration");
         }
@@ -102,8 +103,8 @@ void App::drawMenuBar() {
             oc->draft = "/context";
             sendDraft(*oc);
         }
-        if (ImGui::MenuItem("Générer le récap", "Ctrl+Maj+R")) requestRecap(s->localId);
-        if (ImGui::MenuItem("Copier la dernière réponse", "Ctrl+Maj+C")) {
+        if (ImGui::MenuItem("Générer le récap", util::shortcutText("Ctrl+Maj+R").c_str())) requestRecap(s->localId);
+        if (ImGui::MenuItem("Copier la dernière réponse", util::shortcutText("Ctrl+Maj+C").c_str())) {
             for (auto it = s->entries.rbegin(); it != s->entries.rend(); ++it)
                 if (it->kind == claude::EntryKind::Assistant && it->parentToolUseId.empty()) {
                     ImGui::SetClipboardText(it->text.c_str());
@@ -118,16 +119,12 @@ void App::drawMenuBar() {
             toast("Commande copiée : " + cmd);
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Fermer l'onglet", "Ctrl+W")) closeConversation(active_);
+        if (ImGui::MenuItem("Fermer l'onglet", util::shortcutText("Ctrl+W").c_str())) closeConversation(active_);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Affichage")) {
-#ifdef __APPLE__
-        const char* paletteKeys = "Cmd+K";
-#else
-        const char* paletteKeys = "Ctrl+K";
-#endif
-        if (ImGui::MenuItem("Palette de commandes…", paletteKeys)) palette_.query.clear(), palette_.request = true;
+        const std::string paletteKeys = util::shortcutText("Ctrl+K");
+        if (ImGui::MenuItem("Palette de commandes…", paletteKeys.c_str())) palette_.query.clear(), palette_.request = true;
         ImGui::Separator();
         const bool projects = showWorkspace_ && !projectsCollapsed();
         if (ImGui::MenuItem("Projets", nullptr, projects)) {
@@ -139,18 +136,18 @@ void App::drawMenuBar() {
         ImGui::MenuItem("Usage", nullptr, &showUsage_);
         ImGui::MenuItem("Configuration", nullptr, &showConfig_);
         ImGui::Separator();
-        if (ImGui::MenuItem("Cockpit", "Ctrl+1", page_ == 0 && !dash_)) page_ = 0;
-        if (ImGui::MenuItem("Tableau de bord des conversations", "Ctrl+2", page_ == 1 || dash_)) {
+        if (ImGui::MenuItem("Cockpit", util::shortcutText("Ctrl+1").c_str(), page_ == 0 && !dash_)) page_ = 0;
+        if (ImGui::MenuItem("Tableau de bord des conversations", util::shortcutText("Ctrl+2").c_str(), page_ == 1 || dash_)) {
             if (dash_) SDL_RaiseWindow(dash_->window);
             else page_ = 1;
         }
-        if (ImGui::MenuItem("Tableau de bord dans une fenêtre séparée", "Ctrl+Maj+D", dash_ != nullptr)) {
+        if (ImGui::MenuItem("Tableau de bord dans une fenêtre séparée", util::shortcutText("Ctrl+Maj+D").c_str(), dash_ != nullptr)) {
             if (dash_) closeDashboardWindow();
             else openDashboardWindow();
         }
-        if (ImGui::MenuItem("Orchestrateur (agents automatiques)", "Ctrl+3", page_ == 2)) page_ = 2;
-        if (ImGui::MenuItem("Designer (concevoir un projet et son équipe)", "Ctrl+4", page_ == 3)) page_ = 3;
-        if (ImGui::MenuItem("Comptes d'IA, budgets et abonnements", "Ctrl+5", page_ == 4)) page_ = 4;
+        if (ImGui::MenuItem("Orchestrateur (agents automatiques)", util::shortcutText("Ctrl+3").c_str(), page_ == 2)) page_ = 2;
+        if (ImGui::MenuItem("Designer (concevoir un projet et son équipe)", util::shortcutText("Ctrl+4").c_str(), page_ == 3)) page_ = 3;
+        if (ImGui::MenuItem("Comptes d'IA, budgets et abonnements", util::shortcutText("Ctrl+5").c_str(), page_ == 4)) page_ = 4;
         ImGui::Separator();
         if (ImGui::MenuItem("Réinitialiser la disposition")) {
             resetLayout_ = true;
@@ -647,7 +644,7 @@ void App::drawShortcutTables() {
             for (auto& [k, v] : items) {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
-                ImGui::TextColored(ui::palette().accent, "%s", k);
+                ImGui::TextColored(ui::palette().accent, "%s", util::shortcutText(k).c_str());
                 ImGui::TableSetColumnIndex(1);
                 ImGui::TextUnformatted(v);
             }
@@ -683,11 +680,7 @@ void App::drawShortcutTables() {
                       {"Ctrl+5", "Comptes d'IA, budgets et abonnements"},
                       {"Ctrl+Maj+D", "Tableau de bord dans une fenêtre séparée"}});
     section("Application", {
-#ifdef __APPLE__
-                            {"Cmd+K", "Palette de commandes (tout chercher)"},
-#else
                             {"Ctrl+K", "Palette de commandes (tout chercher)"},
-#endif
                             {"Ctrl+S", "Tout enregistrer"},
                             {"Ctrl+,", "Configuration"},
                             {"Ctrl++ / Ctrl+- / Ctrl+0", "Taille du texte"},

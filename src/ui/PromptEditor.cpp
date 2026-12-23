@@ -10,6 +10,7 @@
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Dictation.h"
 #include "ui/ClipboardImage.h"
@@ -193,7 +194,7 @@ void App::drawQuickBar(OpenConversation& oc) {
                     for (auto& f : files) attachFile(*o, f);
         });
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Joindre des images ou des fichiers (glisser-déposer marche aussi)\nCtrl+V : coller une capture d'écran");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", util::shortcutText("Joindre des images ou des fichiers (glisser-déposer marche aussi)\nCtrl+V : coller une capture d'écran").c_str());
     // Mémoire du projet : bascule
     {
         const char* label = oc.injectContext ? "✓ Mémoire###qmem" : "Mémoire###qmem";
@@ -464,7 +465,7 @@ void App::drawPromptEditor(OpenConversation& oc) {
         ImGuiStyle& st = ImGui::GetStyle();
         std::string hint = settings_.enterSends
                                ? "Écrivez à Claude…   Entrée : envoyer · Maj+Entrée : nouvelle ligne · / : commandes"
-                               : "Écrivez à Claude…   Ctrl+Entrée : envoyer · / : commandes";
+                               : util::shortcutText("Écrivez à Claude…   Ctrl+Entrée : envoyer · / : commandes");
         // Étroit : seulement l'invitation (les raccourcis sont dans l'infobulle des boutons et l'aide F1)
         if (ImGui::CalcTextSize(hint.c_str()).x > ImGui::GetItemRectSize().x - st.FramePadding.x * 2) hint = "Écrivez à Claude…";
         ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + st.FramePadding.x, p.y + st.FramePadding.y), ui::col(pal.dim), hint.c_str());
@@ -479,7 +480,7 @@ void App::drawPromptEditor(OpenConversation& oc) {
         if (ImGui::InvisibleButton("##dicter", ImVec2(micW, btn))) oc.focusEditor = true, ui::requestDictation();
         const bool hov = ImGui::IsItemHovered();
         if (hov) {
-            ImGui::SetTooltip("%s", ui::dictationHelp());
+            ImGui::SetTooltip("%s", ui::dictationHelp().c_str());
             ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + micW, p.y + btn), ImGui::GetColorU32(ImGuiCol_FrameBgHovered),
                                                       ImGui::GetStyle().FrameRounding + 2);
         }

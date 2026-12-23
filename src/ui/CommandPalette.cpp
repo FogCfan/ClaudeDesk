@@ -6,6 +6,7 @@
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/ClickProbe.h"
 #include "app/App.h"
 #include "app/OrchSettingsModel.h"
@@ -18,14 +19,6 @@ namespace app {
 
 namespace {
 constexpr const char* kPopupName = "##palette";
-
-// Les raccourcis sont notés « Ctrl » dans le code ; sous macOS c'est la touche Cmd.
-std::string shortcutText(std::string s) {
-#ifdef __APPLE__
-    for (size_t p; (p = s.find("Ctrl")) != std::string::npos;) s.replace(p, 4, "Cmd");
-#endif
-    return s;
-}
 
 const char* groupName(orchpage::Group g) {
     switch (g) {
@@ -55,7 +48,7 @@ bool row(const palette::Item& it, bool selected, float height) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float pad = st.ItemSpacing.x;
     const float y = at.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
-    const std::string keys = shortcutText(it.shortcut);
+    const std::string keys = util::shortcutText(it.shortcut);
     const char* kind = it.id == palette::kAskId || it.id == palette::kDelegateId ? "" : palette::kindName(it.kind);
     float right = at.x + width - pad;
     auto put = [&](const char* text) {

@@ -9,7 +9,7 @@ namespace ui {
 
 bool dictationAvailable();  // faux sous Linux : aucun bouton
 // Nom de la dictée et façon de l'arrêter, pour les infobulles.
-const char* dictationHelp();
+std::string dictationHelp();
 
 // Champ suivi d'un petit bouton micro. `field(largeur)` dessine le champ (`id` = son libellé) ; sa valeur est rendue.
 // `width` <= 0 : largeur restante. Le dernier élément ImGui est ensuite le groupe champ + bouton.

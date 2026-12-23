@@ -6,6 +6,7 @@
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Dictation.h"
 #include "ui/Anim.h"
@@ -170,7 +171,7 @@ void App::drawConversationArea() {
     if (ImGui::BeginTabBar("##convtabs", ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_FittingPolicyShrink |
                                              ImGuiTabBarFlags_TabListPopupButton)) {
         if (ImGui::TabItemButton(" + ", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip)) newConversation(nullptr);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Nouvelle conversation (Ctrl+N)");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", util::shortcutText("Nouvelle conversation (Ctrl+N)").c_str());
         for (int i = 0; i < (int)open_.size(); ++i) {
             auto& oc = *open_[i];
             auto& s = *oc.session;
@@ -208,7 +209,7 @@ void App::drawConversationArea() {
                 if (ImGui::MenuItem("Exporter en Markdown")) exportMarkdown(oc);
                 if (ImGui::MenuItem("Redémarrer la session")) s.restart();
                 ImGui::Separator();
-                if (ImGui::MenuItem("Fermer", "Ctrl+W")) closeIndex = i;
+                if (ImGui::MenuItem("Fermer", util::shortcutText("Ctrl+W").c_str())) closeIndex = i;
                 if (ImGui::MenuItem("Fermer les autres")) closeOthers = true;
                 ImGui::EndPopup();
             }
@@ -311,7 +312,7 @@ void App::drawWelcome() {
             return r;
         };
         ImGui::PushID("departs");
-        if (start("Nouvelle conversation (Ctrl+N)", "Dans le dossier sélectionné du panneau Projets (ou « Divers »)"))
+        if (start(util::shortcutText("Nouvelle conversation (Ctrl+N)").c_str(), "Dans le dossier sélectionné du panneau Projets (ou « Divers »)"))
             newConversation(nullptr);
         if (start("Projet sans Designer…", "Créer vous-même le projet : son type, son dossier, ses thèmes")) openNewProject_ = true;
         if (start("Importer…", "Reprendre vos discussions de Claude (application, terminal, claude.ai)\n"
@@ -426,7 +427,7 @@ void App::drawConversation(OpenConversation& oc) {
         ImGui::PopStyleVar();
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImGui::GetStyle().ItemSpacing);
         if (ImGui::BeginPopup("##convmorepop")) {
-            if (ImGui::MenuItem(recapRunning ? "Récap en cours…" : "Générer le récap", "Ctrl+Maj+R", false, !recapRunning))
+            if (ImGui::MenuItem(recapRunning ? "Récap en cours…" : "Générer le récap", util::shortcutText("Ctrl+Maj+R").c_str(), false, !recapRunning))
                 requestRecap(s.localId);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("Résume cette conversation : le récap est gardé et donné aux NOUVELLES conversations du\n"
@@ -637,17 +638,17 @@ void App::drawConversation(OpenConversation& oc) {
                     else oc.selectable.insert(i);
                 }
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip(sel ? "Revenir au rendu normal du message (Échap)"
+                    ImGui::SetTooltip("%s", util::shortcutText(sel ? "Revenir au rendu normal du message (Échap)"
                                           : "Affiche le texte brut (Markdown) du message.\n"
                                             "Pour copier un passage du rendu : glissez la souris dessus, puis Ctrl+C\n"
-                                            "(double-clic : un mot, triple-clic : un paragraphe, Ctrl+A : tout le message).");
+                                            "(double-clic : un mot, triple-clic : un paragraphe, Ctrl+A : tout le message).").c_str());
                 ImGui::SetCursorScreenPos(saved);
             }
             // Clic droit n'importe où sur le message (ouvert à la main : le dernier élément est souvent un bouton de
             // la barre de survol, BeginPopupContextItem s'y accrocherait au lieu du message)
             if (hov && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("##entryctx");
             if (ImGui::BeginPopup("##entryctx")) {
-                if (oc.textSel.owner == i && oc.textSel.active() && ImGui::MenuItem("Copier la sélection", "Ctrl+C")) {
+                if (oc.textSel.owner == i && oc.textSel.active() && ImGui::MenuItem("Copier la sélection", util::shortcutText("Ctrl+C").c_str())) {
                     ImGui::SetClipboardText(oc.textSel.text.c_str());
                     toast("Sélection copiée.");
                 }

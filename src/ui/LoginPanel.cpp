@@ -7,6 +7,7 @@
 #include <imgui.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
@@ -397,7 +398,7 @@ void App::drawLoginWindow() {
         step(2, false, "Votre navigateur affiche la page de connexion de Claude : connectez-vous avec le compte de "
                        "votre abonnement, puis cliquez sur « Autoriser ».");
         step(3, false, "Si le terminal demande un code, copiez celui que le navigateur affiche, collez-le dans le "
-                       "terminal (clic droit ou Ctrl+V), puis appuyez sur Entrée.");
+                       "terminal (clic droit ou " + util::shortcutText("Ctrl+V") + "), puis appuyez sur Entrée.");
         step(4, false, "Revenez ici : ClaudeDesk détecte la connexion tout seul, et le terminal se ferme.");
         ImGui::Spacing();
         ui::spinner((float)now_, pal.accent);

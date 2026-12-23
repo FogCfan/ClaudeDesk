@@ -14,6 +14,7 @@
 #include <imgui.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Dictation.h"
 #include "ui/Anim.h"
@@ -832,7 +833,7 @@ void App::drawDesignerPage() {
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Ctrl+Entrée");
+        ImGui::TextDisabled("%s", util::shortcutText("Ctrl+Entrée").c_str());
         if (canRun && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter)) go = true;
         if (go && canRun) {
             d.req.answered.clear();  // nouvelle description : les anciennes réponses ne valent plus

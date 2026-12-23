@@ -68,6 +68,7 @@ endfunction()
 
 # --- Coeur (sans SDL ni ImGui : testable) -------------------------------------
 add_library(desk_core STATIC
+    src/util/Shortcuts.cpp
     src/util/Strings.cpp
     src/util/Paths.cpp
     src/claude/CommandLine.cpp
@@ -229,6 +230,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_dashboard.cpp
         tests/test_orch_settings.cpp
         tests/test_palette.cpp
+        tests/test_shortcuts.cpp
         tests/test_protocol.cpp
         tests/test_models.cpp
         tests/test_cli_update.cpp

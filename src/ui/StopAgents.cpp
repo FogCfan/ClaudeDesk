@@ -15,6 +15,7 @@
 #include <chrono>
 #include <filesystem>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Dictation.h"
 #include "ui/Theme.h"
@@ -331,7 +332,7 @@ void App::drawAgentStopDialog() {
         return changed;
     });
     bool confirmKey = typing && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter);
-    ImGui::TextDisabled("ex. « fausse piste, on garde le 320 × 320 » · Ctrl+Entrée pour valider");
+    ImGui::TextDisabled("%s", util::shortcutText("ex. « fausse piste, on garde le 320 × 320 » · Ctrl+Entrée pour valider").c_str());
     ImGui::Dummy(ImVec2(0, em * 0.2f));
     const float pad = ImGui::GetStyle().FramePadding.x * 2, sp = ImGui::GetStyle().ItemSpacing.x;
     const float bw1 = ImGui::CalcTextSize("Annuler").x + pad, bw2 = ImGui::CalcTextSize("Interrompre").x + pad;

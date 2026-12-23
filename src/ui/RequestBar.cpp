@@ -8,6 +8,7 @@
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
+#include "util/Shortcuts.h"
 #include "app/App.h"
 #include "claude/Transcript.h"
 #include "ui/Anim.h"
@@ -382,8 +383,8 @@ void App::drawRunQuestion(const std::string& id) {
     if (anyAnswer && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::GetIO().KeyCtrl &&
         ImGui::IsKeyPressed(ImGuiKey_Enter, false))
         submit = true;
-    ui::sameLineIfFits(ImGui::CalcTextSize("Ctrl+Entrée").x);
-    ImGui::TextDisabled("Ctrl+Entrée");
+    ui::sameLineIfFits(ImGui::CalcTextSize(util::shortcutText("Ctrl+Entrée").c_str()).x);
+    ImGui::TextDisabled("%s", util::shortcutText("Ctrl+Entrée").c_str());
     ui::sameLineIfFits(ui::buttonWidth("Laisse-le décider"));
     if (ImGui::Button("Laisse-le décider"))
         send("Je te laisse décider : choisis l'option la plus prudente (ou celle que tu recommandes), justifie-la en "

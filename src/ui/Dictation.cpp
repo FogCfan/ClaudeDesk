@@ -3,6 +3,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include "util/Shortcuts.h"
 #include "ui/Anim.h"
 #include "ui/Icons.h"
 #include "ui/Theme.h"
@@ -69,9 +70,9 @@ bool dictationAvailable() {
 #endif
 }
 
-const char* dictationHelp() {
+std::string dictationHelp() {
 #ifdef __APPLE__
-    return "Dicter (Cmd+Maj+M)\nOuvre la dictée de macOS : parlez, le texte s'écrit ici. Échap pour l'arrêter.";
+    return util::shortcutText("Dicter (Ctrl+Maj+M)\nOuvre la dictée de macOS : parlez, le texte s'écrit ici. Échap pour l'arrêter.");
 #else
     return "Dicter (Ctrl+Maj+M)\nOuvre la saisie vocale de Windows (Win+H) : parlez, le texte s'écrit ici.";
 #endif
@@ -94,7 +95,7 @@ bool withMic(const char* id, float width, const std::function<bool(float)>& fiel
     const ImVec2 p = ImGui::GetCursorScreenPos();
     if (ImGui::InvisibleButton("##mic", ImVec2(b, b)) || (simulateClick && ImGui::GetFrameCount() > 30)) focusField = fid, simulateClick = false;
     const bool hov = ImGui::IsItemHovered();
-    if (hov) ImGui::SetTooltip("%s", dictationHelp());
+    if (hov) ImGui::SetTooltip("%s", dictationHelp().c_str());
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (hov) dl->AddRectFilled(p, ImVec2(p.x + b, p.y + b), ImGui::GetColorU32(ImGuiCol_FrameBgHovered), ImGui::GetStyle().FrameRounding);
     const float s = b * 0.6f;
