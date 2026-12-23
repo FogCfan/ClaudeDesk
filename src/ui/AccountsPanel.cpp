@@ -475,6 +475,7 @@ void App::drawAccountsPage() {
     ImGui::Separator();
     ImGui::BeginChild("##accbody", ImVec2(0, 0), ImGuiChildFlags_None);
     const float w = std::min(ImGui::GetContentRegionAvail().x, fs * 60);
+    ImGui::PushTextWrapPos(0.0f);  // fenêtre étroite : aucun texte simple ne sort
     switch (accountsTab_) {
         case 1: drawAccountsList(w); break;
         case 2: drawSubscriptions(w); break;
@@ -482,6 +483,7 @@ void App::drawAccountsPage() {
         case 4: drawAccountsJournal(w); break;
         default: drawAccountsOverview(w); break;
     }
+    ImGui::PopTextWrapPos();
     ImGui::EndChild();
 }
 

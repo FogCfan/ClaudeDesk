@@ -14,6 +14,7 @@
 #include "app/App.h"
 #include "claude/CommandLine.h"
 #include "ui/Dictation.h"
+#include "ui/NarrowFit.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -35,12 +36,14 @@ void stringList(const char* id, std::vector<std::string>& list, std::string& buf
             break;
         }
         ImGui::SameLine();
-        ImGui::TextUnformatted(list[i].c_str());
+        const std::string item = ui::fitText(list[i], ImGui::GetContentRegionAvail().x);
+        ImGui::TextUnformatted(item.c_str());
+        if (item != list[i] && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", list[i].c_str());
         ImGui::PopID();
     }
     ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 5);
     bool enter = ImGui::InputTextWithHint("##new", hint, &buffer, ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
+    ui::sameLineIfFits(ui::buttonWidth("Ajouter"));
     if ((ImGui::Button("Ajouter") || enter) && !util::trim(buffer).empty()) {
         list.push_back(util::trim(buffer));
         buffer.clear();
@@ -115,7 +118,12 @@ bool drawSelectCard(const SelectCard& c, float w, ImFont* bold, ImFont* uiFont) 
         if (m.label) metersW += uiFont->CalcTextSizeA(ms, FLT_MAX, 0, m.label).x + fs * 0.4f + meterDots + fs * 0.9f;
     const bool stacked = c.meters[1].label && metersW - fs * 0.9f > wrapW;
     const float meterH = hasMeters ? lh * 1.05f * (stacked ? 2.0f : 1.0f) : 0.0f;
-    const float h = pad * 2 + lh + (textH > 0 ? textH + lh * 0.05f : 0.0f) + meterH;
+    const float titleW = std::max(fs * 4, w - tx0 - pad);
+    const ImVec2 titleSz = bold->CalcTextSizeA(fs, FLT_MAX, titleW, c.title.c_str());
+    const float badgeW = c.badge ? uiFont->CalcTextSizeA(fs * 0.85f, FLT_MAX, 0, c.badge).x + fs * 0.7f : 0.0f;
+    const bool badgeBelow = c.badge && titleSz.x + fs * 0.4f + badgeW > titleW;
+    const float headH = std::max(lh, titleSz.y) + (badgeBelow ? lh * 1.05f : 0.0f);
+    const float h = pad * 2 + headH + (textH > 0 ? textH + lh * 0.05f : 0.0f) + meterH;
     ImGui::PushID(c.id);
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     bool clicked = ui::cardButton("##card", ImVec2(w, h));
@@ -133,16 +141,18 @@ bool drawSelectCard(const SelectCard& c, float w, ImFont* bold, ImFont* uiFont) 
     if (c.selected) dl->AddCircleFilled(rc, fs * 0.21f, ui::col(pal.accent));
     float tx = p0.x + tx0;
     ImVec4 titleCol = c.muted && !c.selected ? pal.dim : c.selected ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text);
-    dl->AddText(bold, fs, ImVec2(tx, p0.y + pad), ui::col(titleCol), c.title.c_str());
+    dl->AddText(bold, fs, ImVec2(tx, p0.y + pad), ui::col(titleCol), c.title.c_str(), nullptr, titleW);
     if (c.badge) {
         float bs = fs * 0.85f;
         float bw = uiFont->CalcTextSizeA(bs, FLT_MAX, 0, c.badge).x + fs * 0.7f;
-        ImVec2 b0(p1.x - pad - bw, p0.y + pad), b1(p1.x - pad, p0.y + pad + lh);
+        const float by = p0.y + pad + (badgeBelow ? headH - lh : 0.0f);
+        const float bx = badgeBelow ? tx : p1.x - pad - bw;
+        ImVec2 b0(bx, by), b1(bx + bw, by + lh);
         ImVec4 bc = c.badgeColor;
         dl->AddRectFilled(b0, b1, ui::col(ImVec4(bc.x, bc.y, bc.z, 0.16f)), lh * 0.5f);
         dl->AddText(uiFont, bs, ImVec2(b0.x + fs * 0.35f, b0.y + (lh - bs) * 0.5f), ui::col(bc), c.badge);
     }
-    float y = p0.y + pad + lh * 1.05f;
+    float y = p0.y + pad + headH + lh * 0.05f;
     if (textH > 0) {
         dl->AddText(uiFont, fs * 0.92f, ImVec2(tx, y), ui::col(pal.dim), c.text.c_str(), nullptr, wrapW);
         y += textH + lh * 0.05f;
@@ -302,26 +312,23 @@ void App::drawModelCards(std::string& model, claude::ClaudeSession* s) {
     bool pinned = false;
     for (auto& f : claude::modelFamilies()) pinned = pinned || (model != f.alias && claude::findModelFamily(model) == &f);
     if (customModel || pinned) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-    const bool advanced = ImGui::TreeNode("Options avancées###options-avancees");
+    const bool advanced = ui::fitTreeNode("Options avancées###options-avancees");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Version précise et modèle de secours.");
     if (advanced) {
         ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
         ImGui::TextWrapped("Les noms ci-dessus suivent toujours la dernière version. Pour figer une version (ou en garder "
                            "une ancienne), choisissez-la ici.");
         ImGui::PopStyleColor();
-        ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 14, "Version"));
-        if (ImGui::BeginCombo("Version", pinned || customModel ? model.c_str() : "dernière version (recommandé)")) {
+        if (ImGui::BeginCombo(ui::fieldLabel("Version", fs * 14).c_str(), pinned || customModel ? model.c_str() : "dernière version (recommandé)")) {
             std::string chosen;
             if (drawModelPickerItems(s, model, chosen)) model = chosen;
             ImGui::EndCombo();
         }
-        ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 14, "Identifiant"));
-        ImGui::InputTextWithHint("Identifiant", "ex. claude-opus-5-6", &model);
-        ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 14, "Modèle de secours"));
-        ImGui::InputTextWithHint("Modèle de secours", "si le principal est surchargé", &editConfig_.fallbackModel);
+        ImGui::InputTextWithHint(ui::fieldLabel("Identifiant", fs * 14).c_str(), "ex. claude-opus-5-6", &model);
+        ImGui::InputTextWithHint(ui::fieldLabel("Modèle de secours", fs * 14, ui::helpMarkerWidth()).c_str(), "si le principal est surchargé", &editConfig_.fallbackModel);
         ui::helpMarker("Utilisé par Claude Code quand le modèle principal est surchargé (--fallback-model).");
         if (!settings_.modelAccess.seen.empty()) {
-            if (ui::smallButton("Oublier les accès vérifiés")) {
+            if (ui::fitSmallButton("Oublier les accès vérifiés")) {
                 settings_.modelAccess.seen.clear();
                 settings_.save(settingsPath_);
             }
@@ -400,7 +407,7 @@ void App::drawPermissionCards(std::string& mode) {
     bool advanced = mode == "dontAsk" || mode == "bypassPermissions";
     ImGui::Spacing();
     if (advanced) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-    if (ImGui::TreeNodeEx("Modes extrêmes", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+    if (ui::fitTreeNode("Modes extrêmes", ImGuiTreeNodeFlags_SpanAvailWidth)) {
         for (auto& m : extra) draw(m, ImGui::GetContentRegionAvail().x);
         if (mode == "bypassPermissions")
             ImGui::TextColored(pal.err, "Attention : aucune confirmation ne sera demandée, même pour supprimer des fichiers.");
@@ -412,7 +419,7 @@ void App::drawPermissionCards(std::string& mode) {
 void App::drawEnergyPresets() {
     const auto& pal = ui::palette();
     const float fs = ImGui::GetFontSize();
-    ImGui::SeparatorText("Énergie");
+    ui::fitSeparator("Énergie");
     ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
     ImGui::TextWrapped("Choisissez comment ClaudeDesk utilise la batterie et la carte graphique : un clic suffit, "
                        "les réglages détaillés ci-dessous suivent.");
@@ -424,12 +431,19 @@ void App::drawEnergyPresets() {
     float cw = (avail - gap * (cols - 1)) / cols;
     ImVec2 pad = ImGui::GetStyle().FramePadding;
     // Hauteur commune : la plus grande description (avec retour à la ligne)
-    float ch = 0;
+    float ch = 0, titleExtra = 0;
+    auto cardTitleText = [&](int m) {
+        std::string title = std::string(settings_.energyMode == m ? "● " : "") + energyModeLabel(m);
+        if (m == EnergyAuto && hasBattery_) title += "  (recommandé)";
+        return title;
+    };
+    for (int m : modes)
+        titleExtra = std::max(titleExtra, fontBold->CalcTextSizeA(fs, FLT_MAX, cw - pad.x * 3, cardTitleText(m).c_str()).y - fs);
     for (int m : modes) {
         ImVec2 t = fontUi->CalcTextSizeA(fs * 0.92f, FLT_MAX, cw - pad.x * 3, energyModeSummary(m));
         ch = std::max(ch, t.y);
     }
-    ch += ImGui::GetTextLineHeightWithSpacing() * 1.25f + pad.y * 4;
+    ch += ImGui::GetTextLineHeightWithSpacing() * 1.25f + pad.y * 4 + titleExtra;
     for (int i = 0; i < 4; ++i) {
         int m = modes[i];
         if (i % cols) ImGui::SameLine(0, gap);
@@ -446,10 +460,10 @@ void App::drawEnergyPresets() {
         dl->AddRect(p0, p1, ui::col(active ? pal.accent : hov ? pal.dim : ImGui::GetStyleColorVec4(ImGuiCol_Border)), 8.0f, 0,
                     active ? 2.0f : 1.0f);
         ImVec2 tp(p0.x + pad.x * 1.5f, p0.y + pad.y * 2);
-        std::string title = std::string(active ? "● " : "") + energyModeLabel(m);
-        if (m == EnergyAuto && hasBattery_) title += "  (recommandé)";
-        dl->AddText(fontBold, fs, tp, ui::col(active ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)), title.c_str());
-        dl->AddText(fontUi, fs * 0.92f, ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f), ui::col(pal.dim),
+        const std::string title = cardTitleText(m);
+        dl->AddText(fontBold, fs, tp, ui::col(active ? pal.accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)), title.c_str(),
+                    nullptr, cw - pad.x * 3);
+        dl->AddText(fontUi, fs * 0.92f, ImVec2(tp.x, tp.y + ImGui::GetTextLineHeightWithSpacing() * 1.15f + titleExtra), ui::col(pal.dim),
                     energyModeSummary(m), nullptr, cw - pad.x * 3);
         if (clicked) setEnergyMode(m);
         ImGui::PopID();
@@ -471,14 +485,12 @@ void App::drawEnergyPresets() {
         ImGui::TextDisabled("Appliqué maintenant : %s", energyApplied_ > 0 ? energyModeLabel(energyApplied_) : "—");
         const char* fixed[] = {"Performance", "Équilibré", "Économie de batterie"};
         int ac = settings_.energyOnAc - 1, bat = settings_.energyOnBattery - 1;
-        ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 11, "sur secteur"));
-        if (ImGui::Combo("sur secteur", &ac, fixed, 3)) {
+        if (ImGui::Combo(ui::fieldLabel("sur secteur", fs * 11).c_str(), &ac, fixed, 3)) {
             settings_.energyOnAc = ac + 1;
             tickEnergy(true);
         }
         ui::sameLineIfFits(fs * 18);
-        ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 11, "sur batterie"));
-        if (ImGui::Combo("sur batterie", &bat, fixed, 3)) {
+        if (ImGui::Combo(ui::fieldLabel("sur batterie", fs * 11).c_str(), &bat, fixed, 3)) {
             settings_.energyOnBattery = bat + 1;
             tickEnergy(true);
         }
@@ -602,17 +614,19 @@ void App::drawConfigWindow() {
     }
 
     ImGui::BeginChild("##cfgbody", ImVec2(0, convSection ? -footer : 0), ImGuiChildFlags_NavFlattened);
+    ImGui::PushTextWrapPos(0.0f);  // volet étroit : aucun texte simple ne sort
     switch (section) {
         case 0:
             drawModelCards(editConfig_.model, s);
-            ImGui::SeparatorText("Réflexion");
+            ui::fitSeparator("Réflexion");
             drawEffortSelector(editConfig_.effort, s);
-            ImGui::SeparatorText("Style de réponse");
+            ui::fitSeparator("Style de réponse");
             {
                 std::vector<std::string> styles = {"default", "Concise", "Explanatory", "Learning", "Proactive"};
                 if (s && !s->outputStyles.empty()) styles = s->outputStyles;
                 std::string cur = editConfig_.outputStyle.empty() ? "default" : editConfig_.outputStyle;
-                ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 12));
+                ImGui::SetNextItemWidth(std::min(ui::fitItemWidth(fs * 12),
+                                                 ImGui::GetContentRegionAvail().x - ui::helpMarkerWidth()));
                 if (ImGui::BeginCombo("##style", cur == "default" ? "Par défaut" : cur.c_str())) {
                     for (auto& st : styles)
                         if (ImGui::Selectable(st == "default" ? "Par défaut" : st.c_str(), st == cur))
@@ -631,6 +645,7 @@ void App::drawConfigWindow() {
         case 6: drawConfigPerformance(); break;
         case 7: drawConfigAppearance(); break;
     }
+    ImGui::PopTextWrapPos();
     ImGui::EndChild();
 
     // --- Pied : appliquer (sections de conversation seulement, et seulement s'il y a quelque chose à appliquer) ---
@@ -645,7 +660,7 @@ void App::drawConfigWindow() {
                                              : "Modifications non appliquées.");
             ImGui::PopStyleColor();
             ui::pushAccentButton();
-            bool apply = ImGui::Button(s ? "Appliquer à la conversation" : "Appliquer");
+            bool apply = ui::fitButton(s ? "Appliquer à la conversation" : "Appliquer");
             ui::popAccentButton();
             if (apply) {
                 if (s) s->applyConfig(editConfig_);
@@ -661,9 +676,12 @@ void App::drawConfigWindow() {
             if (changed) ui::sameLineIfFits(ui::buttonWidth("Enregistrer comme défaut"));
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
-            bool save = ui::smallButton("Enregistrer comme défaut");
+            const std::string saveLabel = ui::narrowLabel("Enregistrer comme défaut", ImGui::GetStyle().FramePadding.x * 2);
+            bool save = ui::smallButton(saveLabel.c_str());
             ImGui::PopStyleColor(2);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ces réglages serviront aux nouvelles conversations.");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%sCes réglages serviront aux nouvelles conversations.",
+                                  saveLabel == "Enregistrer comme défaut" ? "" : "Enregistrer comme défaut\n");
             if (save) {
                 settings_.defaultConfig = editConfig_;
                 settings_.save(settingsPath_);
@@ -763,7 +781,7 @@ void App::drawConfigTools(claude::ClaudeSession* s) {
     ui::checkboxWrapped("Navigateur Chrome (Claude peut piloter Chrome)", &editConfig_.chrome,
                         "Intégration Chrome de Claude Code (--chrome) : navigation, captures, tests d'interfaces web.");
     if (s && !s->mcpServers.empty()) {
-        ImGui::SeparatorText("Serveurs MCP");
+        ui::fitSeparator("Serveurs MCP");
         for (auto& [name, status] : s->mcpServers) {
             ImVec4 c = status == "connected" ? pal.ok : status == "failed" ? pal.err : pal.dim;
             ImGui::TextColored(c, "●");
@@ -851,7 +869,7 @@ void App::drawConfigInstructions(OpenConversation* oc) {
     }
     if (mode != 0) {
         ui::sameLineIfFits(ui::buttonWidth("Enregistrer…"));
-        if (ImGui::Button("Enregistrer…")) ImGui::OpenPopup("##savepreset");
+        if (ui::fitButton("Enregistrer…")) ImGui::OpenPopup("##savepreset");
         if (ImGui::BeginPopup("##savepreset")) {
             static std::string presetName;
             ImGui::TextUnformatted("Nom du modèle de consignes");
@@ -897,12 +915,13 @@ void App::drawConfigAdvanced(claude::ClaudeSession* s) {
     const auto& pal = ui::palette();
     const float fs = ImGui::GetFontSize();
     if (s) {
-        ImGui::SeparatorText("Dossier de travail");
+        ui::fitSeparator("Dossier de travail");
         ImGui::BeginDisabled(!s->claudeSessionId.empty());
-        ImGui::SetNextItemWidth(-ui::buttonWidth("Parcourir…") - ImGui::GetStyle().ItemSpacing.x);
+        const float browse = ui::buttonWidth("Parcourir…") + ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x >= browse + fs * 4 ? -browse : -FLT_MIN);
         ImGui::InputText("##cwd", &s->cwd);
-        ImGui::SameLine();
-        if (ImGui::Button("Parcourir…")) {
+        ui::sameLineIfFits(ui::buttonWidth("Parcourir…"));
+        if (ui::fitButton("Parcourir…")) {
             std::string id = s->localId;
             openFolderDialog([this, id](const std::string& p) {
                 for (auto& o : open_)
@@ -916,34 +935,34 @@ void App::drawConfigAdvanced(claude::ClaudeSession* s) {
             ImGui::PopStyleColor();
         }
     }
-    ImGui::SeparatorText("Dossiers supplémentaires");
+    ui::fitSeparator("Dossiers supplémentaires");
     ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
     ImGui::TextWrapped("Dossiers que Claude peut aussi lire et modifier (--add-dir).");
     ImGui::PopStyleColor();
     static std::string dirBuf;
     stringList("dirs", editConfig_.addDirs, dirBuf, "C:\\chemin\\vers\\dossier");
-    if (ui::smallButton("Choisir un dossier…"))
+    if (ui::fitSmallButton("Choisir un dossier…"))
         openFolderDialog([this](const std::string& p) { editConfig_.addDirs.push_back(p); });
 
-    ImGui::SeparatorText("Limite de dépense");
+    ui::fitSeparator("Limite de dépense");
     ImGui::SetNextItemWidth(fs * 7);
     ImGui::InputDouble("##budget", &editConfig_.maxBudgetUsd, 0, 0, "%.2f $");
     if (editConfig_.maxBudgetUsd <= 0) {
-        ImGui::SameLine();
+        ui::sameLineIfFits(ImGui::CalcTextSize("illimité").x + ui::helpMarkerWidth());
         ImGui::TextDisabled("illimité");
     }
     ui::helpMarker("Coût maximal de la conversation, en dollars (tarif API) ; 0 = illimité. Avec un abonnement,\n"
                    "c'est le forfait qui compte : cette limite sert surtout avec une clé d'API.");
 
-    ImGui::SeparatorText("Ligne de commande");
+    ui::fitSeparator("Ligne de commande");
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##extra", "options en plus, ex. --strict-mcp-config", &editConfig_.extraArgs);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ajoutées telles quelles à la commande qui lance Claude Code.");
     if (s && s->processRunning()) {
-        ImGui::SeparatorText("Session en cours");
+        ui::fitSeparator("Session en cours");
         ImGui::TextDisabled("Claude Code %s · %s · mode %s", s->cliVersion.c_str(), claude::modelDisplayName(s->activeModel).c_str(),
                             s->activePermissionMode.c_str());
-        if (ui::smallButton("Redémarrer la session")) s->restart();
+        if (ui::fitSmallButton("Redémarrer la session")) s->restart();
     }
 }
 
@@ -952,7 +971,7 @@ void App::drawConfigGeneral() {
     const auto& pal = ui::palette();
     const float fs = ImGui::GetFontSize();
     drawUpdateSetting();
-    ImGui::SeparatorText("Claude Code");
+    ui::fitSeparator("Claude Code");
     if (claudeExe_.empty()) {
         ImGui::TextColored(pal.err, "Claude Code introuvable.");
     } else {
@@ -960,39 +979,40 @@ void App::drawConfigGeneral() {
         ImGui::SameLine();
         ImGui::TextUnformatted("Claude Code trouvé");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", claudeExe_.c_str());
-        ImGui::SameLine();
+        ui::sameLineIfFits(ImGui::CalcTextSize(ui::shortPath(claudeExe_, 1).c_str()).x);
         ImGui::TextDisabled("%s", ui::shortPath(claudeExe_, 1).c_str());
     }
     if (!claudeExe_.empty()) drawCliUpdateSettings();
-    if (ImGui::TreeNodeEx("Choisir l'exécutable à la main", claudeExe_.empty() ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
-        ImGui::SetNextItemWidth(-ui::buttonWidth("Détecter") - ImGui::GetStyle().ItemSpacing.x);
+    if (ui::fitTreeNode("Choisir l'exécutable à la main", claudeExe_.empty() ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+        const float detect = ui::buttonWidth("Détecter") + ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x >= detect + fs * 4 ? -detect : -FLT_MIN);
         if (ImGui::InputTextWithHint("##exe", "détection automatique", &settings_.claudeExe))
             claudeExe_ = settings_.claudeExe.empty() ? claude::findClaudeExecutable() : settings_.claudeExe;
-        ImGui::SameLine();
-        if (ImGui::Button("Détecter")) {
+        ui::sameLineIfFits(ui::buttonWidth("Détecter"));
+        if (ui::fitButton("Détecter")) {
             settings_.claudeExe.clear();
             claudeExe_ = claude::findClaudeExecutable();
         }
         ImGui::TreePop();
     }
 
-    if (ImGui::Button("Compte Claude et connexion…")) openLogin();
+    if (ui::fitButton("Compte Claude et connexion…")) openLogin();
 
-    ImGui::SeparatorText("Clé API");
+    ui::fitSeparator("Clé API");
     drawApiKeyEditor();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("Abonnement ou clé API : se choisit dans la barre du cockpit ; crédit et limites dans le panneau Usage.");
     ImGui::PopTextWrapPos();
 
-    ImGui::SeparatorText("Projets");
+    ui::fitSeparator("Projets");
     std::string root = util::pathToUtf8(workspace_.root());
     ImGui::TextUnformatted("Dossier des projets");
-    ImGui::SameLine();
+    ui::sameLineIfFits(ImGui::CalcTextSize(ui::shortPath(root, 2).c_str()).x);
     ImGui::TextDisabled("%s", ui::shortPath(root, 2).c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", root.c_str());
-    if (ui::smallButton("Ouvrir")) util::openInShell(root);
-    ImGui::SameLine();
-    if (ui::smallButton("Changer…"))
+    if (ui::fitSmallButton("Ouvrir")) util::openInShell(root);
+    ui::sameLineIfFits(ui::buttonWidth("Changer…"));
+    if (ui::fitSmallButton("Changer…"))
         openFolderDialog([this](const std::string& p) {
             settings_.workspaceRoot = p;
             saveAll();
@@ -1001,10 +1021,11 @@ void App::drawConfigGeneral() {
         });
     ImGui::Spacing();
     ImGui::TextUnformatted("Dossier de travail par défaut");
-    ImGui::SetNextItemWidth(-ui::buttonWidth("Parcourir…") - ImGui::GetStyle().ItemSpacing.x);
+    const float browseDef = ui::buttonWidth("Parcourir…") + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x >= browseDef + fs * 4 ? -browseDef : -FLT_MIN);
     ImGui::InputTextWithHint("##defcwd", "votre dossier personnel", &settings_.defaultCwd);
-    ImGui::SameLine();
-    if (ImGui::Button("Parcourir…##cwd")) openFolderDialog([this](const std::string& p) { settings_.defaultCwd = p; });
+    ui::sameLineIfFits(ui::buttonWidth("Parcourir…"));
+    if (ui::fitButton("Parcourir…##cwd")) openFolderDialog([this](const std::string& p) { settings_.defaultCwd = p; });
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pour les conversations hors projet.");
     ui::checkboxWrapped("Donner à Claude la mémoire du projet (notes, synthèses, résumés)", &settings_.injectContext,
                         "Au début de chaque nouvelle conversation d'un dossier, Claude reçoit son contexte.");
@@ -1015,12 +1036,12 @@ void App::drawConfigGeneral() {
         const char* recapNames[] = {"Haiku (économe)", "Sonnet"};
         int r = settings_.recapModel == "sonnet" ? 1 : 0;
         ImGui::TextUnformatted("Modèle des résumés");
-        ImGui::SameLine();
+        ui::sameLineIfFits(fs * 6);
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 9));
         if (ImGui::Combo("##recapmodel", &r, recapNames, 2)) settings_.recapModel = recapIds[r];
     }
 
-    ImGui::SeparatorText("Comportement");
+    ui::fitSeparator("Comportement");
     ui::checkboxWrapped("Entrée envoie le message (Maj+Entrée : nouvelle ligne)", &settings_.enterSends,
                         util::shortcutText("Décoché : Entrée = nouvelle ligne, Ctrl+Entrée = envoyer.").c_str());
     ui::checkboxWrapped("Faire clignoter la barre des tâches quand Claude a fini", &settings_.notifyOnFinish);
@@ -1030,24 +1051,24 @@ void App::drawConfigGeneral() {
     ui::checkboxWrapped("Demander confirmation pour le mode « Tout autoriser »", &settings_.confirmBypass);
     {
         ImGui::TextUnformatted("Sauvegarde des conversations");
-        ImGui::SameLine();
+        ui::sameLineIfFits(fs * 8);
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 8));
         ui::sliderInt("##autosave", &settings_.autosaveSeconds, 1, 60, "toutes les %d s");
     }
 
     ImGui::Spacing();
-    if (ImGui::TreeNodeEx("Accueil et réinitialisation", ImGuiTreeNodeFlags_SpanAvailWidth)) {
-        if (ImGui::Button("Ouvrir le guide")) {
+    if (ui::fitTreeNode("Accueil et réinitialisation", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+        if (ui::fitButton("Ouvrir le guide")) {
             showGuide_ = true;
             guideSection_ = 0;
         }
         ui::sameLineIfFits(ui::buttonWidth("Revoir l'accueil"));
-        if (ImGui::Button("Revoir l'accueil")) {
+        if (ui::fitButton("Revoir l'accueil")) {
             settings_.launchCount = 0;
             settings_.save(settingsPath_);
             toast("Le guide s'ouvrira au prochain lancement, puis les rappels reprendront.");
         }
-        if (ImGui::Button("Réinitialiser les préférences…")) ImGui::OpenPopup("Réinitialiser ClaudeDesk ?");
+        if (ui::fitButton("Réinitialiser les préférences…")) ImGui::OpenPopup("Réinitialiser ClaudeDesk ?");
         if (ImGui::BeginPopupModal("Réinitialiser ClaudeDesk ?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextUnformatted("Tous les réglages, la disposition des panneaux et l'accueil reviennent à zéro,");
             ImGui::TextUnformatted("puis ClaudeDesk redémarre. Vos projets et conversations sont conservés.");
@@ -1066,19 +1087,19 @@ void App::drawConfigGeneral() {
 // --- Apparence ---------------------------------------------------------------------------------------------------------
 void App::drawConfigAppearance() {
     const float fs = ImGui::GetFontSize();
-    ImGui::SeparatorText("Thème");
+    ui::fitSeparator("Thème");
     const char* themes[] = {"Sombre", "Clair", "Crépuscule"};
     if (ui::segmented("##theme", &settings_.theme, themes, 3)) applyTheme();
     int dens = settings_.compactUi ? 1 : 0;
     const char* densities[] = {"Confortable", "Compacte"};
     ImGui::TextDisabled("Densité");
-    ImGui::SameLine();
+    ui::sameLineIfFits(ui::buttonWidth(densities[0]));
     if (ui::segmented("##density", &dens, densities, 2)) {
         settings_.compactUi = dens == 1;
         applyTheme();
     }
 
-    ImGui::SeparatorText("Texte");
+    ui::fitSeparator("Texte");
 #if defined(_WIN32)
     const char* sysUi = "Système (Segoe UI)";
     const char* sysMono = "Système (Consolas)";
@@ -1093,6 +1114,7 @@ void App::drawConfigAppearance() {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label);
         ImGui::SameLine(fs * 7.5f);
+        if (ImGui::GetContentRegionAvail().x < fs * 8) ImGui::NewLine();  // volet étroit : champ sous son libellé
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 13));
     };
     const char* uiIds[] = {"plex", "noto", "inter", "system"};
@@ -1136,7 +1158,7 @@ void App::drawConfigAppearance() {
                               "Doux : lettres plus rondes mais un peu floues.");
     }
 
-    ImGui::SeparatorText("Messages");
+    ui::fitSeparator("Messages");
     ui::checkboxWrapped("Afficher la réflexion de Claude", &settings_.showThinking);
     ui::checkboxWrapped("Déplier les appels d'outils", &settings_.expandTools);
     ui::checkboxWrapped("Retour à la ligne dans les blocs de code", &settings_.wrapCode);
@@ -1157,8 +1179,8 @@ void App::drawConfigPerformance() {
     ImGuiIO& io = ImGui::GetIO();
     drawEnergyPresets();
     ImGui::Spacing();
-    if (ImGui::TreeNodeEx("Réglages détaillés", ImGuiTreeNodeFlags_SpanAvailWidth)) {
-        ImGui::SeparatorText("Fluidité");
+    if (ui::fitTreeNode("Réglages détaillés", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+        ui::fitSeparator("Fluidité");
         char vs[96];
         std::snprintf(vs, sizeof vs, "Écran (%.0f Hz)", displayHz_);
         const char* fps[] = {vs, "Limite", "Illimitée"};
@@ -1179,7 +1201,7 @@ void App::drawConfigPerformance() {
         ui::checkboxWrapped("Afficher les images/s dans la barre d'état", &settings_.showFps);
         ImGui::TextDisabled("Actuellement : %.0f images/s", io.Framerate);
 
-        ImGui::SeparatorText("Animations");
+        ui::fitSeparator("Animations");
         ui::checkboxWrapped("Animations", &settings_.animations);
         ImGui::BeginDisabled(!settings_.animations);
         ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 10));
@@ -1189,7 +1211,7 @@ void App::drawConfigPerformance() {
         ImGui::EndDisabled();
         if (ui::checkboxWrapped("Courbes et coins haute définition", &settings_.highQuality)) applyTheme();
 
-        ImGui::SeparatorText("Carte graphique");
+        ui::fitSeparator("Carte graphique");
         ImGui::TextDisabled("Moteur actif : %s", rendererName_.c_str());
         auto label = [](const std::string& n) -> std::string {
             if (n.empty()) return "Automatique";
@@ -1216,11 +1238,11 @@ void App::drawConfigPerformance() {
         }
         if (pendingDriver != settings_.renderDriver) {
             ImGui::TextColored(ui::palette().warn, "Prend effet au redémarrage.");
-            if (ui::smallButton("Relancer maintenant")) {
+            if (ui::fitSmallButton("Relancer maintenant")) {
                 settings_.renderDriver = pendingDriver;
                 restartApp();
             }
-            ImGui::SameLine();
+            ui::sameLineIfFits(ui::buttonWidth("Annuler"));
             if (ui::smallButton("Annuler##drv")) pendingDriver = settings_.renderDriver;
         }
         ImGui::TreePop();

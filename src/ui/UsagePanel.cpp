@@ -9,6 +9,7 @@
 
 #include "app/App.h"
 #include "claude/Models.h"
+#include "ui/NarrowFit.h"
 #include "ui/Theme.h"
 #include "util/Strings.h"
 
@@ -168,15 +169,15 @@ void App::drawUsagePanel() {
     bool quotaOpen = true;
     if (apiNow) {
         ImGui::Spacing();
-        quotaOpen = ImGui::TreeNodeEx("Forfait de l'abonnement (inactif)", ImGuiTreeNodeFlags_SpanAvailWidth);
+        quotaOpen = ui::fitTreeNode("Forfait de l'abonnement (inactif)", ImGuiTreeNodeFlags_SpanAvailWidth);
     }
     if (quotaOpen) {
         if (!apiNow)
-            ImGui::SeparatorText(usage_.subscription.empty() ? "Forfait" : ("Forfait · " + usage_.subscription).c_str());
+            ui::fitSeparator(usage_.subscription.empty() ? "Forfait" : ("Forfait · " + usage_.subscription).c_str());
         if (usage_.windows.empty()) {
             dimWrapped("Pas encore de mesure. L'actualisation lance /usage, qui ne consomme rien du forfait.");
             ImGui::BeginDisabled(refreshing);
-            if (ImGui::Button(refreshing ? "Mesure…" : "Mesurer maintenant")) refreshUsage();
+            if (ui::fitButton(refreshing ? "Mesure…" : "Mesurer maintenant")) refreshUsage();
             ImGui::EndDisabled();
         }
         // Échéance lisible : « dans 1 h 04 »
@@ -197,7 +198,8 @@ void App::drawUsagePanel() {
             const float used = expired ? 0.0f : (float)five->utilization;
             char big[16];
             std::snprintf(big, sizeof big, "%d %%", (int)(used * 100 + 0.5f));
-            const float d = std::clamp(ImGui::GetContentRegionAvail().x * 0.36f, fs * 5.0f, fs * 7.0f);
+            const float d = std::min(std::clamp(ImGui::GetContentRegionAvail().x * 0.36f, fs * 5.0f, fs * 7.0f),
+                                     std::max(fs * 3.0f, ImGui::GetContentRegionAvail().x));
             const bool side = ImGui::GetContentRegionAvail().x >= d + fs * 9;
             ImGui::Spacing();
             if (!side) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - d) * 0.5f);
@@ -226,7 +228,9 @@ void App::drawUsagePanel() {
             } else {
                 std::string t = "Limite de 5 h · " + resetText(*five, expired);
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(t.c_str()).x) * 0.5f));
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextColored(pal.dim, "%s", t.c_str());
+                ImGui::PopTextWrapPos();
                 statusBadge(*five, expired);
             }
             ImGui::Spacing();
@@ -254,7 +258,7 @@ void App::drawUsagePanel() {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort))
                 ImGui::SetTooltip("Actualiser (commande /usage : gratuite, sans rien consommer du forfait)");
         }
-        if (!usage_.history.empty() && ImGui::TreeNodeEx("Historique sur 24 h", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+        if (!usage_.history.empty() && ui::fitTreeNode("Historique sur 24 h", ImGuiTreeNodeFlags_SpanAvailWidth)) {
             drawFiveHourHistory(usage_, nowT);
             ImGui::TreePop();
         }
@@ -262,7 +266,7 @@ void App::drawUsagePanel() {
     }  // quotaOpen
     // Abonnement en service mais une clé existe : crédit et plafonds restent réglables, repliés
     if (!apiNow && billingSwitchVisible() &&
-        ImGui::TreeNodeEx("Crédits API (inactifs)", ImGuiTreeNodeFlags_SpanAvailWidth)) {
+        ui::fitTreeNode("Crédits API (inactifs)", ImGuiTreeNodeFlags_SpanAvailWidth)) {
         drawApiCreditSection();
         ImGui::TreePop();
     }
@@ -271,7 +275,7 @@ void App::drawUsagePanel() {
     if (OpenConversation* oc = active()) {
         auto& s = *oc->session;
         auto& st = s.stats;
-        ImGui::SeparatorText("Conversation active");
+        ui::fitSeparator("Conversation active");
         // Modèle et état sur une ligne
         std::string model = st.lastModel.empty() ? claude::modelDisplayName(s.config.model) : claude::modelDisplayName(st.lastModel);
         bool busy = s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
@@ -279,9 +283,11 @@ void App::drawUsagePanel() {
             ui::spinner((float)now_, pal.accent);
             ImGui::SameLine();
         }
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(model.c_str());
-        ImGui::SameLine();
+        ui::sameLineIfFits(ImGui::CalcTextSize("· ").x + ImGui::CalcTextSize(claude::stateLabel(s.state)).x);
         ImGui::TextDisabled("· %s", claude::stateLabel(s.state));
+        ImGui::PopTextWrapPos();
         if (st.contextWindow > 0) {
             float f = (float)st.contextTokens / (float)st.contextWindow;
             char val[16];
@@ -290,8 +296,10 @@ void App::drawUsagePanel() {
             if (f > 0.6f) note += " · /compact pour résumer";
             ui::meterRow("Contexte", f, val, note.c_str(), fontBold, ("##ctx" + s.localId).c_str());
         }
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%d tour%s · %s %s", st.turns, st.turns > 1 ? "s" : "", util::formatUsd(st.costUsd).c_str(),
                             apiNow ? "au tarif API" : "en équivalent API");
+        ImGui::PopTextWrapPos();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", apiNow ? "Coût cumulé de la conversation au tarif API : les tours faits avec la clé\n"
                                              "sont réellement facturés (voir Crédits API ci-dessus)."
@@ -308,7 +316,7 @@ void App::drawUsagePanel() {
                 ++total;
                 if (t.value("status", "") == "completed") ++done;
             }
-            ImGui::SeparatorText(("Tâches de Claude · " + std::to_string(done) + "/" + std::to_string(total)).c_str());
+            ui::fitSeparator(("Tâches de Claude · " + std::to_string(done) + "/" + std::to_string(total)).c_str());
             for (auto& t : input["todos"]) {
                 std::string stt = t.value("status", "");
                 ImVec4 c = stt == "completed" ? pal.ok : stt == "in_progress" ? pal.warn : pal.dim;

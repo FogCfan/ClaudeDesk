@@ -1935,8 +1935,15 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     float flex = ImGui::GetContentRegionAvail().x - right - stateW - valueW - gap * 4;
     const bool showCycle = flex - cycleW >= fs * 11;
     if (showCycle) flex -= cycleW;
-    const float barW = hasBar ? std::clamp(flex * 0.45f, fs * 5, fs * 14) : 0.0f;
-    const float comboW = std::clamp(flex - barW, fs * 7, fs * 15);
+    float barW = hasBar ? std::clamp(flex * 0.45f, fs * 5, fs * 14) : 0.0f;
+    float comboW = std::clamp(flex - barW, fs * 7, fs * 15);
+    // Fenêtre étroite : la liste puis la barre cèdent sous leur largeur habituelle, les boutons restent entiers.
+    float excess = comboW + barW - flex;
+    if (excess > 0) {
+        const float cut = std::min(excess, comboW - fs * 4);
+        comboW -= cut, excess -= cut;
+        if (hasBar) barW = std::max(fs * 2, barW - std::max(0.0f, excess));
+    }
 
     drawOrchestratorProjectCombo(comboW);
     ImGui::SameLine(0, fs * 0.8f);

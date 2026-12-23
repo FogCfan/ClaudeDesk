@@ -698,6 +698,7 @@ void App::drawDesignerPage() {
 
         float leftW = wide ? std::max(fs * 30, avail * 0.58f) : avail;
         ImGui::BeginChild("##dsgdesc", ImVec2(leftW, 0), ImGuiChildFlags_NavFlattened);
+        ImGui::PushTextWrapPos(0.0f);
         cardTitle(code ? "Que voulez-vous construire ?" : "Décrivez votre projet", fontBold);
         dirtyIf(multiline("##desc", d.req.description, 7, kinfo.examples));
         ImGui::Spacing();
@@ -842,6 +843,7 @@ void App::drawDesignerPage() {
         }
         dimWrapped("Compter 1 à 3 minutes avec Opus (davantage en analysant un gros dossier). La conception consomme du "
                    "forfait comme une conversation ; rien n'est créé avant l'étape 4.");
+        ImGui::PopTextWrapPos();
         ImGui::EndChild();
 
         if (wide) {
@@ -1419,7 +1421,12 @@ void App::drawDesignerExchange() {
     const auto& pal = ui::palette();
     const float fs = ImGui::GetFontSize();
     const bool busy = designerBusy();
-    ImGui::SetNextWindowSize(ImVec2(fs * 46, fs * 38), ImGuiCond_FirstUseEver);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 size(std::min(fs * 46, vp->WorkSize.x - 16), std::min(fs * 38, vp->WorkSize.y - 16));
+    ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
+    // Petit écran : la position habituelle la ferait sortir, elle est alors centrée.
+    if (vp->WorkSize.x < fs * 46 + 60)
+        ImGui::SetNextWindowPos(vp->GetWorkCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
     if (designerRaiseExchange_) {  // déjà ouverte mais cachée ou repliée : la rendre visible
         ImGui::SetNextWindowFocus();
         ImGui::SetNextWindowCollapsed(false);
@@ -1429,6 +1436,7 @@ void App::drawDesignerExchange() {
         ImGui::End();
         return;
     }
+    ImGui::PushTextWrapPos(0.0f);
     if (busy) {
         ui::spinner((float)now_, pal.accent);
         ImGui::SameLine();
@@ -1440,12 +1448,15 @@ void App::drawDesignerExchange() {
         ImGui::TextDisabled(designerPrompt_.empty() ? "Aucune demande envoyée depuis le lancement de ClaudeDesk."
                                                     : "Dernier échange (terminé)");
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("· %s · mode %s", designer_.model.c_str(), designer_.permissionMode.c_str());
+    const std::string who = "· " + designer_.model + " · mode " + designer_.permissionMode;
+    ui::sameLineIfFits(ImGui::CalcTextSize(who.c_str()).x);
+    ImGui::TextDisabled("%s", who.c_str());
+    ImGui::PopTextWrapPos();
     // Tout copier (Markdown)
     {
         const char* cp = "Copier";
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - ui::buttonWidth(cp)));
+        ui::sameLineIfFits(ui::buttonWidth(cp));
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - ui::buttonWidth(cp)));
         if (ui::chip(cp)) {
             std::string md = "## Demande\n\n" + designerPrompt_ + "\n";
             for (auto& b : designerExchange_)
@@ -1457,6 +1468,7 @@ void App::drawDesignerExchange() {
     ImGui::Separator();
 
     ImGui::BeginChild("##exch", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
+    ImGui::PushTextWrapPos(0.0f);
     if (!designerPrompt_.empty() && ImGui::TreeNode("Demande envoyée à Claude")) {
         std::string p = designerPrompt_;
         ImGui::InputTextMultiline("##prompt", &p, ImVec2(-1, fs * 14), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
@@ -1491,6 +1503,7 @@ void App::drawDesignerExchange() {
     if (designerExchange_.empty() && busy) ImGui::TextDisabled("En attente de la première réponse de Claude…");
     // Suit le flux tant qu'on est en bas.
     if (busy && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - fs * 3) ImGui::SetScrollHereY(1.0f);
+    ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::End();
 }

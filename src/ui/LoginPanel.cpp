@@ -10,6 +10,7 @@
 #include "util/Shortcuts.h"
 #include "app/App.h"
 #include "ui/Anim.h"
+#include "ui/NarrowFit.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -127,27 +128,30 @@ void App::drawApiKeyEditor() {
         ImGui::TextWrapped("Clé enregistrée dans ClaudeDesk : %s", claude::maskApiKey(apiKey_).c_str());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Chiffrée pour votre compte Windows (api_key.bin dans le dossier de données de ClaudeDesk).");
-        if (ui::chip("Changer")) apiKeyEditing_ = true;
-        ImGui::SameLine();
-        if (ui::chip("Supprimer")) setStoredApiKey("");
+        if (ui::fitChip("Changer")) apiKeyEditing_ = true;
+        ui::sameLineIfFits(ui::buttonWidth("Supprimer"));
+        if (ui::fitChip("Supprimer")) setStoredApiKey("");
         if (!inherited.empty()) ui::sideNote("Elle remplace, pour ClaudeDesk seulement, celle de ANTHROPIC_API_KEY.");
         return;
     }
     if (apiKey_.empty() && !apiKeyEditing_ && !inherited.empty()) {
         ImGui::TextWrapped("Clé de l'environnement (ANTHROPIC_API_KEY) : %s", claude::maskApiKey(inherited).c_str());
-        if (ui::chip("Utiliser une autre clé")) apiKeyEditing_ = true;
+        if (ui::fitChip("Utiliser une autre clé")) apiKeyEditing_ = true;
         return;
     }
     if (apiKey_.empty() && inherited.empty()) ImGui::TextColored(pal.warn, "Aucune clé API : collez la vôtre ci-dessous.");
-    ImGui::SetNextItemWidth(ui::fitItemWidth(fs * 22, "Enregistrer"));
+    // Le champ laisse sa place au bouton ; trop étroit, le bouton passe dessous.
+    const float saveW = ui::buttonWidth("Enregistrer") + ImGui::GetStyle().ItemSpacing.x;
+    const float keyW = ImGui::GetContentRegionAvail().x;
+    ImGui::SetNextItemWidth(std::min(fs * 22, keyW >= saveW + fs * 6 ? keyW - saveW : keyW));
     bool enter = ImGui::InputTextWithHint("##apikey", "sk-ant-api03-…", &apiKeyDraft_,
                                           ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
+    ui::sameLineIfFits(ui::buttonWidth("Enregistrer"));
     ImGui::BeginDisabled(util::trim(apiKeyDraft_).empty());
-    if (ImGui::Button("Enregistrer") || (enter && !util::trim(apiKeyDraft_).empty())) setStoredApiKey(apiKeyDraft_);
+    if (ui::fitButton("Enregistrer") || (enter && !util::trim(apiKeyDraft_).empty())) setStoredApiKey(apiKeyDraft_);
     ImGui::EndDisabled();
     if (apiKeyEditing_) {
-        ImGui::SameLine();
+        ui::sameLineIfFits(ui::buttonWidth("Annuler"));
         if (ImGui::Button("Annuler##apikey")) {
             apiKeyEditing_ = false;
             apiKeyDraft_.clear();
@@ -155,7 +159,7 @@ void App::drawApiKeyEditor() {
         }
     }
     if (!apiKeyError_.empty()) ImGui::TextColored(pal.err, "%s", apiKeyError_.c_str());
-    if (ui::chip("Créer une clé sur console.anthropic.com"))
+    if (ui::fitChip("Créer une clé sur console.anthropic.com"))
         util::openInShell("https://console.anthropic.com/settings/keys");
 }
 
@@ -324,12 +328,16 @@ void App::drawLoginWindow() {
     }
     auto title = [&](const char* text, const ImVec4& color) {
         ImGui::PushFont(fontBold, ImGui::GetStyle().FontSizeBase * 1.25f);
+        ImGui::PushTextWrapPos(std::max(ImGui::GetCursorPosX() + em, vp->WorkSize.x - 16 - ImGui::GetStyle().WindowPadding.x -
+                                                                          ImGui::GetStyle().ScrollbarSize));
         ImGui::TextColored(color, "%s", text);
+        ImGui::PopTextWrapPos();
         ImGui::PopFont();
         ImGui::Spacing();
     };
     auto para = [&](const std::string& text, bool dim = false) {
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + em * 36);
+        const float room = vp->WorkSize.x - 16 - ImGui::GetStyle().WindowPadding.x * 2 - ImGui::GetStyle().ScrollbarSize;
+        ImGui::PushTextWrapPos(std::min(ImGui::GetCursorPosX() + em * 36, ImGui::GetStyle().WindowPadding.x + room));
         if (dim) ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
         ImGui::TextUnformatted(text.c_str());
         if (dim) ImGui::PopStyleColor();
@@ -441,7 +449,7 @@ void App::drawLoginWindow() {
                  "préviendra quelques jours avant, dans la barre d'état.", true);
         ImGui::Spacing();
         if (ImGui::Button("Se reconnecter / changer de compte", ImVec2(0, em * 2.0f))) startLogin(false);
-        ImGui::SameLine();
+        ui::sameLineIfFits(ui::buttonWidth("Fermer"));
         if (ImGui::Button("Fermer", ImVec2(0, em * 2.0f))) showLogin_ = false;
     } else {
         // --- Pas (ou plus) connecté ---
@@ -457,7 +465,7 @@ void App::drawLoginWindow() {
             if (primary("Utiliser mon abonnement Claude à la place")) setAuthMode(claude::AuthMode::Subscription);
             ImGui::Spacing();
             para("Ou corrigez la clé ci-dessous :", true);
-            ImGui::SeparatorText("Clé API");
+            ui::fitSeparator("Clé API");
             drawApiKeyEditor();
             ImGui::End();
             return;
@@ -481,13 +489,13 @@ void App::drawLoginWindow() {
              "Connectez-vous, autorisez l'accès, et revenez ici.", true);
         ImGui::Spacing();
         if (primary("Se connecter avec mon compte Claude")) startLogin(false);
-        ImGui::SameLine();
-        if (ImGui::Button("Vérifier à nouveau", ImVec2(0, em * 2.0f))) checkAuth();
+        ui::sameLineIfFits(ui::buttonWidth("Vérifier à nouveau"));
+        if (ui::fitButton("Vérifier à nouveau", ImVec2(0, em * 2.0f))) checkAuth();
         if (!loginError_.empty()) ImGui::TextColored(pal.err, "%s", loginError_.c_str());
         ImGui::Spacing();
         if (ImGui::TreeNode("Autres méthodes de connexion")) {
             para("Compte API (facturation à l'usage sur console.anthropic.com) :", true);
-            if (ImGui::SmallButton("Se connecter avec un compte Console Anthropic")) startLogin(true);
+            if (ui::fitSmallButton("Se connecter avec un compte Console Anthropic")) startLogin(true);
             ImGui::Spacing();
             para("Ou une clé API : enregistrez-la dans Configuration › Général, puis choisissez « Clé API » dans la "
                  "barre du cockpit.", true);
