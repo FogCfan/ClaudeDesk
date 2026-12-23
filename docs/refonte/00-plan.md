@@ -87,46 +87,26 @@ orchestration doit se comporter exactement comme avant. Moteur dans la base comm
 ## Avancement
 _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque version)_
 
-### 2026-12-22
+### 2026-12-23
 
 **État**
-- Étape 1 terminée : inventaire (`inventaire.md`) et plan du moteur (`02-multi-orchestrations.md`).
-- Base commune : palette lisible, cartes utilisables au clavier et mode « Excellence » intégrés ; multi-orchestrations, étapes 1 et 3 faites (conteneur, une seule orchestration ; arbitre `OrchArbiter`). Polices de symboles embarquées contre les caractères manquants, bloc dépliable `ui::beginDisclosure`.
-- Multi-orchestrations, étape 4 : suivante. Limites : l'arbitre n'a pas été essayé avec deux projets réels ; si l'on change de projet pendant une déconnexion, l'orchestration quittée ne reprend pas seule à la reconnexion.
-- En cours : demandes d'autorisation des agents (moins fréquentes, réponse sans ouvrir la conversation), lanceur avec mises à jour.
-- Versions expérimentales D et E : cahiers des charges écrits, prototypes non commencés.
-- Premier écran des trois versions prêt et comparé (`_captures/refonte/index.html`).
-- Version A (Épurée) : version de travail. Versions B et C : en pause, branches `exp/ui-b` et `exp/ui-c` conservées.
-- Idées de A : A-02, A-03, A-09 faites sur `exp/ui-a` ; A-06, A-07, A-08 à faire. A-05 remplacée par B-03.
-- Idées de B : B-03 à écrire ; B-04 à transférer.
-- Idées de C : C-01, C-02 retenues ; C-07 en cours de transfert.
-- Écartées, car une autre idée répond au même besoin : A-01 et C-04 (par B-04) ; A-04 et B-05 (par C-01) ; A-05 et C-08 (par B-03) ; B-06 et C-10 (par A-07). B-01 : la barre du haut de A est gardée.
-- À décider plus tard : C-03 (palette Ctrl+K), B-09 (mots de tous les jours). Les autres idées restent en réserve.
-- Ordre de la suite : transfert de C, puis B-04, puis B-03, puis A-06, A-07 et A-08 ; en parallèle, étape 4 des orchestrations multiples.
+- Version retenue : A « Épurée », choisie par l'humain après essai et fusionnée dans la base commune (`65ce5e6`). Elle comprend A-02, A-03, A-06, A-07, A-09, B-03, B-04, C-01, C-02, C-07.
+- Versions B et C arrêtées ; branches `exp/ui-b` et `exp/ui-c` conservées pour mémoire.
+- Budget « Personnalisé » (barre et curseurs) ajouté à la demande de l'humain : page Orchestrateur, « Déléguer » et réglages (`5e2f7a4`).
+- Orchestrations multiples : étapes 1 à 6 intégrées ; étape 7 (ouverture à plusieurs, avec A-08) en cours ; étape 8 (essai de bout en bout et documentation) à faire.
+- Limites connues : l'arbitre `OrchArbiter` n'a pas été essayé avec deux projets réels ; une orchestration quittée pendant une déconnexion ne reprend pas seule à la reconnexion.
+- Versions expérimentales D et E : prototypes non commencés.
 
 **Décisions de l'humain**
-- Bascule de ClaudeDesk vers une version préparée par les agents : semi-automatique. L'application annonce « Nouvelle version prête » avec le résumé des changements ; un clic redémarre et reprend le travail. Jamais automatique pour l'instant. À faire après le lanceur, dont elle réutilisera les fonctions.
+- Version A « Épurée » retenue (2026-12-23).
+- Budget « Personnalisé » ajouté (2026-12-23).
+- Bascule de ClaudeDesk vers une version préparée par les agents : semi-automatique. L'application annonce « Nouvelle version prête » avec le résumé des changements ; un clic redémarre. Jamais automatique pour l'instant. À faire après le lanceur, dont elle réutilisera les fonctions.
 - Lanceur pour les utilisateurs : macOS et Windows, mises à jour prises sur `main` à chaque push, recompilation sur place, retour à la version précédente en cas d'échec.
-- Version de travail : A (Épurée). B et C en pause.
-
-**Consignes de l'humain pendant son absence (levées : il est de retour)**
-- Aucune question. Aux étapes ✋, décider seul et noter ici la décision et sa raison.
-- Poursuivre A, B et C sur leurs branches, avec captures et comparatif à chaque tour.
-- Ne choisir, fusionner ni abandonner aucune version.
-- Budget, plafonds et autorisations inchangés. Aucun push.
-
-**Demande ajoutée : un mode de qualité**
-Chaque agent tourne en Opus au minimum, avec un effort ajustable.
-- Décision : il s'appelle « Excellence ». « Ultra » se confondrait avec le mode d'économie « ultra low » ; « Opus only » serait
-  inexact, puisque Fable reste permis.
-- Décision : réglage indépendant du niveau de budget, développé dans la base commune.
-
-**Versions expérimentales**
-- Accord de l'humain : des versions totalement expérimentales sont permises (sans cockpit, fenêtres nouvelles…) si elles servent
-  l'ergonomie et l'accessibilité.
-- Décision : commencer par deux prototypes seulement, D et E, pour ménager le quota. D a le moins de clics et se passe du cockpit ;
-  E place l'accessibilité d'abord et coûte le moins cher.
+- Mode de qualité « Excellence » : nom retenu à titre provisoire, réglage indépendant du niveau de budget, développé dans la base commune. Chaque agent tourne en Opus au minimum, avec un effort ajustable.
+- Versions expérimentales : accord pour des prototypes totalement expérimentaux s'ils servent l'ergonomie et l'accessibilité ; commencer par D et E seulement, pour ménager le quota.
 
 #### Choix qui attendent l'humain
 - Le nom « Excellence », à confirmer.
+- C-03 (palette Ctrl+K) et B-09 (mots de tous les jours).
+- Publication : `main` a des commits non poussés ; rien n'est poussé sans sa demande.
 - Quels autres concepts prototyper : F « Satellite », G « Cahier », H « Chronologie », I « Carte » (`03-concepts-experimentaux.md`).
