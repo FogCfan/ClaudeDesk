@@ -1,12 +1,18 @@
 // Essai sans souris : « --scenario <fichier.json> » joue une liste d'étapes, l'une après l'autre, par les mêmes
 // fonctions que les boutons (orchLaunch, orchAnswer). Chaque résultat est écrit dans <fichier>.journal (une ligne
 // JSON par étape). Réservé à une instance isolée (--data-dir et --workspace obligatoires).
-//   {"attendre":"<projet>", "jusqua":"question"|"termine"|"travail"|"actif"|"pause"}
+//   {"attendre":"<projet>", "jusqua":"question"|"termine"|"travail"|"actif"|"pause"|"usage"|"autorisation"|"integre"}
+//                                      (« integre » : terminée ET toutes ses tâches relevées, fusions comprises)
 //   {"pause":<secondes>}
 //   {"lancer":"<projet>", "objectif":"…", "budget":{"part":0.35,"plafond":0.8,"cycles":7,"parallele":2}}
 //   {"repondre":"<projet>", "texte":"…"}
 //   {"reprendre":"<projet>"}           sans effet si elle travaille déjà
+//   {"pauser":"<projet>"}
+//   {"demandes":true}                  autorisations en attente, projet par projet
+//   {"autoriser":"<projet>"}           accepte celles de ce projet seulement
+// « lancer » accepte aussi "reglages": {"isolation":true, "verification":"…", "autorisations":"ask"}.
 //   {"fin":true}                       quitte l'application
+#include <algorithm>
 #include <fstream>
 
 #include <nlohmann/json.hpp>
@@ -57,6 +63,20 @@ void App::tickScenario() {
         return all;
     };
     auto next = [&] { ++scenarioStep_, scenarioSince_ = -1; };
+    // Demandes d'autorisation des conversations d'un projet : {qui, outil, commande}.
+    auto requestsOf = [&](const std::string& id) {
+        json reqs = json::array();
+        if (const claude::OrchRun* run = orchRuns_.find(id))
+            for (auto& [oc, who] : orchestrationConversations(*run))
+                for (auto& p : oc->session->permissions)
+                    reqs.push_back({{"qui", who}, {"outil", p.toolName}, {"commande", p.input.value("command", std::string())}});
+        return reqs;
+    };
+    auto allRequests = [&] {
+        json all = json::object();
+        for (const OrchSummary& o : orchList()) all[o.name] = requestsOf(o.id);
+        return all;
+    };
 
     if (s.contains("pause")) {
         if (now_ - scenarioSince_ >= s.value("pause", 0.0)) next();
@@ -73,10 +93,17 @@ void App::tickScenario() {
         const std::string id = idOf(name);
         for (const OrchSummary& o : orchList()) {
             if (o.id != id) continue;
-            const bool met = until == "question"  ? o.questions > 0
+            const claude::Orchestrator* engine = orchEngine(id);
+            const bool integrated = engine && o.state == claude::OrchState::Finished &&
+                                    std::all_of(engine->tasks.begin(), engine->tasks.end(),
+                                                [](const claude::OrchTask& t) { return t.done; });
+            const bool met = until == "integre"   ? integrated
+                             : until == "question"  ? o.questions > 0
                              : until == "travail" ? o.working > 0
                              : until == "actif"   ? o.active
                              : until == "pause"   ? o.state == claude::OrchState::Paused
+                             : until == "usage"   ? o.state == claude::OrchState::UsagePause
+                             : until == "autorisation" ? o.approvals > 0
                                                   : o.state == claude::OrchState::Finished;
             if (met) {
                 note({{"attendre", name}, {"jusqua", until}, {"ok", true}, {"orchestrations", summaries()}});
@@ -101,6 +128,15 @@ void App::tickScenario() {
             draft.budget = set;
             budget = &draft;
         }
+        if (s.contains("reglages") && orchLoad(id)) {
+            if (claude::Orchestrator* o = orchEngine(id)) {
+                const json& r = s["reglages"];
+                o->settings.isolation.enabled = r.value("isolation", o->settings.isolation.enabled);
+                o->settings.isolation.verifyCommand = r.value("verification", o->settings.isolation.verifyCommand);
+                o->settings.agentApprovals = r.value("autorisations", o->settings.agentApprovals);
+                o->changed = true;
+            }
+        }
         const OrchVerdict v = orchLaunch(id, s.value("objectif", std::string()), budget);
         note({{"lancer", name}, {"ok", v.ok}, {"raison", v.reason}, {"orchestrations", summaries()}});
         return next();
@@ -120,6 +156,27 @@ void App::tickScenario() {
         claude::Orchestrator* o = orchEngine(id);
         const OrchVerdict v = o && o->running() ? OrchVerdict{true, "déjà au travail", {}} : orchResume(id);
         note({{"reprendre", name}, {"ok", v.ok}, {"raison", v.reason}, {"orchestrations", summaries()}});
+        return next();
+    }
+    if (s.contains("pauser")) {
+        const std::string name = s.value("pauser", std::string());
+        orchPause(idOf(name), {});
+        note({{"pauser", name}, {"orchestrations", summaries()}});
+        return next();
+    }
+    if (s.contains("demandes")) {
+        note({{"demandes", allRequests()}, {"orchestrations", summaries()}});
+        return next();
+    }
+    if (s.contains("autoriser")) {
+        const std::string name = s.value("autoriser", std::string());
+        int count = 0;
+        if (const claude::OrchRun* run = orchRuns_.find(idOf(name)))
+            for (auto& [oc, who] : orchestrationConversations(*run)) {
+                const auto reqs = oc->session->permissions;  // répondre retire la demande de la liste
+                for (auto& p : reqs) answerRequest(*oc, p.requestId, true), ++count;
+            }
+        note({{"autoriser", name}, {"acceptees", count}, {"demandes", allRequests()}});
         return next();
     }
     stop("étape inconnue : " + s.dump());

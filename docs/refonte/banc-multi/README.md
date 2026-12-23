@@ -13,9 +13,17 @@
 | e. « laisser finir » | réussi | sortie seule (code 0), 3 tâches parties = 3 finies ; `paused` ×2 |
 | f. arrêt forcé puis relance | réussi | tuée en `working` ×2 ; relues `paused` avec raison ; *Reprendre* mène à `finished` ×2 |
 | g. budget « Personnalisé » | réussi | `sessionShare` 0,35, `usagePause` 0,8, `maxCycles` 7, `maxParallel` 2 |
+| h. isolation par worktrees | réussi | 2 fichiers dans l'`orch/integration` de chaque dépôt, aucun croisé ; 4 vérifications de 4 s à la suite (0,0-4,0 ; 4,1-8,1 ; 8,1-12,1 ; 12,2-16,2) |
+| i. limite de 5 h | réussi | `usagePause` ×2, reprise seule 30 s après la réinitialisation, `finished` ×2 ; Gamma, mise en pause à la main, reste `paused` |
+| j. autorisations | réussi | une demande par projet, avec sa commande ; après accord à Alpha, Beta attend encore (4,1 s, jusqu'à son propre accord) |
 
 Aucun défaut de l'application relevé par ces scénarios.
 
+À savoir (vu avec h) : une orchestration passe `finished` dès que le cerveau le dit, même si une fusion est encore en
+file. La fusion continue ; si l'application est fermée entre-temps, elle reprend à la relance et la vérification est
+rejouée (essai fait à part, non rejoué par le banc).
+
 ## Limites
-- Le faux `claude` répond ce qu'on lui dicte : ni erreur réseau, ni limite d'usage, ni autorisation demandée.
-- Non couverts : isolation par worktrees, clics, infobulles, menu « Arrêter », Windows en exécution.
+- Le faux `claude` répond ce qu'on lui dicte : ni erreur réseau, ni limite hebdomadaire ; le message de limite imite
+  celui du CLI, il n'en vient pas.
+- Non couverts : conflits de fusion, clics, infobulles, menu « Arrêter », Windows en exécution.

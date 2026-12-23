@@ -188,7 +188,7 @@ class Bench:
             if c["tour"] == "debut":
                 started[c["session"]] = c["t"]
             elif c["session"] in started:
-                spans.setdefault(c["cwd"], []).append((started.pop(c["session"]), c["t"]))
+                spans.setdefault(c["cwd"].split(".agents/")[0], []).append((started.pop(c["session"]), c["t"]))
         groups = list(spans.values())
         if len(groups) < 2:
             return 0.0
@@ -341,6 +341,118 @@ def scenario_g():
     return b, "relu : %s" % json.dumps(got)
 
 
+VERIF = """import os, sys, time
+start = time.time()
+time.sleep(4)
+with open(sys.argv[1], "a") as f:
+    f.write("%s %.3f %.3f\\n" % (os.getcwd(), start, time.time()))
+"""
+
+
+def git_out(repo, *args):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout.split()
+
+
+def scenario_h():
+    """Isolation : un worktree par agent, fusion dans l'orch/integration de chaque dépôt, une vérification à la fois."""
+    b = Bench("h", Alpha={"delai_agent": 2, "fichier": True}, Beta={"delai_agent": 2, "fichier": True})
+    script, log = os.path.join(b.tmp, "verif.py"), os.path.join(b.state, "verifs.log")
+    with open(script, "w") as f:
+        f.write(VERIF)
+    command = "'%s' '%s' '%s'" % (sys.executable, script, log)
+    settings = {"isolation": True, "verification": command}
+    # Le faux cerveau dit « terminé » dès que les deux agents ont répondu : la 2e fusion est alors encore en file.
+    b.start([launch("Alpha", reglages=settings), launch("Beta", reglages=settings),
+             {"attendre": "Alpha", "jusqua": "integre"}, {"attendre": "Beta", "jusqua": "integre"},
+             {"fin": True}]).wait_exit(150)
+    both_finished(b)
+    merged = {}
+    for p, other in (("Alpha", "beta"), ("Beta", "alpha")):
+        files = [f for f in git_out(b.repos[p], "ls-tree", "-r", "--name-only", "orch/integration")
+                 if f.startswith("travail-")]
+        check(len(files) == 2, "%s : fichiers dans orch/integration : %s" % (p, files))
+        check(not [f for f in files if other in f], "%s contient le travail de l'autre : %s" % (p, files))
+        every = git_out(b.repos[p], "log", "--all", "--name-only", "--format=")
+        check(not [f for f in every if f.startswith("travail-") and other in f],
+              "%s : travail de l'autre dépôt dans l'historique" % p)
+        check(not git_out(b.repos[p], "status", "--porcelain"), p + " : dépôt principal modifié")
+        merged[p] = len(files)
+    with open(log) as f:
+        spans = sorted((float(a), float(z), cwd) for cwd, a, z in (line.rsplit(" ", 2) for line in f.read().splitlines()))
+    check({"alpha" in s[2] for s in spans} == {True, False}, "vérifications : %s" % spans)
+    gaps = [n[0] - p[1] for p, n in zip(spans, spans[1:])]
+    check(min(gaps) >= 0, "deux vérifications en même temps : %s" % spans)
+    t0 = spans[0][0]
+    times = ", ".join("%s %.1f-%.1f" % ("Alpha" if "alpha" in c else "Beta", a - t0, z - t0) for a, z, c in spans)
+    return b, "orch/integration : %d fichiers Alpha, %d Beta, aucun croisé ; vérifications (s) %s ; %s" % (
+        merged["Alpha"], merged["Beta"], times, states(b))
+
+
+def scenario_i():
+    """Limite de 5 h du compte : pause d'usage des deux, reprise seule ; la pause demandée par l'utilisateur tient."""
+    limited = {"delai_agent": 3, "limite": {"dans": 6}}
+    b = Bench("i", Alpha=limited, Beta=limited)
+    gamma = os.path.join(b.tmp, "depot-gamma")
+    write_json(os.path.join(gamma, "banc.json"), {"delai_agent": 1})
+    b.git(gamma, "init", "-q")
+    b.git(gamma, "add", "-A")
+    b.git(gamma, "commit", "-qm", "depart")
+    b.repos["Gamma"] = gamma
+    b.project("Gamma", gamma)
+    started = time.time()
+    b.start([launch("Gamma"), {"pauser": "Gamma"}, launch("Alpha"), launch("Beta"),
+             {"attendre": "Alpha", "jusqua": "usage"}, {"attendre": "Beta", "jusqua": "usage"},
+             finished("Alpha"), finished("Beta"), {"pause": 3}, {"fin": True}]).wait_exit(150)
+    elapsed = time.time() - started
+    seen = [o for line in b.lines() if line.get("attendre") == "Beta" and line["jusqua"] == "usage"
+            for o in line["orchestrations"]]
+    paused = {o["projet"]: o["pause"] for o in seen if o["projet"] != "Gamma"}
+    check(all("limite" in v for v in paused.values()) and len(paused) == 2, "pauses : %s" % paused)
+    both_finished(b)
+    refused = [c for c in b.calls() if c.get("tour") == "refuse" and c["role"] == "agent"]
+    check(len({c["cwd"] for c in refused}) == 2, "les agents des deux projets devaient être refusés : %s" % refused)
+    for p in ("Alpha", "Beta"):  # un tour refusé n'est pas un travail fait
+        bad = [t for t in b.saved(p)["tasks"] if t.get("failed") or "session limit" in t.get("report", "")]
+        check(not bad, "%s : tâche close sur le refus : %s" % (p, bad))
+    until = read_json(os.path.join(b.state, "limite.json"))
+    early = [c for c in b.calls() if c.get("tour") == "debut" and until - 4 < c["t"] < until
+             and "gamma" not in c["cwd"]]
+    check(not early, "des tours sont repartis avant la réinitialisation : %s" % early)
+    after = [c for c in b.calls() if c.get("tour") == "debut" and c["t"] > until]
+    check(after and not [c for c in after if "gamma" in c["cwd"]], "Gamma est repartie, ou personne")
+    g = b.saved("Gamma")
+    check(g.get("state") == "paused" and not g.get("resumeOnLaunch"), "Gamma : %s" % g.get("state"))
+    return b, "Alpha et Beta en usagePause, puis finished après %.0f s (reprise %.0f s après la réinitialisation) ; " \
+        "Gamma reste paused" % (elapsed, min(c["t"] for c in after) - until)
+
+
+def scenario_j():
+    """Autorisations : chaque demande porte son projet, accepter l'une ne débloque pas l'autre."""
+    asking = {"delai_agent": 1, "autorisation": True}
+    b = Bench("j", Alpha=asking, Beta=asking)
+    ask = {"autorisations": "ask"}
+    b.start([launch("Alpha", reglages=ask), launch("Beta", reglages=ask),
+             {"attendre": "Alpha", "jusqua": "autorisation"}, {"attendre": "Beta", "jusqua": "autorisation"},
+             {"demandes": True}, {"autoriser": "Alpha"}, {"pause": 4}, {"demandes": True}, {"autoriser": "Beta"},
+             finished("Alpha"), finished("Beta"), {"fin": True}]).wait_exit()
+    shown = [line["demandes"] for line in b.lines() if "demandes" in line and "autoriser" not in line]
+    for p in ("Alpha", "Beta"):
+        check([r["commande"] for r in shown[0][p]] == ["echo depot-" + p.lower()],
+              "%s : demandes %s" % (p, shown[0][p]))
+    check(shown[1]["Alpha"] == [] and len(shown[1]["Beta"]) == 1, "après accord à Alpha : %s" % shown[1])
+    check(b.step("autoriser", "Alpha")["acceptees"] == 1 and b.step("autoriser", "Beta")["acceptees"] == 1,
+          "nombre d'accords")
+    asked = {c["demande"]: c["commande"] for c in b.calls() if "demande" in c}
+    replies = {asked[c["reponse_demande"]]: c for c in b.calls() if "reponse_demande" in c}
+    check(len(asked) == 2 and all(r["decision"] == "allow" for r in replies.values()) and len(replies) == 2,
+          "réponses : %s" % replies)
+    gap = replies["echo depot-beta"]["t"] - replies["echo depot-alpha"]["t"]
+    check(gap >= 3.5, "Beta débloquée %.1f s après Alpha" % gap)
+    both_finished(b)
+    return b, "Alpha « echo depot-alpha », Beta « echo depot-beta » ; après accord à Alpha, Beta attend encore " \
+        "(réponse %.1f s plus tard) ; %s" % (gap, states(b))
+
+
 def capture(target):
     b = Bench("capture", Alpha={"delai_agent": 40}, Beta={"delai_agent": 40})
     bmp = os.path.join(b.tmp, "deux.bmp")
@@ -360,7 +472,7 @@ def main():
         capture(args[1])
         return 0
     every = {"a": scenario_a, "b": scenario_b, "c": scenario_c, "d": scenario_d, "e": scenario_e,
-             "f": scenario_f, "g": scenario_g}
+             "f": scenario_f, "g": scenario_g, "h": scenario_h, "i": scenario_i, "j": scenario_j}
     failed = 0
     for key in args or every:
         try:

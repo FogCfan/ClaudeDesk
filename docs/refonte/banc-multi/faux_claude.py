@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # FAUX-CLAUDE-BANC : imite `claude -p` en stream-json avec des réponses écrites d'avance. Aucun réseau, aucun quota.
 # Le banc (banc.py) le copie dans un dossier temporaire sous le nom « claude ».
-# Comportement lu dans `banc.json` du dossier de travail : question, delai_cerveau, delai_agent.
+# Comportement lu dans `banc.json` du dossier de travail : question, delai_cerveau, delai_agent ; pour les agents :
+# fichier (écrit un vrai fichier dans son dossier), autorisation (le premier agent du dépôt en demande une),
+# limite = {"dans": s} (limite d'usage du compte, partagée par tous les processus, réinitialisée après s secondes).
 import json
 import os
 import queue
@@ -55,8 +57,33 @@ def brain_reply(memo, conf):
     return "@@ATTENDRE\n@@FIN"
 
 
+def repo_key():
+    # Dépôt du dossier de travail : les worktrees des agents (<dépôt>.agents/<agent>) comptent pour lui.
+    return os.getcwd().split(".agents" + os.sep)[0].strip("/").replace("/", "_")
+
+
 def done_file():
-    return os.path.join(STATE, "finis-" + os.getcwd().strip("/").replace("/", "_"))
+    return os.path.join(STATE, "finis-" + repo_key())
+
+
+def limit_until():
+    return read_json(os.path.join(STATE, "limite.json"), 0)
+
+
+def rate_limit():
+    now = int(time.time())
+    until = limit_until()
+    if now < until:
+        return {"rateLimitType": "five_hour", "status": "rejected", "utilization": 1.0, "resetsAt": until}
+    return {"rateLimitType": "five_hour", "status": "allowed", "utilization": 0.2, "resetsAt": now + 9000}
+
+
+def first_of_repo(what):
+    try:
+        os.close(os.open(os.path.join(STATE, what + "-" + repo_key()), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        return False
 
 
 def count_done():
@@ -98,6 +125,7 @@ def main():
 
     threading.Thread(target=reader, daemon=True).start()
     pending = []
+    answers = {}  # request_id -> réponse de l'application à une demande d'autorisation
 
     def control(msg):
         emit({"type": "control_response",
@@ -119,6 +147,8 @@ def main():
                 control(msg)
                 if msg.get("request", {}).get("subtype") == "interrupt":
                     return False
+            elif msg.get("type") == "control_response":
+                answers[msg.get("response", {}).get("request_id", "")] = msg["response"].get("response", {})
             else:
                 pending.append(msg)
         return True
@@ -145,9 +175,7 @@ def main():
             memo["brain"] = "@@TERMINE" in system + text
         conf = read_json("banc.json", {})
         emit({"type": "system", "subtype": "init", "session_id": sid, "tools": []})
-        emit({"type": "rate_limit_event",
-              "rate_limit_info": {"rateLimitType": "five_hour", "utilization": 0.2,
-                                  "resetsAt": int(time.time()) + 9000}})
+        emit({"type": "rate_limit_event", "rate_limit_info": rate_limit()})
         role = "cerveau" if memo["brain"] else "agent"
         log(tour="debut", role=role, session=sid)
         is_usage = text.strip() == "/usage"
@@ -157,12 +185,42 @@ def main():
             emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": sid})
             log(tour="interrompu", role=role, session=sid)
             continue
+        if not is_usage and role == "agent":
+            if conf.get("limite") and first_of_repo("vu"):
+                path = os.path.join(STATE, "limite.json")
+                if not os.path.exists(path):
+                    with open(path, "w") as f:
+                        json.dump(int(time.time() + conf["limite"].get("dans", 6)), f)
+            if conf.get("autorisation") and first_of_repo("demande"):
+                rid = "perm-" + uuid.uuid4().hex[:8]
+                command = "echo " + os.path.basename(repo_key().split("_")[-1])
+                emit({"type": "control_request", "request_id": rid,
+                      "request": {"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_" + rid,
+                                  "input": {"command": command}}})
+                log(demande=rid, commande=command, role=role, session=sid)
+                while rid not in answers:
+                    if not wait(0.1):
+                        break
+                log(reponse_demande=rid, decision=answers.get(rid, {}).get("behavior", ""), session=sid)
+        if not is_usage and time.time() < limit_until():
+            text = "You've hit your session limit · resets soon"
+            emit({"type": "rate_limit_event", "rate_limit_info": rate_limit()})
+            emit({"type": "assistant", "error": "rate_limit",
+                  "message": {"id": "msg_" + uuid.uuid4().hex[:12], "role": "assistant",
+                              "content": [{"type": "text", "text": text}]}})
+            emit({"type": "result", "subtype": "success", "is_error": True, "session_id": sid, "result": text})
+            log(tour="refuse", role=role, session=sid)
+            continue
         if is_usage:
-            reply = "Current session: 20% used"
+            reply = "Current session: %d%% used" % round(rate_limit()["utilization"] * 100)
         elif memo["brain"]:
             reply = brain_reply(memo, conf)
         else:
             reply = "Fait : la ligne est écrite."
+            if conf.get("fichier"):
+                name = "travail-%s-%s.txt" % (os.path.basename(repo_key().split("_")[-1]), os.path.basename(os.getcwd()))
+                with open(name, "a", encoding="utf-8") as f:
+                    f.write("écrit par la session %s\n" % sid)
             with open(done_file(), "a", encoding="utf-8") as f:
                 f.write(sid + "\n")
         if not is_usage:
