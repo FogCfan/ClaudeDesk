@@ -109,7 +109,8 @@ bool splitter(const char* id, bool horizontal, float* size, float minSize, float
 // Case à cocher dont le libellé passe à la ligne au lieu d'être coupé (panneaux étroits). `help` : infobulle.
 bool checkboxWrapped(const char* label, bool* v, const char* help = nullptr);
 // Rangée de boutons exclusifs (« Sombre | Clair | Crépuscule ») ; passe à la ligne si la place manque.
-bool segmented(const char* id, int* value, const char* const* labels, int count);
+bool segmented(const char* id, int* value, const char* const* labels, int count,
+               const int* badges = nullptr);  // badges : nombre en pastille après chaque libellé
 // Chemin raccourci pour l'affichage (« …\Documents\ClaudeDesk ») : les `keep` derniers éléments.
 std::string shortPath(const std::string& path, int keep = 2);
 // Ligne de mesure : libellé à gauche, valeur à droite (en gras), barre fine dessous, note grisée facultative.

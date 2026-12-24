@@ -452,9 +452,12 @@ private:
     void demoAuthorization();                  // --panel autorisation (captures)
     void dashReadSaved(bool wait = false);  // orchestrations enregistrées, relues en tâche de fond (`wait` : attendre)
     void dashFillSaved();                   // dashSaved_ d'après les valeurs connues
-    void drawDashOrchestration(const DashWork& w, bool detached);
+    void drawDashOrchestration(const DashWork& w, bool detached, bool actionsOnRow);
+    // Ouvrir, Interrompre, Pause, Reprendre : `conv` pour une discussion, `orch` pour un travail délégué.
+    void drawDashActions(const std::vector<RowAction>& actions, const std::string& conv, const std::string& orch,
+                         bool detached);
     void dashTalkState(const OpenConversation& oc, int& tone, const char*& icon, std::string& side);
-    void drawDashTalkInfo(OpenConversation& oc, int index, bool detached);
+    void drawDashTalkInfo(OpenConversation& oc, bool detached, bool actionsOnRow);
     void drawDashPermission(OpenConversation& oc, const DashRequest& r, bool inert);
     std::string feedTitle(const std::string& id);  // titre d'une discussion qui n'en a pas
     void drawActivityFeed();

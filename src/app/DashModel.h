@@ -79,6 +79,16 @@ std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversa
 // La notification (texte affiché) annonce-t-elle déjà cette demande ? Elle n'est alors pas répétée dans la page.
 bool announces(const std::string& text, const DashRequest& r);
 
+// --- Actions d'une ligne du tableau de bord ---
+
+enum class RowAction { Open, Interrupt, Pause, Resume };
+const char* rowActionLabel(RowAction a);
+// Boutons montrés sur la ligne sans la déplier ; vide : ligne sobre (terminée ou ancienne).
+// `active` : en cours ou en attente. Dépliée, la conversation a déjà son propre « Interrompre ».
+std::vector<RowAction> talkActions(bool active, bool busy, bool expanded);
+// `loaded` : orchestration en mémoire (sinon on ne peut que l'ouvrir) ; `running` : Orchestrator::running().
+std::vector<RowAction> workActions(bool active, bool loaded, bool running, claude::OrchState state);
+
 // --- Carte de publication ---
 
 enum class PublishChoice { Publish, PublishAnyway, Later, Retry, CopyLogin, CopyInstall, Close };

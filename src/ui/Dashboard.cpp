@@ -322,10 +322,37 @@ void App::dashTalkState(const OpenConversation& oc, int& tone, const char*& icon
         tone = 4, icon = "✗", side = "erreur";
 }
 
-// En tête d'une discussion dépliée : état, modèle, contexte, coût, avancement et « Ouvrir ».
-void App::drawDashTalkInfo(OpenConversation& oc, int index, bool detached) {
+void App::drawDashActions(const std::vector<RowAction>& actions, const std::string& conv, const std::string& orch,
+                          bool detached) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);  // lisibles sur le fond d'une ligne
+    for (size_t k = 0; k < actions.size(); ++k) {
+        if (k) ImGui::SameLine();
+        if (!ImGui::Button(rowActionLabel(actions[k]))) continue;
+        const int i = conv.empty() ? -1 : indexOfConversation(conv);
+        switch (actions[k]) {
+            case RowAction::Open:
+                if (detached) SDL_RaiseWindow(window_);
+                if (i >= 0) focusConversation(i);
+                else if (!conv.empty()) {
+                    if (openConversation(conv)) page_ = 0;
+                    else toast("Cette discussion ne peut pas être ouverte.", true);
+                } else orchShow(orch, false);
+                break;
+            case RowAction::Interrupt:
+                if (i >= 0) open_[i]->session->interrupt();
+                break;
+            case RowAction::Pause: orchPause(orch, "mise en pause depuis le tableau de bord"); break;
+            case RowAction::Resume:
+                if (const OrchVerdict v = orchResume(orch); !v.ok) toast(v.reason, true);
+                break;
+        }
+    }
+    ImGui::PopStyleVar();
+}
+
+// En tête d'une discussion dépliée : état, modèle, contexte, coût et avancement.
+void App::drawDashTalkInfo(OpenConversation& oc, bool detached, bool actionsOnRow) {
     auto& s = *oc.session;
-    const auto& pal = ui::palette();
     const CardState st = cardState(s);
     std::string info = !s.activeModel.empty() ? s.activeModel : s.config.model.empty() ? std::string("modèle par défaut") : s.config.model;
     if (s.stats.contextWindow > 0)
@@ -338,36 +365,24 @@ void App::drawDashTalkInfo(OpenConversation& oc, int index, bool detached) {
     ImGui::TextColored(stateColor(st), "%s", stateText(st));
     ImGui::SameLine();
     dimWrapped(info);
+    if (actionsOnRow) return;
     ui::sameLineIfFits(ui::buttonWidth("Ouvrir"));
-    if (ui::chip("Ouvrir", &pal.link)) {
-        if (detached) SDL_RaiseWindow(window_);
-        focusConversation(index);
-    }
+    drawDashActions({RowAction::Open}, s.localId, {}, detached);
 }
 
-void App::drawDashOrchestration(const DashWork& w, bool detached) {
+void App::drawDashOrchestration(const DashWork& w, bool detached, bool actionsOnRow) {
     const auto& pal = ui::palette();
     const std::string id = w.project;
     OrchSummary s;  // copie : les actions changent les orchestrations
     for (auto& it : orchList())
         if (it.id == id) s = it;
     dimWrapped(w.info);  // le titre et l'état sont sur la ligne dépliée
-    auto goPage = [&] {
-        if (detached) SDL_RaiseWindow(window_);
-        orchShow(id, false);
-    };
     claude::Orchestrator* e = orchEngine(id);
-    if (ui::chip("Ouvrir", &pal.link)) goPage();
+    if (!actionsOnRow)
+        drawDashActions(workActions(true, e, e && e->running(), e ? e->state : claude::OrchState::Idle), {}, id,
+                        detached);
     if (!e) return;
     const bool paused = e->state == claude::OrchState::Paused || e->state == claude::OrchState::UsagePause;
-    if (e->running() && e->state != claude::OrchState::WaitingHuman && !paused) {
-        ImGui::SameLine();
-        if (ui::chip("Pause", &pal.dim)) orchPause(id, "mise en pause depuis le tableau de bord");
-    } else if (paused) {
-        ImGui::SameLine();
-        if (ui::chip("Reprendre", &pal.link))
-            if (const OrchVerdict v = orchResume(id); !v.ok) toast(v.reason, true);
-    }
     e = orchEngine(id);  // la reprise a pu la relire du disque
     if (!e) return;
     dimWrapped("Budget : " + e->budgetLabel());

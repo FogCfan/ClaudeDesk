@@ -469,4 +469,28 @@ std::string delegateDefault(const std::vector<std::string>& wanted, const std::v
     return projects.empty() ? std::string() : projects.front();
 }
 
+const char* rowActionLabel(RowAction a) {
+    switch (a) {
+        case RowAction::Open: return "Ouvrir";
+        case RowAction::Interrupt: return "Interrompre";
+        case RowAction::Pause: return "Pause";
+        case RowAction::Resume: return "Reprendre";
+    }
+    return "";
+}
+
+std::vector<RowAction> talkActions(bool active, bool busy, bool expanded) {
+    if (!active) return {};
+    if (busy && !expanded) return {RowAction::Open, RowAction::Interrupt};
+    return {RowAction::Open};
+}
+
+std::vector<RowAction> workActions(bool active, bool loaded, bool running, claude::OrchState state) {
+    if (!active) return {};
+    if (loaded && (state == claude::OrchState::Paused || state == claude::OrchState::UsagePause))
+        return {RowAction::Open, RowAction::Resume};
+    if (loaded && running && state != claude::OrchState::WaitingHuman) return {RowAction::Open, RowAction::Pause};
+    return {RowAction::Open};
+}
+
 }  // namespace app

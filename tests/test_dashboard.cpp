@@ -621,3 +621,22 @@ TEST_CASE("tâches de fond : dernière ligne de la sortie") {
     CHECK(tail.line(file, 2.5) == "fin 3/60");
     std::filesystem::remove(file);
 }
+
+TEST_CASE("actions montrées sur une ligne selon son état") {
+    using app::RowAction;
+    using claude::OrchState;
+    const std::vector<RowAction> none, open{RowAction::Open}, stop{RowAction::Open, RowAction::Interrupt},
+        pause{RowAction::Open, RowAction::Pause}, resume{RowAction::Open, RowAction::Resume};
+
+    CHECK(app::talkActions(false, false, false) == none);  // terminée ou ancienne
+    CHECK(app::talkActions(true, true, false) == stop);
+    CHECK(app::talkActions(true, true, true) == open);  // dépliée : la conversation a son « Interrompre »
+    CHECK(app::talkActions(true, false, false) == open);  // en attente
+
+    CHECK(app::workActions(false, true, false, OrchState::Finished) == none);
+    CHECK(app::workActions(true, true, true, OrchState::Idle) == pause);
+    CHECK(app::workActions(true, true, false, OrchState::Paused) == resume);
+    CHECK(app::workActions(true, true, false, OrchState::UsagePause) == resume);
+    CHECK(app::workActions(true, true, true, OrchState::WaitingHuman) == open);
+    CHECK(app::workActions(true, false, false, OrchState::Idle) == open);  // pas en mémoire
+}

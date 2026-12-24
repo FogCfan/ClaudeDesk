@@ -234,7 +234,10 @@ void App::drawDashboard(bool detached) {
             const int page = page_;
             const bool ok = openConversation(it.conv, false);
             page_ = page;
-            if (!ok) return;
+            if (!ok) {
+                toast("Cette discussion ne peut pas être ouverte.", true);
+                return;
+            }
         }
         feed_.open = it.key;
         feed_.openY = -1;
@@ -308,10 +311,9 @@ void App::drawDashboard(bool detached) {
 
     // En-tête : filtres, recherche, projet, activité, « Confier »
     {
-        const std::string l1 = nPending ? "À traiter " + std::to_string(nPending) : "À traiter";
-        const std::string l2 = nRunning ? "En cours " + std::to_string(nRunning) : "En cours";
-        const char* labels[] = {"Tout", l1.c_str(), l2.c_str(), "Résultats"};
-        ui::segmented("##feedfilter", &feed_.filter, labels, 4);
+        const char* labels[] = {"Tout", "À traiter", "En cours", "Résultats"};
+        const int counts[] = {0, nPending, nRunning, 0};
+        ui::segmented("##feedfilter", &feed_.filter, labels, 4, counts);
         ui::sameLineIfFits(fs * 8);
         ImGui::SetNextItemWidth(std::min(fs * 12, ImGui::GetContentRegionAvail().x));
         ImGui::InputTextWithHint("##filter", "Filtrer…", &dashSearch_);
@@ -481,6 +483,20 @@ void App::drawDashboard(bool detached) {
         const float line = ImGui::GetTextLineHeight();
         const float h = (twoLines ? line * 2 + 2 : line) + fs * 0.8f;
         const ImVec2 p = ImGui::GetCursorScreenPos();
+        std::vector<RowAction> actions;
+        if (it->kind == Kind::Talk) {
+            const int i = indexOfConversation(it->conv);
+            actions = talkActions(it->tone == 1 || it->tone == 2,
+                                  i >= 0 && open_[i]->session->state == claude::SessionState::Busy, open);
+        } else if (it->kind == Kind::Work) {
+            const claude::Orchestrator* e = orchEngine(it->project);
+            actions = workActions(it->tone == 1 || it->tone == 2, e, e && e->running(),
+                                  e ? e->state : claude::OrchState::Idle);
+        }
+        float actionsW = 0;
+        for (RowAction a : actions)
+            actionsW += ui::buttonWidth(rowActionLabel(a)) + ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetNextItemAllowOverlap();  // les boutons posés sur la ligne prennent leurs clics
         if (ui::cardButton("##row", ImVec2(w, h))) activate(*it);
         if (it->kind == Kind::Older) {  // après un dépliage : « Plus anciens » remonte en haut de la liste, une fois
             ImGuiStorage* st = ImGui::GetStateStorage();
@@ -495,7 +511,7 @@ void App::drawDashboard(bool detached) {
             title = feedTitle(it->conv);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 q(p.x + w, p.y + h);
-        const bool hovered = ImGui::IsItemHovered();
+        const bool hovered = ImGui::IsItemHovered() || (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(p, q));
         dl->AddRectFilled(p, q, ImGui::GetColorU32(hovered ? ImGuiCol_HeaderHovered : ImGuiCol_FrameBg), 6);
         if (open || aimed) dl->AddRect(p, q, ui::col(pal.accent, aimed ? 1.0f : 0.8f), 6, 0, aimed ? 2.0f : 1.0f);
         const float x = p.x + fs * 0.6f, tx = x + fs * 1.3f;
@@ -504,13 +520,20 @@ void App::drawDashboard(bool detached) {
         const char* icon = it->kind == Kind::Older ? (feed_.older ? "▾" : "▸") : open ? "▾" : it->icon;
         dl->AddText(ImVec2(x, y), ui::col(iconColor, 1.0f), icon);
         std::string side = !it->side.empty() || it->kind == Kind::Older ? it->side : util::humanDate(it->time);
-        side = ui::fitText(side, w * 0.45f);
+        const float right = q.x - actionsW;  // les boutons gardent leur place, le titre se raccourcit d'abord
+        side = ui::fitText(side, (right - tx) * 0.45f);
         const float sideW = ImGui::CalcTextSize(side.c_str()).x;
-        dl->AddText(ImVec2(q.x - fs * 0.6f - sideW, y), ui::col(it->tone == 2 ? pal.warn : pal.dim, 1.0f), side.c_str());
+        dl->AddText(ImVec2(right - fs * 0.6f - sideW, y), ui::col(it->tone == 2 ? pal.warn : pal.dim, 1.0f), side.c_str());
         dl->AddText(ImVec2(tx, y), it->kind == Kind::Older ? ui::col(pal.dim, 1.0f) : ImGui::GetColorU32(ImGuiCol_Text),
-                    ui::fitText(title, q.x - tx - sideW - fs * 1.6f).c_str());
+                    ui::fitText(title, right - tx - sideW - fs * 1.6f).c_str());
         if (twoLines)
-            dl->AddText(ImVec2(tx, y + line + 2), ui::col(pal.dim, 1.0f), ui::fitText(it->detail, q.x - tx - fs * 0.6f).c_str());
+            dl->AddText(ImVec2(tx, y + line + 2), ui::col(pal.dim, 1.0f), ui::fitText(it->detail, right - tx - fs * 0.6f).c_str());
+        if (!actions.empty()) {
+            ImGui::SetCursorScreenPos(ImVec2(right, p.y + (h - ImGui::GetFrameHeight()) * 0.5f));
+            drawDashActions(actions, it->conv, it->kind == Kind::Work ? it->project : std::string(), detached);
+            ImGui::SetCursorScreenPos(p);  // la suite reprend sous la ligne
+            ImGui::Dummy(ImVec2(w, h));
+        }
 
         if (open && it->kind == Kind::Work) {
             ImGui::BeginChild("##open", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
@@ -528,7 +551,7 @@ void App::drawDashboard(bool detached) {
                     ImGui::Separator();
                 }
             }
-            drawDashOrchestration(it->work, detached);
+            drawDashOrchestration(it->work, detached, !actions.empty());
             ImGui::EndChild();
         } else if (open) {
             if (const int i = indexOfConversation(it->conv); i >= 0) {
@@ -536,7 +559,7 @@ void App::drawDashboard(bool detached) {
                 // Hauteur fixe : le texte qui arrive défile à l'intérieur, les lignes voisines ne bougent pas
                 ImGui::BeginChild("##open", ImVec2(0, std::max(fs * 16, listH - h - fs * 1.2f)),
                                   ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
-                drawDashTalkInfo(*open_[i], i, detached);
+                drawDashTalkInfo(*open_[i], detached, !actions.empty());
                 feedEmbed_ = true;
                 drawConversation(*open_[i]);
                 feedEmbed_ = false;

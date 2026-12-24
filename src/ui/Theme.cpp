@@ -590,18 +590,34 @@ bool checkboxWrapped(const char* label, bool* v, const char* help) {
     return changed;
 }
 
-bool segmented(const char* id, int* value, const char* const* labels, int count) {
+bool segmented(const char* id, int* value, const char* const* labels, int count, const int* badges) {
     bool changed = false;
     ImGui::PushID(id);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, ImGui::GetStyle().ItemSpacing.y));
     for (int i = 0; i < count; ++i) {
-        if (i > 0) sameLineIfFits(buttonWidth(labels[i]));
+        // Nombre en pastille après le libellé (rien à 0)
+        const std::string n = badges && badges[i] > 0 ? std::to_string(badges[i]) : std::string();
+        const float small = fontPx(ImGui::GetFontSize() * 0.85f), gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        const float nw = n.empty() ? 0 : ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0, n.c_str()).x;
+        const float pill = n.empty() ? 0 : std::max(small + 2, nw + small * 0.6f);
+        const float width = buttonWidth(labels[i]) + (n.empty() ? 0 : gap + pill);
+        if (i > 0) sameLineIfFits(width);
         bool sel = *value == i;
         if (sel) pushAccentButton();
         ImGui::PushID(i);
-        if (ImGui::Button(labels[i]) && !sel) {
+        if (!n.empty()) ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0, 0.5f));
+        if (ImGui::Button(labels[i], ImVec2(n.empty() ? 0 : width, 0)) && !sel) {
             *value = i;
             changed = true;
+        }
+        if (!n.empty()) {
+            ImGui::PopStyleVar();
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            const float x = b.x - ImGui::GetStyle().FramePadding.x - pill, h = small + 2, y = (a.y + b.y - h) * 0.5f;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(x + pill, y + h), ImGui::GetColorU32(ImGuiCol_Text, 0.16f), h * 0.5f);
+            dl->AddText(ImGui::GetFont(), small, ImVec2(x + (pill - nw) * 0.5f, y + 1), text, n.c_str());
         }
         ImGui::PopID();
         if (sel) popAccentButton();
