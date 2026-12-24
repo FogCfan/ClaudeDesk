@@ -105,10 +105,10 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
 ### Cinq pages : Cockpit, Tableau de bord, Orchestrateur, Designer, Comptes
 - **Cockpit** (Ctrl+1) : la page principale décrite ci-dessus.
 - **Tableau de bord** (Ctrl+2) : tout ce qui vous attend, sur une seule colonne. En haut, les nouvelles
-  « Depuis hier » (quand il y en a), les filtres « Tout / À traiter / En cours / Résultats », un filtre texte et
-  « Confier » (donner un objectif à une équipe d'agents). La première demande est ouverte et se règle sur place :
+  « Depuis hier » (quand il y en a), les filtres « Tout / À traiter / En cours / Résultats » et un filtre texte. La première demande est ouverte et se règle sur place :
   Alt+A (autoriser), Alt+R (refuser), « Passer » ou « Ouvrir ». Les travaux et les discussions sont des lignes à
-  déplier ; « Plus anciens » regroupe le reste. En bas, un champ « Demander | Déléguer ».
+  déplier ; « Plus anciens » regroupe le reste. En bas, un champ « Demander | Déléguer » : « Demander » choisit modèle, réflexion et mode d'une seule puce ;
+  « Déléguer » donne un objectif à une équipe d'agents, avec « Plus de réglages… » pour le formulaire complet.
 - **Fenêtre séparée** (Ctrl+Maj+D, ou menu Affichage) : le même tableau de bord dans sa propre fenêtre, avec en plus
   la jauge de la limite de 5 h (avec un abonnement), à poser sur un deuxième écran. Elle est rouverte au redémarrage.
 - **Orchestrateur** (Ctrl+3) : l'orchestrateur et son équipe (voir plus bas). Leurs travaux apparaissent aussi sur
@@ -118,7 +118,7 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
 
 ### Palette de commandes et mode simplifié
 - **Palette** (Ctrl+K, Cmd+K sous macOS) : tapez quelques lettres pour retrouver une commande, un projet ou une
-  discussion. Elle propose aussi de poser la question à Claude ou de confier le travail (texte prérempli, rien
+  discussion. Elle propose aussi de poser la question à Claude ou de déléguer le travail (texte prérempli, rien
   n'est envoyé sans vous).
 - **Mode simplifié** : un choix par écran, réponses numérotées, tout au clavier, grands caractères. Désactivé par
   défaut ; il s'active dans Configuration › Apparence, le menu Affichage ou la palette. Pour revenir : Accueil ›
@@ -460,7 +460,7 @@ src/
   app/         App (boucle SDL, actions), AppMenus, Settings
   ui/          ConversationView, PromptEditor, PermissionPanel, UsagePanel,
                ConfigPanel, WorkspacePanel, FeedPage (page 2, tableau de bord), Dashboard (fonctions communes),
-               RequestBar (ligne « À vous »), DelegateForm (« Confier »), CommandPalette (Ctrl+K),
+               RequestBar (ligne « À vous »), DelegateForm (« Déléguer »), CommandPalette (Ctrl+K),
                StepPage + StepFlows (mode simplifié), DesignerPanel, AccountsPanel,
                OrchestratorPanel (page 3 + AppOrchHost, l'adaptateur moteur ↔ conversations),
                Tutorial (bienvenue, visite, guide, projet exemple), Markdown, Theme, Anim

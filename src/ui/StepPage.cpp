@@ -273,7 +273,7 @@ void App::drawStepPage() {
         const std::string pending = !waiting ? std::string("rien n'attend")
                                     : std::to_string(waiting) + (waiting > 1 ? " demandes" : " demande");
         const std::vector<Choice> c{{1, "Discuter avec Claude"},
-                                    {2, "Confier un travail"},
+                                    {2, "Déléguer un travail"},
                                     {3, "Répondre · " + pending, {}, !waiting},
                                     {4, "Retrouver un résultat"},
                                     {5, "Régler"}};

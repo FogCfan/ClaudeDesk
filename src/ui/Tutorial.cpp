@@ -682,7 +682,7 @@ const std::vector<GuideSection>& guideSections() {
          "## L'orchestrateur : des agents qui avancent seuls\n\n"
          "### Le problème\n"
          "Sur un gros projet découpé en spécialités (build, tests, interface…), vous jouez le chef d'équipe : vous "
-         "donnez une tâche à une conversation, attendez, lisez son compte rendu, choisissez la suivante, la confiez "
+         "donnez une tâche à une conversation, attendez, lisez son compte rendu, choisissez la suivante, la déléguez "
          "à une autre conversation… L'**orchestrateur** fait ce travail de coordination à votre place.\n\n"
          "### Comment ça marche\n"
          "- Chaque **thème** du projet est un **agent** ; les **notes** du dossier décrivent son rôle.\n"

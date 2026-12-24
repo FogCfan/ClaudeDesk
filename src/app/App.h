@@ -366,16 +366,20 @@ private:
     bool hasProject();  // hors « Divers » : ce à quoi un travail délégué peut aller
     ws::Folder* feedProject();                // projet visé par le champ
     void drawFeedDelegate(bool detached);     // « Déléguer » : budget, contrôles et « Démarrer »
+    void drawFeedTeam(ws::Folder* f, bool detached);  // équipe du projet et « Plus de réglages… »
+    void closeDelegateForm();                 // sans démarrer : la saisie revient au champ
     void drawDelegateBudget();                // budget du brouillon (formulaire et fil)
-    void drawPermissionModeItems(OpenConversation& oc);  // PromptEditor.cpp
-    void drawBypassConfirm(OpenConversation& oc);
-    std::string pendingBypass_;               // conversation qui attend la confirmation « Tout autoriser »
+    // Puce « modèle, réflexion, mode » (PromptEditor.cpp) : celle de la discussion `oc`, sinon les choix de la prochaine.
+    void drawSettingsChip(OpenConversation* oc, NextChoices* next, bool beside);
+    void drawBypassConfirm(OpenConversation* oc, NextChoices* next);
+    std::string pendingBypass_;               // conversation ("+" : la prochaine) qui attend la confirmation « Tout autoriser »
     struct FeedState {
         int filter = 0, mode = 0;  // Tout · À traiter · En cours · Résultats ; Demander | Déléguer
         std::string project;       // chemin UTF-8, "" : tous
         std::string open;          // élément déplié (un seul)
-        std::string draft, model;
-        bool modelChosen = false, focus = false, scrollToOpen = false;
+        std::string draft;
+        NextChoices next;
+        bool focus = false, scrollToOpen = false;
         bool older = false;              // « Plus anciens » déplié
         float composerH = 120, openY = -1;
         std::vector<std::string> order;  // ordre des discussions, figé tant qu'un élément est déplié
@@ -393,6 +397,7 @@ private:
     void delegatePrepare();  // sans projet : « Préparer » (Designer)
     struct DelegateState {
         bool open = false, detached = false, appearing = false, combo = false;
+        bool fromField = false;  // ouvert par « Plus de réglages… » : la saisie revient au champ
         std::string project;  // chemin UTF-8, "" sans projet
         std::string error;    // refus du lancement, après le clic
         std::map<std::string, DelegateDraft> drafts;

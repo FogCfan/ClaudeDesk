@@ -1,3 +1,4 @@
+#include "claude/Models.h"
 #include "app/DashModel.h"
 #include "util/Paths.h"
 
@@ -492,5 +493,40 @@ std::vector<RowAction> workActions(bool active, bool loaded, bool running, claud
     if (loaded && running && state != claude::OrchState::WaitingHuman) return {RowAction::Open, RowAction::Pause};
     return {RowAction::Open};
 }
+
+void NextChoices::applyTo(claude::SessionConfig& c) const {
+    if (model) c.model = *model;
+    if (effort) c.effort = *effort;
+    if (mode) c.permissionMode = *mode;
+}
+
+std::string settingsChipLabel(const claude::SessionConfig& c) {
+    std::string label = c.model.empty() ? std::string("Modèle par défaut") : claude::modelDisplayName(c.model);
+    if (!c.effort.empty()) {
+        std::string effort = c.effort;
+        for (auto& e : claude::effortChoices())
+            if (e.value == c.effort) effort = util::toLower(e.label);
+        label += " · réflexion " + effort;
+    }
+    if (!c.permissionMode.empty() && c.permissionMode != "default") {
+        std::string mode = c.permissionMode;
+        for (auto& m : claude::permissionModeChoices())
+            if (m.value == c.permissionMode) mode = m.label;
+        label += (c.permissionMode == "bypassPermissions" ? " · ⚠ " : " · mode ") + util::toLower(mode);
+    }
+    return label;
+}
+
+void handToForm(DelegateDraft& d, const std::string& field) {
+    if (field.empty()) {  // champ vidé : une saisie antérieure ne revient pas
+        if (d.typed) d.objective.clear();
+        return;
+    }
+    d.objective = field;
+    d.typed = true;
+    d.suggest = false;
+}
+
+std::string takeFromForm(const DelegateDraft& d) { return d.typed ? d.objective : std::string(); }
 
 }  // namespace app

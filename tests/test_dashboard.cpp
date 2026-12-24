@@ -640,3 +640,49 @@ TEST_CASE("actions montrées sur une ligne selon son état") {
     CHECK(app::workActions(true, true, true, OrchState::WaitingHuman) == open);
     CHECK(app::workActions(true, false, false, OrchState::Idle) == open);  // pas en mémoire
 }
+
+TEST_CASE("tableau de bord : puce modèle, réflexion, mode") {
+    claude::SessionConfig c;
+    CHECK(app::settingsChipLabel(c) == "Modèle par défaut");
+    c.permissionMode = "default";
+    CHECK(app::settingsChipLabel(c) == "Modèle par défaut");
+    c.effort = "high";
+    c.permissionMode = "bypassPermissions";
+    const std::string label = app::settingsChipLabel(c);
+    CHECK(label.find(" · réflexion ") != std::string::npos);
+    CHECK(label.find(" · ⚠ ") != std::string::npos);
+}
+
+TEST_CASE("tableau de bord : choix appliqués à une nouvelle discussion") {
+    claude::SessionConfig defaults;
+    defaults.model = "sonnet";
+    defaults.effort = "low";
+    app::NextChoices next;
+    CHECK_FALSE(next.any());
+    claude::SessionConfig c = defaults;
+    next.applyTo(c);
+    CHECK(c.model == "sonnet");
+    CHECK(c.effort == "low");
+    next.model = "";  // « Par défaut » choisi exprès
+    next.mode = "plan";
+    CHECK(next.any());
+    next.applyTo(c);
+    CHECK(c.model.empty());
+    CHECK(c.effort == "low");
+    CHECK(c.permissionMode == "plan");
+    CHECK(defaults.model == "sonnet");
+}
+
+TEST_CASE("déléguer : la saisie passe du champ au formulaire et revient") {
+    app::DelegateDraft d;
+    app::handToForm(d, "Trier les photos");
+    CHECK(app::takeFromForm(d) == "Trier les photos");
+    d.objective = "Trier les photos par date";  // retouchée dans le formulaire
+    CHECK(app::takeFromForm(d) == "Trier les photos par date");
+    app::handToForm(d, "");  // champ vidé entre-temps
+    CHECK(app::takeFromForm(d).empty());
+    app::DelegateDraft last;
+    last.objective = "objectif du dernier lancement";
+    app::handToForm(last, "");
+    CHECK(app::takeFromForm(last).empty());  // jamais tapé : ne va pas dans le champ
+}

@@ -129,8 +129,8 @@ std::vector<Item> fallbacks(std::string_view query) {
     ask.detail = "nouvelle conversation préremplie, non envoyée";
     Item work;
     work.id = kDelegateId;
-    work.label = "Confier ce travail";
-    work.detail = "formulaire « Confier un travail » prérempli, non lancé";
+    work.label = "Déléguer ce travail";
+    work.detail = "formulaire « Déléguer un travail » prérempli, non lancé";
     return {ask, work};
 }
 

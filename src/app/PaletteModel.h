@@ -32,7 +32,7 @@ int score(const Item& item, std::string_view query);
 std::vector<int> rank(const std::vector<Item>& items, std::string_view query, const std::vector<std::string>& recent = {},
                       size_t emptyMax = 9, size_t max = 60);
 
-// Rien ne correspond à la saisie : de quoi en faire quelque chose (« Poser cette question », « Confier ce travail »).
+// Rien ne correspond à la saisie : de quoi en faire quelque chose (« Poser cette question », « Déléguer ce travail »).
 // Sans `run` : l'affichage le fournit. Vide si la saisie est vide.
 std::vector<Item> fallbacks(std::string_view query);
 inline constexpr const char* kAskId = "ask";

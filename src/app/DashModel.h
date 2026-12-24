@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "claude/ClaudeSession.h"
 #include "claude/OrchRuns.h"
 
 namespace app {
@@ -217,6 +218,19 @@ claude::OrchestratorSettings draftSettings(const claude::OrchestratorSettings& s
 void applyDraftBudget(claude::OrchestratorSettings& s, claude::BudgetChoice& choice, const DelegateDraft& d);
 // Projet proposé : le premier de `wanted` qui figure dans `projects`, sinon le premier projet ("" sans projet).
 std::string delegateDefault(const std::vector<std::string>& wanted, const std::vector<std::string>& projects);
+
+// Choix faits dans le champ « Demander » pour la prochaine discussion : ce qui n'est pas choisi garde le défaut.
+struct NextChoices {
+    std::optional<std::string> model, effort, mode;
+    bool any() const { return model || effort || mode; }
+    void applyTo(claude::SessionConfig& c) const;
+};
+// Puce « modèle, réflexion, mode » fermée : le modèle, puis ce qui n'est pas au réglage par défaut de Claude Code.
+std::string settingsChipLabel(const claude::SessionConfig& c);
+
+// « Plus de réglages… » : la saisie du champ passe au brouillon du formulaire, puis en revient à la fermeture.
+void handToForm(DelegateDraft& d, const std::string& field);
+std::string takeFromForm(const DelegateDraft& d);
 
 // Une ligne du journal d'une orchestration : tâche finie, échec, ou autre.
 enum class LogOutcome { None, Done, Failed };

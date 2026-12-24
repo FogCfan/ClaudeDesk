@@ -353,7 +353,7 @@ question du chef de projet.
 
 **Page « Tableau de bord »** (`App::drawDashboard`, `ui/FeedPage.cpp` ; fonctions communes dans `ui/Dashboard.cpp`) :
 une colonne centrée, aussi dans la fenêtre détachée. « Depuis … » (« Voir », « Masquer »), filtres « Tout · À traiter ·
-En cours · Résultats », recherche, projet, « Activité », « Confier » (formulaire), « Tout interrompre » ; puis les
+En cours · Résultats », recherche, projet, « Activité », « Tout interrompre » ; puis les
 demandes, les travaux délégués, les discussions et « Plus anciens » (travaux terminés ou au repos, discussions au-delà
 de 8 ou de 3 jours) ; en bas le champ « Demander | Déléguer ».
 - Une seule demande ouverte (celle que vise `DashQueue`), les autres sur deux lignes : clic ou Entrée les ouvre. Elle
@@ -363,7 +363,7 @@ de 8 ou de 3 jours) ; en bas le champ « Demander | Déléguer ».
 - Clavier : flèches, Entrée, Échap, pris à la navigation d'ImGui (`SetKeyOwner`) hors saisie et menus ; Tab la rend.
 - ⚠ Seule une discussion dépliée est tenue à sa place à l'écran : un travail déplié laisse voir les demandes en tête.
 - ⚠ `feedCard_` replie « Précisions » dans le formulaire du chef de projet ; les autres pages ne changent pas.
-- « Démarrer » passe par `delegateStart` (brouillon partagé avec « Confier » et la page Orchestrateur). Essai : `banc.py l`.
+- « Démarrer » passe par `delegateStart` (brouillon partagé avec le formulaire et la page Orchestrateur). Essai : `banc.py l`.
 - Notifications (page Tableau de bord et fenêtre détachée) : bande réservée entre la liste et le champ, trois au plus, les erreurs d'abord ; celle qui annonce une demande affichée dans la page est omise (elle reste dans « Activité »). Reconnaissance par le texte du journal (`announces`, `app/DashModel.cpp`, testé par `tests/test_dashboard.cpp`) : à suivre si ces textes changent. Ailleurs : en haut à droite.
 
 **Ligne « À vous »** (`ui/RequestBar.cpp`) : sous la barre de menus, hauteur fixe, sur toutes les pages sauf le tableau
@@ -372,7 +372,13 @@ ligne (autorisation, choix court unique) ou volet « Voir », par identifiant ; 
 de demande ; suppression ou envoi en ligne (`commandRisk`) : pas de bouton orange. Captures :
 `--panel a-vous[:voir|:clics]` (`clics` répond par événements ImGui et trace chaque clic sur la sortie d'erreur).
 
-**Formulaire « Déléguer »** (`ui/DelegateForm.cpp`, fenêtre modale « Confier » du tableau de bord) : projet, objectif, budget, puis
+**Champ du bas** : une seule puce « modèle, réflexion, mode » (`drawSettingsChip`, `ui/PromptEditor.cpp`, la même que sous
+une conversation). Sans discussion dépliée, les choix vont dans `feed_.next` (`NextChoices`, `app/DashModel`) et
+s'appliquent à la discussion créée par `feedSend`, sans toucher `defaultConfig`. « Déléguer » : budget, équipe et modèles
+du projet, « Modifier » (réglages de l'orchestrateur) et « Plus de réglages… » (la saisie passe au formulaire et revient
+s'il est fermé sans démarrer : `handToForm` / `takeFromForm`).
+
+**Formulaire « Déléguer »** (`ui/DelegateForm.cpp`, fenêtre modale du tableau de bord, ouverte par « Plus de réglages… » ou la palette) : projet, objectif, budget, puis
 `loadOrchestrator` et `orchestratorStart`. ⚠ Avant « Commencer », ne jamais appeler `loadOrchestrator` (il enregistre et
 archive les consignes préparées) : l'aperçu passe par `delegatePreview` (DashModel, lecture seule). La raison de blocage
 `launchBlock` sert aussi au bouton « Démarrer » de la page Orchestrateur. La saisie est gardée par projet pendant la
@@ -402,7 +408,7 @@ de ClaudeDesk n'y peut rien.
 
 `app/PaletteModel.{h,cpp}` (sans ImGui, testé) : entrées, recherche (sans accents ni majuscules, mots dans n'importe
 quel ordre, début de mot mieux classé, lettres oubliées à partir de trois tapées), entrées du champ vide (récentes de
-la session puis suggestions, 9 au plus), replis « Poser cette question » / « Confier ce travail » (préremplis, jamais
+la session puis suggestions, 9 au plus), replis « Poser cette question » / « Déléguer ce travail » (préremplis, jamais
 envoyés). `ui/CommandPalette.cpp` : contenu (`buildPaletteItems`, construit à l'ouverture seulement) et fenêtre modale.
 Chaque entrée appelle la fonction de l'application déjà utilisée par les menus ; une action impossible est grisée avec
 sa raison. Réglages d'orchestration : catalogue `OrchSettingsModel`, ouverts par le champ « Chercher un réglage ».

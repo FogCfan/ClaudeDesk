@@ -309,7 +309,7 @@ void App::drawDashboard(bool detached) {
         }
     }
 
-    // En-tête : filtres, recherche, projet, activité, « Confier »
+    // En-tête : filtres, recherche, projet, activité
     {
         const char* labels[] = {"Tout", "À traiter", "En cours", "Résultats"};
         const int counts[] = {0, nPending, nRunning, 0};
@@ -337,14 +337,6 @@ void App::drawDashboard(bool detached) {
             const char* activity = dashFeed_ ? "Fermer l'activité" : "Activité";
             ui::sameLineIfFits(ui::buttonWidth(activity));
             if (ui::chip(activity, &pal.dim)) dashFeed_ = !dashFeed_;
-        }
-        ui::sameLineIfFits(ui::buttonWidth("Confier"));
-        if (ui::chip("Confier")) openDelegateForm(detached, works);
-        if (ImGui::IsItemHovered()) {
-            std::string running;
-            for (auto& s : orchList())
-                if (s.active) running += (running.empty() ? "\nEn cours : " : ", ") + s.name;
-            ImGui::SetTooltip("Confier un objectif à une équipe d'agents%s", running.c_str());
         }
         bool busy = false;
         for (auto& oc : open_) busy |= oc->session->state == claude::SessionState::Busy;
@@ -696,40 +688,7 @@ void App::drawFeedComposer(bool detached) {
         }
     }
 
-    // Modèle : celui de la discussion visée, sinon celui de la prochaine
-    if (feed_.mode == 0) {
-        const std::string current = oc ? oc->session->config.model
-                                    : feed_.modelChosen ? feed_.model : settings_.defaultConfig.model;
-        const std::string name = current.empty() ? std::string("Modèle par défaut") : claude::modelDisplayName(current);
-        const std::string label = ui::fitText(name, fs * 12) + "  ▾###feedmodel";
-        ui::sameLineIfFits(ui::buttonWidth(label.c_str()));
-        if (ui::chip(label.c_str())) ImGui::OpenPopup("##feedmodelpop");
-        if (ImGui::BeginPopup("##feedmodelpop")) {
-            std::string chosen;
-            if (drawModelPickerItems(oc ? oc->session.get() : nullptr, current, chosen)) {
-                if (oc) oc->session->setModel(chosen);
-                else feed_.model = chosen, feed_.modelChosen = true;
-            }
-            ImGui::EndPopup();
-        }
-    }
-    if (oc) {  // mode d'autorisation de la discussion visée
-        std::string current = "par défaut";
-        for (auto& c : claude::permissionModeChoices())
-            if (c.value == oc->session->config.permissionMode) current = util::toLower(c.label);
-        const std::string label = ui::fitText("Autorisations : " + current, fs * 14) + "  ▾###feedperm";
-        ui::sameLineIfFits(ui::buttonWidth(label.c_str()));
-        if (ui::chip(label.c_str())) ImGui::OpenPopup("##feedpermpop");
-        if (ImGui::BeginPopup("##feedpermpop")) {
-            drawPermissionModeItems(*oc);
-            ImGui::EndPopup();
-        }
-        drawBypassConfirm(*oc);
-    }
-    if (oc && oc->session->state == claude::SessionState::Busy) {
-        ui::sameLineIfFits(ui::buttonWidth("Interrompre"));
-        if (ui::chip("Interrompre", &pal.warn)) oc->session->interrupt();
-    }
+    if (feed_.mode == 0) drawSettingsChip(oc, &feed_.next, true);  // de la discussion visée, sinon de la prochaine
 
     // Le champ et son unique bouton principal (« Déléguer » : le bouton est sous le budget)
     const bool talk = feed_.mode == 0;
@@ -805,7 +764,7 @@ ws::Folder* App::feedProject() {
 // donc ceux de la page Orchestrateur.
 void App::drawFeedDelegate(bool detached) {
     const auto& pal = ui::palette();
-    if (delegate_.open) return;  // le formulaire « Confier » est ouvert : le brouillon est à lui
+    if (delegate_.open) return;  // le formulaire complet est ouvert : le brouillon est à lui
     if (!hasProject()) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("Aucun projet : le Designer prépare d'abord le travail.");
@@ -859,8 +818,44 @@ void App::drawFeedDelegate(bool detached) {
         ui::sameLineIfFits(ui::buttonWidth("Ouvrir la page"));
         if (ui::chip("Ouvrir la page", &pal.link)) openProjectOrchestrator(f);
     }
+    drawFeedTeam(f, detached);
     if (go) feedSend(nullptr);
 }
+
+// Sous le budget : équipe et modèles du projet en une ligne, puis le formulaire complet.
+void App::drawFeedTeam(ws::Folder* f, bool detached) {
+    const auto& pal = ui::palette();
+    const claude::OrchestratorSettings& s = delegate_.preview.settings;
+    const size_t team = f->agents().size();
+    auto name = [](const std::string& m) { return m.empty() ? std::string("par défaut") : claude::modelDisplayName(m); };
+    const std::string summary = std::to_string(team) + (team > 1 ? " agents" : " agent") + " · orchestrateur " +
+                                name(s.brainModel) + " · agents " + name(s.defaultWorkerModel);
+    const float links = ui::buttonWidth("Modifier") + ui::buttonWidth("Plus de réglages…") +
+                        ImGui::GetStyle().ItemSpacing.x * 2;
+    ImGui::AlignTextToFramePadding();
+    const float room = ImGui::GetContentRegionAvail().x;
+    const float textRoom = room - links > ImGui::GetFontSize() * 12 ? room - links : room - ui::buttonWidth("Modifier") * 1.3f;
+    const std::string shown = ui::fitText(summary, textRoom);
+    ImGui::TextDisabled("%s", shown.c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", summary.c_str());
+    ui::sameLineIfFits(ui::buttonWidth("Modifier"));
+    if (ui::chip("Modifier", &pal.link) && orchLoad(delegate_.project)) {
+        orchSettingsTab_ = 2;
+        openOrchestratorPage(false);
+        if (detached) SDL_RaiseWindow(window_);
+    }
+    ui::sameLineIfFits(ui::buttonWidth("Plus de réglages…"));
+    if (ui::chip("Plus de réglages…")) {
+        const std::string path = delegate_.project;
+        openDelegateForm(detached, {});
+        delegate_.project = path;
+        delegate_.fromField = true;
+        handToForm(delegate_.drafts[path], feed_.draft);
+        feed_.draft.clear();
+        delegateRefresh();
+    }
+}
+
 
 void App::feedSend(OpenConversation* oc) {
     ws::Folder* folder = feedProject();
@@ -882,7 +877,7 @@ void App::feedSend(OpenConversation* oc) {
         oc = newConversation(folder ? folder : defaultFolder());
         page_ = page;
         if (!oc) return;
-        if (feed_.modelChosen) oc->session->config.model = feed_.model;
+        feed_.next.applyTo(oc->session->config);
     }
     if (!sendText(*oc, feed_.draft, {}, true)) return;
     feed_.draft.clear();

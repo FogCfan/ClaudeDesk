@@ -216,13 +216,13 @@ void App::drawStepReply(std::string& keys) {
     st.back();  // demande disparue
 }
 
-// Confier un travail : projet, objectif, récapitulatif.
+// Déléguer un travail : projet, objectif, récapitulatif.
 void App::drawStepGive(std::string& keys) {
     StepState& st = step_;
     ws::Folder* f = st.project.empty() ? nullptr : workspace_.findFolderByPath(util::pathFromUtf8(st.project));
 
     if (st.screen() == StepScreen::GiveProject) {
-        step::title(fontBold, "Confier dans quel projet ?");
+        step::title(fontBold, "Déléguer dans quel projet ?");
         std::vector<Choice> c;
         std::vector<std::string> paths;
         for (auto& p : workspace_.projects())

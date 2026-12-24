@@ -18,7 +18,7 @@ namespace app {
 
 namespace {
 
-const char* const kPopup = "Confier un travail###deleguer";
+const char* const kPopup = "Déléguer un travail###deleguer";
 
 ws::Folder* projectOf(ws::Folder* f) {
     while (f && !f->isProject) f = f->parent;
@@ -207,7 +207,7 @@ void App::openDelegateForm(bool detached, const std::vector<DashWork>& works) {
     delegate_.project = delegateDefault(wanted, projects);
     delegate_.open = delegate_.appearing = true;
     delegate_.detached = detached;
-    delegate_.combo = false;
+    delegate_.combo = delegate_.fromField = false;
     delegate_.error.clear();
     // Sans projet : la description déjà commencée dans le Designer n'est pas perdue.
     if (projects.empty()) {
@@ -215,6 +215,15 @@ void App::openDelegateForm(bool detached, const std::vector<DashWork>& works) {
         if (!d.typed) d.objective = designer_.req.description;
     }
     delegateRefresh();
+}
+
+void App::closeDelegateForm() {
+    delegate_.open = false;
+    if (!delegate_.fromField) return;
+    feed_.draft = takeFromForm(delegate_.drafts[delegate_.project]);
+    ws::Folder* shown = feedProject();  // `feed_.project` filtre aussi la liste : changé seulement s'il le faut
+    if (!shown || util::pathToUtf8(shown->path) != delegate_.project) feed_.project = delegate_.project;
+    feed_.seen.clear();
 }
 
 void App::delegateRefresh() {
@@ -268,6 +277,7 @@ void App::delegateStart() {
     delegate_.drafts.erase(delegate_.project);
     delegate_.open = false;
     dashReadSaved();
+    if (delegate_.fromField) feed_.mode = feed_.filter = 0;
     feed_.open = "orch:" + delegate_.project;
     dashFeed_ = false;
 }
@@ -351,6 +361,8 @@ void App::drawDelegateForm(bool detached) {
                 const std::string path = util::pathToUtf8(p->path);
                 ImGui::PushID(path.c_str());
                 if (ImGui::Selectable(p->name.c_str(), path == delegate_.project)) {
+                    if (delegate_.fromField)  // comme au champ : la saisie suit le projet choisi
+                        handToForm(delegate_.drafts[path], takeFromForm(delegate_.drafts[delegate_.project]));
                     delegate_.project = path;
                     delegate_.error.clear();
                     changed = true;
@@ -414,11 +426,11 @@ void App::drawDelegateForm(bool detached) {
     if (blocked) besideOrBelow(delegate_.block, pal.warn);
     else if (!delegate_.error.empty()) besideOrBelow(delegate_.error, pal.warn);
 
-    if (cancel) delegate_.open = false;
+    if (cancel) closeDelegateForm();
     else if ((go || chord) && !blocked) noProject ? delegatePrepare() : delegateStart();
     else if (settings) {
         if (orchLoad(delegate_.project)) {
-            delegate_.open = false;
+            closeDelegateForm();
             orchSettingsTab_ = 1;  // « Objectif et budget » ouvert
             openOrchestratorPage(false);
         }

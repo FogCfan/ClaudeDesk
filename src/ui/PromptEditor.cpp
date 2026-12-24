@@ -80,83 +80,26 @@ void App::drawQuickBar(OpenConversation& oc) {
         first = false;
     };
 
-    // Une seule puce pour modèle, effort et mode : fermée, elle nomme tout ce qui n'est pas au défaut.
     const float ctx = s.stats.contextWindow > 0 ? (float)s.stats.contextTokens / (float)s.stats.contextWindow : 0.0f;
-    {
-        const std::string model = s.config.model.empty() ? "Modèle par défaut" : claude::modelDisplayName(s.config.model);
-        std::string effort = "auto";
-        for (auto& c : claude::effortChoices())
-            if (c.value == s.config.effort && !s.config.effort.empty()) effort = util::toLower(c.label);
-        std::string mode = s.config.permissionMode;
-        for (auto& c : claude::permissionModeChoices())
-            if (c.value == s.config.permissionMode) mode = c.label;
-        const bool danger = s.config.permissionMode == "bypassPermissions";
-        const bool usable = modelUsable(s.config.model);
-        std::string label = model;
-        if (!s.config.effort.empty()) label += " · réflexion " + effort;
-        if (danger) label += " · ⚠ " + util::toLower(mode);
-        else if (!s.config.permissionMode.empty() && s.config.permissionMode != "default") label += " · mode " + util::toLower(mode);
-        const bool accounts = !hub_.book().accounts.empty();
-        if (accounts && sessionAccountLabel(s) != "Claude") label += " · " + sessionAccountLabel(s);
-        // Trop longue pour le panneau : raccourcie (le détail reste dans l'infobulle)
-        const float room = ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 3;
-        const std::string shown = ui::fitText(label, room);
-        next((shown + "  ▾").c_str());
-        if (ui::chip((shown + "  ▾###qsettings").c_str(), danger ? &pal.err : !usable ? &pal.warn : nullptr))
-            ImGui::OpenPopup("##qsettingspop");
-        if (optPanel_ == "puce" && ImGui::GetFrameCount() == 30) ImGui::OpenPopup("##qsettingspop");  // capture de test
+    first = false;
+    drawSettingsChip(&oc, nullptr, false);
+    if (optPanel_ == "puce" && ImGui::GetFrameCount() == 30)  // capture de test
+        ImGui::OpenPopup("##qsettingspop");
+    // Anneau de contexte à côté de la puce, seulement quand il commence à compter
+    if (ctx >= 0.6f) {
+        const float lh = ImGui::GetTextLineHeight();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::BeginGroup();
+        ui::miniRing(ctx, lh * 0.85f, "##ctxring");
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::TextColored(ctx > 0.7f ? pal.warn : pal.dim, "%d %%", (int)(ctx * 100 + 0.5f));
+        ImGui::EndGroup();
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s\nModèle, niveau de réflexion et mode d'autorisation%s", label.c_str(),
-                              usable ? "" : "\nCe modèle n'est pas inclus dans votre abonnement");
-        if (ImGui::BeginPopup("##qsettingspop")) {
-            if (ImGui::BeginMenu(("Modèle : " + (s.config.model.empty() ? std::string("par défaut") : model) + "###qmodel").c_str())) {
-                std::string chosen;
-                if (drawModelPickerItems(&s, s.config.model, chosen)) s.setModel(chosen);
-                ImGui::EndMenu();
-            }
-            if (ImGui::BeginMenu(("Réflexion : " + effort + "###qeffort").c_str())) {
-                for (auto& c : claude::effortChoices()) {
-                    if (ImGui::Selectable(c.label, c.value == s.config.effort)) {
-                        claude::SessionConfig cfg = s.config;
-                        cfg.effort = c.value;
-                        s.applyConfig(cfg);
-                    }
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("%s", c.help);
-                }
-                ImGui::TextDisabled("Le changer relance la session (historique conservé).");
-                ImGui::EndMenu();
-            }
-            if (ImGui::BeginMenu(("Mode : " + util::toLower(mode) + "###qmode").c_str())) {
-                drawPermissionModeItems(oc);
-                ImGui::EndMenu();
-            }
-            if (accounts) drawAccountMenu(oc);
-            if (s.stats.contextWindow > 0) {
-                ImGui::Separator();
-                ImGui::TextDisabled("Contexte : %d %% (%s / %s jetons)", (int)(ctx * 100 + 0.5f),
-                                    util::humanTokens(s.stats.contextTokens).c_str(),
-                                    util::humanTokens(s.stats.contextWindow).c_str());
-            }
-            ImGui::EndPopup();
-        }
-        // Anneau de contexte à côté de la puce, seulement quand il commence à compter
-        if (ctx >= 0.6f) {
-            const float lh = ImGui::GetTextLineHeight();
-            ImGui::SameLine();
-            ImGui::AlignTextToFramePadding();
-            ImGui::BeginGroup();
-            ui::miniRing(ctx, lh * 0.85f, "##ctxring");
-            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-            ImGui::TextColored(ctx > 0.7f ? pal.warn : pal.dim, "%d %%", (int)(ctx * 100 + 0.5f));
-            ImGui::EndGroup();
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Fenêtre de contexte : %s / %s jetons.\nTapez /compact pour la résumer.",
-                                  util::humanTokens(s.stats.contextTokens).c_str(),
-                                  util::humanTokens(s.stats.contextWindow).c_str());
-        }
+            ImGui::SetTooltip("Fenêtre de contexte : %s / %s jetons.\nTapez /compact pour la résumer.",
+                              util::humanTokens(s.stats.contextTokens).c_str(),
+                              util::humanTokens(s.stats.contextWindow).c_str());
     }
-    drawBypassConfirm(oc);
     // Joindre
     next("+ Joindre");
     if (ui::chip("+ Joindre", &pal.dim)) {
@@ -370,25 +313,91 @@ void App::drawSlashPopup(OpenConversation& oc, const std::string& prefix) {
     }
 }
 
-void App::drawPermissionModeItems(OpenConversation& oc) {
-    auto& s = *oc.session;
-    for (auto& c : claude::permissionModeChoices()) {
-        const bool bad = std::string(c.value) == "bypassPermissions";
-        if (bad) ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().err);
-        if (ImGui::Selectable(c.label, c.value == s.config.permissionMode)) {
-            if (bad && settings_.confirmBypass) pendingBypass_ = s.localId;
-            else s.setPermissionMode(c.value);
+// Une seule puce pour modèle, réflexion et mode : fermée, elle nomme tout ce qui n'est pas au défaut.
+void App::drawSettingsChip(OpenConversation* oc, NextChoices* next, bool beside) {
+    const auto& pal = ui::palette();
+    claude::ClaudeSession* s = oc ? oc->session.get() : nullptr;
+    claude::SessionConfig cfg = s ? s->config : settings_.defaultConfig;
+    if (!s) next->applyTo(cfg);
+    const std::string model = cfg.model.empty() ? "par défaut" : claude::modelDisplayName(cfg.model);
+    std::string effort = "auto";
+    for (auto& c : claude::effortChoices())
+        if (c.value == cfg.effort && !cfg.effort.empty()) effort = util::toLower(c.label);
+    std::string mode = cfg.permissionMode;
+    for (auto& c : claude::permissionModeChoices())
+        if (c.value == cfg.permissionMode) mode = c.label;
+    const bool danger = cfg.permissionMode == "bypassPermissions";
+    const bool usable = modelUsable(cfg.model);
+    const bool accounts = s && !hub_.book().accounts.empty();
+    std::string label = settingsChipLabel(cfg);
+    if (accounts && sessionAccountLabel(*s) != "Claude") label += " · " + sessionAccountLabel(*s);
+    // Trop longue pour la place restante : à la ligne, puis raccourcie (le détail reste dans l'infobulle)
+    if (beside) ui::sameLineIfFits(std::min(ui::buttonWidth((label + "  ▾").c_str()), ImGui::GetFontSize() * 14));
+    const std::string shown = ui::fitText(label, ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 3);
+    if (ui::chip((shown + "  ▾###qsettings").c_str(), danger ? &pal.err : !usable ? &pal.warn : nullptr))
+        ImGui::OpenPopup("##qsettingspop");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s\nModèle, niveau de réflexion et mode d'autorisation%s", label.c_str(),
+                          usable ? "" : "\nCe modèle n'est pas inclus dans votre abonnement");
+    if (ImGui::BeginPopup("##qsettingspop")) {
+        if (ImGui::BeginMenu(("Modèle : " + model + "###qmodel").c_str())) {
+            std::string chosen;
+            if (drawModelPickerItems(s, cfg.model, chosen)) {
+                if (s) s->setModel(chosen);
+                else next->model = chosen;
+            }
+            ImGui::EndMenu();
         }
-        if (bad) ImGui::PopStyleColor();
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", c.help);
+        if (ImGui::BeginMenu(("Réflexion : " + effort + "###qeffort").c_str())) {
+            for (auto& c : claude::effortChoices()) {
+                if (ImGui::Selectable(c.label, c.value == cfg.effort)) {
+                    if (s) {
+                        claude::SessionConfig changed = cfg;
+                        changed.effort = c.value;
+                        s->applyConfig(changed);
+                    } else next->effort = c.value;
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", c.help);
+            }
+            if (s) ImGui::TextDisabled("Le changer relance la session (historique conservé).");
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu(("Mode : " + util::toLower(mode) + "###qmode").c_str())) {
+            for (auto& c : claude::permissionModeChoices()) {
+                const bool bad = std::string(c.value) == "bypassPermissions";
+                if (bad) ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
+                if (ImGui::Selectable(c.label, c.value == cfg.permissionMode)) {
+                    if (bad && settings_.confirmBypass) pendingBypass_ = s ? s->localId : "+";
+                    else if (s) s->setPermissionMode(c.value);
+                    else next->mode = c.value;
+                }
+                if (bad) ImGui::PopStyleColor();
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", c.help);
+            }
+            ImGui::EndMenu();
+        }
+        if (accounts) drawAccountMenu(*oc);
+        if (s && s->stats.contextWindow > 0) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Contexte : %d %% (%s / %s jetons)",
+                                (int)(100.0 * s->stats.contextTokens / s->stats.contextWindow + 0.5),
+                                util::humanTokens(s->stats.contextTokens).c_str(),
+                                util::humanTokens(s->stats.contextWindow).c_str());
+        }
+        if (!s && next->any()) {
+            ImGui::Separator();
+            if (ImGui::Selectable("Revenir aux réglages par défaut")) *next = {};
+        }
+        ImGui::EndPopup();
     }
+    drawBypassConfirm(oc, next);
 }
 
-void App::drawBypassConfirm(OpenConversation& oc) {
+void App::drawBypassConfirm(OpenConversation* oc, NextChoices* next) {
     const auto& pal = ui::palette();
-    auto& s = *oc.session;
-    if (pendingBypass_ == s.localId) {
+    if (pendingBypass_ == (oc ? oc->session->localId : "+")) {
         ImGui::OpenPopup("Confirmer le mode « Tout autoriser »");
         pendingBypass_.clear();
     }
@@ -396,7 +405,8 @@ void App::drawBypassConfirm(OpenConversation& oc) {
         ImGui::TextColored(pal.err, "Claude pourra exécuter n'importe quelle commande et modifier n'importe quel fichier");
         ImGui::TextColored(pal.err, "sans vous demander. À réserver aux environnements jetables.");
         if (ImGui::Button("Activer quand même")) {
-            s.setPermissionMode("bypassPermissions");
+            if (oc) oc->session->setPermissionMode("bypassPermissions");
+            else next->mode = "bypassPermissions";
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

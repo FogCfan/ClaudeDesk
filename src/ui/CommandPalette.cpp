@@ -194,8 +194,8 @@ void App::buildPaletteItems() {
              newConversation(nullptr);
              page_ = 0;
          }), "Ctrl+N", "discussion question chat", 90);
-    with(add(Kind::Action, "delegate", "Confier un travail", [this] { paletteDelegate({}); }), "",
-         "déléguer délégation objectif agents lancer orchestration", 89);
+    with(add(Kind::Action, "delegate", "Déléguer un travail", [this] { paletteDelegate({}); }), "",
+         "confier délégation objectif agents lancer orchestration", 89);
     with(add(Kind::Action, "newProject", "Nouveau projet…", [this] { openNewProject_ = true; }), "", "créer dossier");
     with(add(Kind::Action, "import", "Importer…", [this] { openImport(); }), "", "reprendre claude.ai terminal archive zip");
     with(add(Kind::Action, "saveAll", "Tout enregistrer", [this] {
