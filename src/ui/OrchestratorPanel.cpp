@@ -4110,16 +4110,17 @@ void App::drawOrchestratorPage() {
             ImGui::EndTabItem();
         }
         if (settings_.artifactPreviews) {
-            orchestratorArtifacts();
-            const int n = orchArtifactCount();
+            refreshOrchResults();
+            const int n = orchResults_.toSee;
             std::string results = (n ? "Résultats (" + std::to_string(n) + ")" : std::string("Résultats")) + "###results";
-            if (ImGui::BeginTabItem(results.c_str(), nullptr, tabFlags(optPanel_ == "orchestrator:resultats" && now_ < optAfter_ - 1))) {
+            if (ImGui::BeginTabItem(results.c_str(), nullptr, tabFlags(orchOpenResults_ || (optPanel_ == "orchestrator:resultats" && now_ < optAfter_ - 1)))) {
                 ImGui::BeginChild("##resultsscroll");
                 drawOrchestratorArtifacts();
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }
         }
+        orchOpenResults_ = false;
         if (withDiscussion && talk && ImGui::BeginTabItem("Discussion", nullptr, tabFlags(showDisc))) {
             drawOrchestratorDiscussion();
             ImGui::EndTabItem();

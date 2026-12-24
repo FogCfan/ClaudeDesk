@@ -402,7 +402,8 @@ void App::drawConversation(OpenConversation& oc, bool reading) {
         bool busy = s.state == claude::SessionState::Busy || s.state == claude::SessionState::Starting;
         const char* searchLabel = oc.showSearch ? "Rechercher ×###search" : "Rechercher###search";
         const char* moreLabel = recapRunning ? "Résumé…###convmore" : restarting ? "↻ Repart…###convmore" : "…###convmore";
-        const int results = settings_.artifactPreviews ? (int)conversationArtifacts(oc).size() : 0;
+        const bool orchResults = settings_.artifactPreviews && orchResultsFor(s.localId);  // « À voir » seulement
+        const int results = !settings_.artifactPreviews ? 0 : orchResults ? orchResults_.toSee : (int)conversationArtifacts(oc).size();
         const std::string resultsLabel = "Résultats (" + std::to_string(results) + ")###results";
         float sp = ImGui::GetStyle().ItemSpacing.x * 0.5f;
         float bw = ui::buttonWidth(searchLabel) + ui::buttonWidth(moreLabel) + sp +
@@ -426,7 +427,10 @@ void App::drawConversation(OpenConversation& oc, bool reading) {
         }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp, ImGui::GetStyle().ItemSpacing.y));
         if (results) {
-            if (ui::chip(resultsLabel.c_str(), &pal2.link)) galleryConv_ = galleryConv_ == s.localId ? std::string() : s.localId;
+            if (ui::chip(resultsLabel.c_str(), &pal2.link)) {
+                if (orchResults) openOrchResults();
+                else galleryConv_ = galleryConv_ == s.localId ? std::string() : s.localId;
+            }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Images, documents et pages produits dans cette conversation");
             ImGui::SameLine();
         }

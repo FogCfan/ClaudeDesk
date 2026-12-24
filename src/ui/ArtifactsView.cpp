@@ -3,14 +3,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 
 #include <SDL3/SDL_timer.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 
 #include "app/App.h"
+#include "claude/TaskHistory.h"
 #include "ui/Anim.h"
 #include "ui/Icons.h"
+#include "ui/NarrowFit.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -23,6 +26,26 @@ using claude::Entry;
 using claude::EntryKind;
 
 namespace {
+
+// Copies de travail des agents isolés : <dépôt>.agents/<agent>.
+std::vector<std::string> agentCopies(const std::string& cwd) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(util::pathFromUtf8(cwd + ".agents"), ec), end; !ec && it != end && out.size() < 20;
+         it.increment(ec)) {
+        std::error_code e2;
+        if (it->is_directory(e2)) out.push_back(util::pathToUtf8(it->path()));
+    }
+    return out;
+}
+
+std::string dateTime(int64_t t) {
+    if (t <= 0) return {};
+    const std::time_t tt = (std::time_t)t;
+    char b[32] = "";
+    if (const std::tm* tm = std::localtime(&tt)) std::strftime(b, sizeof b, "%d/%m %H:%M", tm);
+    return b;
+}
 
 std::string fileName(const std::string& path) { return util::pathToUtf8(util::pathFromUtf8(path).filename()); }
 
@@ -177,14 +200,7 @@ claude::ArtifactContext App::artifactContext(const OpenConversation& oc) {
     c.reports = isOrchBrain(oc.session->localId);
     if (!c.reports)
         if (auto [f, m] = workspace_.findConversation(oc.session->localId); f && m) c.reports = isBrainConversation(f, *m);
-    if (c.reports) {  // agents isolés : leurs fichiers sont dans <dépôt>.agents/<agent>
-        std::error_code ec;
-        fs::path root = util::pathFromUtf8(c.cwd + ".agents");
-        for (fs::directory_iterator it(root, ec), end; !ec && it != end && c.extraDirs.size() < 20; it.increment(ec)) {
-            std::error_code e2;
-            if (it->is_directory(e2)) c.extraDirs.push_back(util::pathToUtf8(it->path()));
-        }
-    }
+    if (c.reports) c.extraDirs = agentCopies(c.cwd);  // agents isolés : leurs fichiers sont là
     return c;
 }
 
@@ -310,8 +326,9 @@ void App::drawArtifactTile(const std::vector<Artifact>& list, int index, float w
     if (hovered) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-            ImGui::SetTooltip("%s\n%s · %s\nClic : agrandir · clic droit : ouvrir, enregistrer…", a.capture ? name.c_str() : a.path.c_str(),
-                              claude::artifactKindLabel(a.kind), sizeText(a.size).c_str());
+            ImGui::SetTooltip("%s\n%s · %s%s%s\nClic : agrandir · clic droit : ouvrir, enregistrer…", a.capture ? name.c_str() : a.path.c_str(),
+                              claude::artifactKindLabel(a.kind), sizeText(a.size).c_str(), tileSorted_ ? "\n" : "",
+                              tileSorted_ ? (*tileSorted_)[(size_t)index].reason.c_str() : "");
     }
     if (ImGui::IsRectVisible(p0, p1)) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -367,6 +384,16 @@ void App::drawArtifactTile(const std::vector<Artifact>& list, int index, float w
     }
     if (ImGui::BeginPopup("##artctx")) {
         if (ImGui::MenuItem("Agrandir")) openArtifact(list, index, convId);
+        if (tileSorted_) {
+            const claude::SortedArtifact& s = (*tileSorted_)[(size_t)index];
+            const bool kept = s.reason == "gardé par vous", hidden = s.reason == "masqué par vous";
+            auto choose = [&](claude::ArtifactChoice choice) { tileChoiceKey_ = s.key, tileChoice_ = choice; };
+            ImGui::Separator();
+            if (ImGui::MenuItem("Garder dans À voir", nullptr, kept)) choose(claude::ArtifactChoice::Kept);
+            if (ImGui::MenuItem("Ranger dans les fichiers de travail", nullptr, hidden)) choose(claude::ArtifactChoice::Hidden);
+            if ((kept || hidden) && ImGui::MenuItem("Tri automatique")) choose(claude::ArtifactChoice::None);
+            ImGui::Separator();
+        }
         drawArtifactMenu(a, convId);
         ImGui::EndPopup();
     }
@@ -392,19 +419,34 @@ void App::drawTurnArtifacts(OpenConversation& oc, int first, int last, float wid
     if (!settings_.artifactPreviews || !oc.search.empty() || last < first) return;
     const std::vector<Artifact>& items = turnArtifacts(oc, first, last);
     if (items.empty()) return;
+    TurnArtifacts& t = oc.turnArtifacts[first];
+    int count = (int)items.size();
+    const bool orch = t.reports && orchResultsFor(oc.session->localId);
+    if (orch) {  // discussion d'orchestration : seuls les résultats « À voir » comptent
+        // Tour fini : compté une fois (la ligne ne doit pas apparaître plus haut ensuite), puis à chaque choix.
+        if (!t.final || t.toSee < 0 || t.toSeeRev != orchChoicesRev_) {
+            t.toSee = 0;
+            for (const Artifact& a : items)
+                t.toSee += (int)orchResults_.toSeeKeys.count(util::toLower(claude::artifactKey(a.path, orchResults_.in.project)));
+            t.toSeeRev = orchChoicesRev_;
+        }
+        count = t.toSee;
+        if (count == 0) return;
+    }
     const auto& pal = ui::palette();
     const float fs = ImGui::GetFontSize();
     ImGui::PushID(first);
     ImGui::PushID("##results");
     ImGui::Dummy(ImVec2(0, 2));
     ImGui::Indent(4);
-    const int count = (int)items.size();
-    const TurnArtifacts& t = oc.turnArtifacts[first];
     constexpr int kMax = 6;
     if (!t.final || t.reports) {
         // Tour en cours, ou discussion d'orchestration : une ligne de hauteur fixe, les vignettes sont dans la galerie.
         const std::string label = std::to_string(count) + (count > 1 ? " résultats" : " résultat");
-        if (ui::chip(label.c_str(), &pal.link)) galleryConv_ = oc.session->localId;
+        if (ui::chip(label.c_str(), &pal.link)) {
+            if (orch) openOrchResults();
+            else galleryConv_ = oc.session->localId;
+        }
     } else if (count == 1) {
         // Un seul résultat : en grand. Taille fixe, pour que rien ne bouge quand l'aperçu arrive.
         const bool pic = claude::artifactHasPicture(items[0].kind);
@@ -886,86 +928,177 @@ void App::drawArtifactGallery() {
     if (!stay) galleryConv_.clear();
 }
 
-const std::vector<App::ArtifactGroup>& App::orchestratorArtifacts() {
+void App::refreshOrchResults() {
     // Lecture en arrière-plan terminée ?
     if (fileArtifactsJob_.valid() && fileArtifactsJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         fileArtifacts_[fileArtifactsJobId_] = {fileArtifactsJobStamp_, fileArtifactsJob_.get()};
-        orchArtifactsAt_ = -1e9;
+        orchResults_.at = -1e9;
     }
-    if (now_ - orchArtifactsAt_ < 2.0 && orchArtifactsProject_ == orchProject_) return orchArtifacts_;
-    orchArtifactsAt_ = now_;
-    orchArtifactsProject_ = orchProject_;
-    orchArtifacts_.clear();
+    OrchResults& r = orchResults_;
+    if (now_ - r.at < 2.0 && r.project == orchProject_) return;
     ws::Folder* proj = orchProjectFolder();
-    if (!proj) return orchArtifacts_;
-    std::set<std::string> seen;
-    auto addConv = [&](ArtifactGroup& g, ws::Folder* f, const ws::ConversationMeta& m) {
-        const std::vector<Artifact>* items = nullptr;
-        for (auto& oc : open_)
-            if (oc->session->localId == m.id) items = &conversationArtifacts(*oc);
-        if (!items) {
-            FileArtifacts& fa = fileArtifacts_[m.id];
-            if (fa.updated != m.updated && !fileArtifactsJob_.valid()) {
-                fileArtifactsJobId_ = m.id;
-                fileArtifactsJobStamp_ = m.updated;
-                fileArtifactsJob_ = std::async(std::launch::async, claude::artifactsOfFile, util::pathToUtf8(m.file), isBrainConversation(f, m));
-            }
-            items = &fa.items;
-        }
-        for (auto& a : *items)
-            if (seen.insert(a.path).second) g.items.push_back(a);
-        if (g.convId.empty() && !items->empty()) g.convId = m.id;
-    };
-    auto finish = [&](ArtifactGroup& g) {
-        if (g.items.empty()) return;
-        std::stable_sort(g.items.begin(), g.items.end(), [](const Artifact& a, const Artifact& b) { return a.mtime > b.mtime; });
-        orchArtifacts_.push_back(std::move(g));
-    };
-    for (ws::Folder* ch : proj->agents()) {
-        ArtifactGroup g;
-        g.title = ch->name;
-        for (auto& m : ch->conversations) addConv(g, ch, m);
-        finish(g);
+    if (r.project != orchProject_) {
+        r = {};
+        r.project = orchProject_;
+        if (proj) r.in.choices = loadResultChoices(proj->path / kResultChoicesFile);
+        ++orchChoicesRev_;
     }
-    // Discussion de l'orchestrateur : ce que ses agents n'ont pas déjà.
-    ArtifactGroup brain;
-    brain.title = "Orchestrateur";
+    r.at = now_;
+    if (!proj) return;
+    r.in.project = proj->effectiveCwd();
+
+    struct Source {
+        std::string agent;
+        const std::vector<Artifact>* files;
+        const OpenConversation* open;
+        const std::vector<std::string>* replies;
+    };
+    std::vector<Source> sources;
+    std::string sig = std::to_string(orchChoicesRev_) + "/" + std::to_string(claude::taskHistoryRevision());
+    auto addConv = [&](ws::Folder* f, const ws::ConversationMeta& m, const std::string& agent) {
+        const bool brain = isBrainConversation(f, m);
+        for (auto& oc : open_)
+            if (oc->session->localId == m.id) {
+                sources.push_back({agent, &conversationArtifacts(*oc), brain ? oc.get() : nullptr, nullptr});
+                sig += "|" + m.id + ":" + std::to_string(oc->allArtifactsAt) + ":" + std::to_string(oc->session->entries.size());
+                return;
+            }
+        FileArtifacts& fa = fileArtifacts_[m.id];
+        if (fa.updated != m.updated && !fileArtifactsJob_.valid()) {
+            fileArtifactsJobId_ = m.id;
+            fileArtifactsJobStamp_ = m.updated;
+            fileArtifactsJob_ = std::async(std::launch::async, readConversationResults, util::pathToUtf8(m.file), brain,
+                                           brain ? agentCopies(r.in.project) : std::vector<std::string>{});
+        }
+        sources.push_back({agent, &fa.data.files, nullptr, &fa.data.replies});
+        sig += "|" + m.id + ":" + std::to_string(fa.updated);
+    };
+    for (ws::Folder* ch : proj->agents())
+        for (auto& m : ch->conversations) addConv(ch, m, ch->name);
+    r.brainIds.clear();
+    r.convId.clear();
     for (auto& m : proj->conversations)
-        if (isBrainConversation(proj, m)) addConv(brain, proj, m);
-    finish(brain);
-    return orchArtifacts_;
+        if (isBrainConversation(proj, m)) {
+            r.brainIds.insert(m.id);
+            r.convId = m.id;
+            addConv(proj, m, {});
+        }
+    if (sig == r.sig) return;  // rien de neuf : ni relecture ni tri
+    r.sig = sig;
+
+    if (const uint64_t rev = claude::taskHistoryRevision() + 1; rev != r.tasksRev) {
+        r.tasksRev = rev;
+        r.tasks = claude::readTaskHistory(proj->path / claude::kTaskHistoryFile);
+    }
+    std::vector<Artifact> files;
+    r.in.replies.clear();
+    for (const Source& src : sources) {
+        for (Artifact a : *src.files) {
+            a.agent = src.agent;
+            files.push_back(std::move(a));
+        }
+        if (src.open) addUserReplies(src.open->session->entries, r.in.replies);
+        if (src.replies) r.in.replies.insert(r.in.replies.end(), src.replies->begin(), src.replies->end());
+    }
+    r.sorted = claude::sortArtifacts(files, r.in);
+    r.history = claude::artifactHistory(r.sorted, r.tasks, r.in);
+    r.toSeeKeys.clear();
+    for (const claude::SortedArtifact& s : r.sorted)
+        if (s.toSee) r.toSeeKeys.insert(util::toLower(s.key));
+    r.toSee = (int)r.toSeeKeys.size();
 }
 
-int App::orchArtifactCount() const {
-    int n = 0;
-    for (auto& g : orchArtifacts_) n += (int)g.items.size();
-    return n;
+bool App::orchResultsFor(const std::string& convId) {
+    refreshOrchResults();
+    return orchResults_.brainIds.count(convId) > 0;
+}
+
+void App::openOrchResults() {
+    orchOpenResults_ = true;
+    openOrchestratorPage();
 }
 
 void App::drawOrchestratorArtifacts() {
-    const std::vector<ArtifactGroup> groups = orchestratorArtifacts();  // copie : la liste peut être refaite par un clic
-    if (groups.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
-        ImGui::TextWrapped("Les images, documents, tableaux et pages produits par les agents apparaîtront ici.");
+    refreshOrchResults();
+    OrchResults& r = orchResults_;
+    const auto& pal = ui::palette();
+    auto note = [&](const char* text) {
+        ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
+        ImGui::TextWrapped("%s", text);
         ImGui::PopStyleColor();
+    };
+    if (r.sorted.empty()) {
+        note("Les images, documents, tableaux et pages produits par les agents apparaîtront ici.");
         return;
     }
+    static constexpr const char* kViews[] = {"À voir", "Historique"};
+    ui::segmented("##view", &orchArtifactsView_, kViews, 2);
     ui::segmented("##family", &orchArtifactsFilter_, kFamilies, 5);
-    bool any = false;
-    for (auto& g : groups) {
-        std::vector<Artifact> list = filtered(g.items, orchArtifactsFilter_);
-        if (list.empty()) continue;
-        any = true;
-        ImGui::PushID(g.title.c_str());
-        ImGui::SeparatorText((g.title + "  (" + std::to_string(list.size()) + ")").c_str());
-        ImGuiStorage* st = ImGui::GetStateStorage();
-        const ImGuiID id = ImGui::GetID("##all");
-        const bool all = st->GetBool(id, false);
-        drawArtifactGrid(list, g.convId, all ? 0 : 6);
-        if (list.size() > 6 && ui::chip(all ? "Réduire" : "Tout voir", &ui::palette().link)) st->SetBool(id, !all);
-        ImGui::PopID();
+    ImGui::Spacing();
+
+    auto keep = [&](const std::vector<claude::SortedArtifact>& v) {
+        std::vector<claude::SortedArtifact> out;
+        for (auto& s : v)
+            if (inFamily(s.file.kind, orchArtifactsFilter_)) out.push_back(s);
+        return out;
+    };
+    auto grid = [&](const std::vector<claude::SortedArtifact>& v) {
+        std::vector<Artifact> list;
+        for (auto& s : v) list.push_back(s.file);
+        tileSorted_ = &v;
+        drawArtifactGrid(list, r.convId);
+        tileSorted_ = nullptr;
+    };
+    auto workNode = [&](const std::vector<claude::SortedArtifact>& work) {
+        if (work.empty()) return;
+        ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
+        const bool open = ui::fitTreeNode(("Fichiers de travail · " + std::to_string(work.size()) + "###work").c_str());
+        ImGui::PopStyleColor();
+        if (open) {
+            grid(work);
+            ImGui::TreePop();
+        }
+    };
+
+    if (orchArtifactsView_ == 0) {
+        std::vector<claude::SortedArtifact> see, work;
+        for (auto& s : keep(r.sorted)) (s.toSee ? see : work).push_back(s);
+        if (!see.empty()) grid(see);
+        else if (!work.empty()) note("Rien à voir pour l'instant : seulement des fichiers de travail.");
+        else note("Rien de ce type.");
+        workNode(work);
+    } else {
+        int shown = 0;
+        for (const claude::ArtifactHistoryGroup& g : r.history) {
+            const auto see = keep(g.toSee), work = keep(g.work);
+            if (see.empty() && work.empty()) continue;
+            ImGui::PushID((g.title + "|" + g.agent + "|" + std::to_string(g.task ? g.time : 0)).c_str());
+            ImGui::SetNextItemOpen(shown++ < 3, ImGuiCond_Once);  // les blocs récents sont ouverts
+            const bool open = ui::fitTreeNode((g.title + "###block").c_str());
+            if (g.task) {
+                ImGui::Indent();
+                const std::string when = dateTime(g.time);
+                ImGui::TextColored(pal.dim, "%s", ui::fitText(g.agent + (when.empty() ? "" : " · " + when), ImGui::GetContentRegionAvail().x).c_str());
+                ImGui::Unindent();
+            }
+            if (open) {
+                if (!see.empty()) grid(see);
+                workNode(work);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        if (shown == 0) note("Rien de ce type.");
     }
-    if (!any) ImGui::TextDisabled("Rien de ce type.");
+
+    if (!tileChoiceKey_.empty()) {  // choix au clic droit : enregistré tout de suite
+        claude::setArtifactChoice(r.in.choices, tileChoiceKey_, tileChoice_);
+        tileChoiceKey_.clear();
+        if (ws::Folder* proj = orchProjectFolder(); proj && !saveResultChoices(proj->path / kResultChoicesFile, r.in.choices))
+            toast("Choix non enregistré.", true);
+        ++orchChoicesRev_;
+        r.at = -1e9;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

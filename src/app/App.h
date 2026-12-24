@@ -18,6 +18,7 @@
 #include "app/PaletteModel.h"
 #include "app/Settings.h"
 #include "app/VersionSwitch.h"
+#include "app/OrchResults.h"
 #include "claude/Artifacts.h"
 #include "claude/Auth.h"
 #include "claude/ChildEnv.h"
@@ -112,6 +113,8 @@ struct TurnArtifacts {
     double at = -1e9;
     bool final = false;    // relevé après la fin du tour : ordre figé, seuls les fichiers supprimés en sortent
     bool reports = false;  // discussion d'orchestration : jamais de vignettes sous les tours
+    int toSee = -1;        // discussion d'orchestration : résultats « À voir » du tour (-1 : pas compté)
+    uint64_t toSeeRev = 0;  // tri pour lequel il a été compté
 };
 
 struct OpenConversation {
@@ -538,10 +541,6 @@ private:
         float panX = 0, panY = 0;
         bool autoplay = false;         // vidéo ou son : ouvert par un clic, il démarre seul
     };
-    struct ArtifactGroup {
-        std::string title, convId;
-        std::vector<claude::Artifact> items;
-    };
     ui::PreviewStore previews_;
     ArtifactViewer viewer_;
     ui::VideoPlayer player_;           // vidéo ou son de la visionneuse
@@ -564,22 +563,38 @@ private:
     void saveArtifactAs(const claude::Artifact& a);
     void drawArtifactViewer();
     void drawArtifactGallery();
-    // Page Orchestrateur, onglet « Résultats » : ce que l'équipe a produit, par agent (conversations fermées comprises).
-    const std::vector<ArtifactGroup>& orchestratorArtifacts();
+    // Page Orchestrateur, onglet « Résultats » : « À voir » et historique, triés (conversations fermées comprises).
+    struct OrchResults {
+        std::string project, sig;  // projet lu ; empreinte des entrées du dernier tri
+        claude::ArtifactSortInput in;
+        std::vector<claude::SortedArtifact> sorted;
+        std::vector<claude::ArtifactHistoryGroup> history;
+        std::vector<claude::ArtifactTask> tasks;
+        uint64_t tasksRev = 0;
+        std::set<std::string> brainIds, toSeeKeys;  // discussions du projet ; clés « À voir » en minuscules
+        std::string convId;                         // conversation qui reçoit « Joindre au prochain message »
+        double at = -1e9;
+        int toSee = 0;
+    };
+    void refreshOrchResults();
+    bool orchResultsFor(const std::string& convId);  // discussion d'orchestration du projet affiché ?
+    void openOrchResults();
     void drawOrchestratorArtifacts();
     struct FileArtifacts {
         int64_t updated = -1;
-        std::vector<claude::Artifact> items;
+        ConversationResults data;
     };
     std::map<std::string, FileArtifacts> fileArtifacts_;  // conversations fermées, lues en arrière-plan une par une
-    std::future<std::vector<claude::Artifact>> fileArtifactsJob_;
+    std::future<ConversationResults> fileArtifactsJob_;
     std::string fileArtifactsJobId_;
     int64_t fileArtifactsJobStamp_ = 0;
-    std::vector<ArtifactGroup> orchArtifacts_;
-    double orchArtifactsAt_ = -1e9;
-    int orchArtifactsFilter_ = 0;
-    std::string orchArtifactsProject_;
-    int orchArtifactCount() const;
+    OrchResults orchResults_;
+    uint64_t orchChoicesRev_ = 1;
+    int orchArtifactsFilter_ = 0, orchArtifactsView_ = 0;
+    bool orchOpenResults_ = false;
+    const std::vector<claude::SortedArtifact>* tileSorted_ = nullptr;  // vignettes triées : raison et choix
+    std::string tileChoiceKey_;                                        // choix demandé au clic droit, appliqué après le dessin
+    claude::ArtifactChoice tileChoice_ = claude::ArtifactChoice::None;
     std::function<bool(const std::string&, const std::string&)> mdImage_;  // images des messages (ui::MdStyle::image)
     void setupArtifactTest();   // --panel artefacts[:visionneuse|:galerie|:doc|:tableau|:page]
 

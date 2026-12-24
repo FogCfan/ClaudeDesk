@@ -437,7 +437,11 @@ PowerPoint, notebook, CSV, SVG), `src/ui/Preview` (`PreviewStore` : deux fils, t
 dans `<data>/apercus`), `src/ui/ShellThumb.cpp` (vignettes de l'Explorateur, navigateur sans fenêtre et SANS réseau : ne
 pas lever ce blocage, la page exécute du code produit par un modèle), `src/ui/ArtifactsView.cpp` (bande sous chaque tour,
 visionneuse, galerie, onglet « Résultats » de l'orchestrateur, `drawInlineImage` pour `![…](fichier)`). Pendant un tour (et toujours dans la
-discussion d'orchestration) : une ligne « N résultats » seulement ; la bande vient à la fin, en ordre d'arrivée, puis ne change plus. `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
+discussion d'orchestration) : une ligne « N résultats » seulement ; la bande vient à la fin, en ordre d'arrivée, puis ne change plus.
+L'onglet « Résultats » montre « À voir » et « Historique » (par tâche de `_taches.jsonl`, sinon par jour) à partir de
+`sortArtifacts` / `artifactHistory` ; `src/app/OrchResults` lit les conversations fermées (fichiers et réponses `@@HUMAIN` /
+`@@TERMINE`) et `<projet>/_choix-resultats.json` (choix au clic droit). Tri refait seulement quand ses entrées changent. Dans la
+discussion d'orchestration, les compteurs ne comptent que « À voir » et ouvrent cet onglet. `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
 (`App::drawPlayer`) par le décodeur du système — AVFoundation (`VideoPlayer_mac.mm`), Media Foundation (mfplat.dll chargée à la
 demande : ne pas l'ajouter aux bibliothèques liées, elle manque aux Windows « N ») ; format refusé → « Lecteur du système ». Réglages
 `artifactPreviews`, `webPreviews`. `third_party/stb/stb_image.h` : domaine public.
