@@ -171,3 +171,18 @@ Sources : code des deux prototypes (branches `exp/ui-d` et `exp/ui-e`), comptage
 **Hypothèse à tester** : « avec le nombre d'outils affiché, les plafonds deviennent vérifiables ». **Réfutée** si, sur les 10 prochaines tâches après la compilation de la Release, le nombre affiché et celui annoncé par l'agent diffèrent de plus de 10 %.
 
 **Mise en garde** : les relevés « appels → contexte » des sections précédentes viennent de sources non recomptées. Ne pas les comparer à des nombres d'outils sans vérification.
+
+## 2026-12-24 (audit de fin de session)
+
+Sources : signalements de l'utilisateur, journaux des tâches de fond, historique git. « M » mesuré, « S » supposé.
+
+**Frictions relevées et traitées**
+1. **Tâches de fond invisibles** (signalé par l'utilisateur) : un seul message fixe, agent inconnu, cartes vertes, impression que tout est fini. Cause : aucun panneau ne lisait la liste tenue par le moteur. Corrigé dans `66759bdb`, complété par `01bbc99a` (barre d'état, encadré dans la discussion).
+2. **Code de sortie trompeur** (M) : une tâche de fond enchaînant plusieurs commandes par `;` était annoncée « terminée (code 0) » d'après la dernière seulement ; il a fallu relire le journal pour connaître le résultat des balayages. L'annonce d'un enchaînement précise désormais « de la dernière commande » ; la carte le marque « ! » au lieu de « ✓ » (`01bbc99a`).
+3. **Saisie perdue dans le mode simplifié** : « Plus tard » présentait la demande suivante sans le délai qui protège des frappes. Corrigé dans `ab4e859e`.
+4. **Notifications recouvrant le tableau de bord** : corrigé dans `de69d98d`.
+5. **Récapitulatif périmé** (M) : après l'allègement de son contexte, le moteur d'orchestration a de nouveau reçu un récapitulatif annonçant comme non commencées la palette de commandes et la proposition d'améliorations, livrées depuis (`200083c9` pour la seconde). La correction `db2f51ae` agit seulement après compilation de la Release ; on ne sait pas ici si la version en service la contient. Non traité : le récapitulatif est rédigé sans être confronté aux commits.
+
+**Hypothèse à tester** : « confronter le “reste à faire” du récapitulatif à la liste des commits évite de croire non fait un travail livré ». **Réfutée** si, sur les 5 prochains allègements de contexte, au moins un travail livré est encore annoncé comme restant.
+
+**Hypothèse du 2026-12-23 sur le nombre d'outils affiché** : toujours non jugée, elle attend la compilation de la Release.

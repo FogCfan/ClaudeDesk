@@ -87,6 +87,28 @@ orchestration doit se comporter exactement comme avant. Moteur dans la base comm
 ## Avancement
 _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque version)_
 
+### 2026-12-24
+
+**Décisions de l'humain**
+- L'interface A est gardée ; le fil de D devient le contenu du tableau de bord ; E devient un mode simplifié, désactivé par défaut.
+
+**Fait**
+- Tableau de bord en colonne unique (`c8f5e2b6`) ; « Plus anciens » se distingue comme ligne à déplier (`19a16143`).
+- Mode simplifié (`86abb4ea`, `ab4e859e`).
+- Notifications qui ne recouvrent plus le tableau de bord (`de69d98d`).
+- « Orchestrateur » à la place de « Chef » (`b61c711c`, `da56f05b`).
+- Appels et outils sur les cartes (`19399e74`).
+- Guide et visite (`b31d7b60`), README (`4d948d90`).
+- Tâches de fond visibles (`66759bdb`, `01bbc99a`).
+
+**Vérifications**
+- Balayage complet du 2026-12-24, avant l'ajout des tâches de fond : 0 échec, 0 cas coupé, 0 défaut sur 812 cas, en thème sombre et en thème clair.
+- Banc de bout en bout : 0 scénario échoué.
+
+**À faire**
+- Essais réels non faits : « Me proposer des améliorations » ; Release et effet réel des corrections du moteur ; Windows ; « Préparer » puis « Redémarrer » ; première publication depuis la carte ; deux vraies orchestrations en même temps.
+- Essai du mode simplifié et du nouveau tableau de bord par l'utilisateur, après compilation de la Release.
+
 ### 2026-12-23
 
 **État**
@@ -95,7 +117,7 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 - Budget « Personnalisé » (barre et curseurs) ajouté à la demande de l'humain : page Orchestrateur, « Déléguer » et réglages (`5e2f7a4`).
 - Orchestrations multiples : étapes 1 à 8 intégrées (`9c22e71`, `7113e13`). Banc de bout en bout `banc-multi/` : 11 scénarios réussis sur 11 avec un faux `claude`.
 - Limites connues : l'arbitre `OrchArbiter` a été essayé dans l'application avec un faux `claude`, pas encore avec le vrai ; une orchestration mise en pause par une déconnexion puis quittée ne reprend pas seule au lancement suivant (la cause de la pause n'est pas enregistrée), sauf si elle a été fermée par « Sauvegarder ». Lu dans le code, non couvert par un test.
-- Versions expérimentales D et E : prototypes terminés, non fusionnés : D sur `exp/ui-d` (`45b1546`), E sur `exp/ui-e` (`696497d`).
+- Versions expérimentales D et E : prototypes terminés sur `exp/ui-d` (`45b1546`) et `exp/ui-e` (`696497d`) ; suite décidée au 2026-12-24.
 - Barre de session dans l'en-tête d'une orchestration, visible même sans limite (`802771c`).
 - Lanceur : préparer une version pendant que l'application tourne, puis basculer (`6d97b57`).
 - Annonce « Nouvelle version prête » et redémarrage en un clic ; préparation automatique désactivée par défaut (`861cb85`).
@@ -123,9 +145,6 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 **En cours**
 - Aucun.
 
-**À faire**
-- Essais réels non faits : « Me proposer des améliorations » ; Release et effet réel des corrections du moteur ; Windows ; « Préparer » puis « Redémarrer » ; première publication depuis la carte ; deux vraies orchestrations en même temps.
-
 **Décisions de l'humain**
 - Version A « Épurée » retenue (2026-12-23).
 - Budget « Personnalisé » ajouté (2026-12-23).
@@ -138,4 +157,3 @@ _(tenu par l'orchestrateur : étape, décisions de l'humain, état de chaque ver
 #### Choix qui attendent l'humain
 - Le nom « Excellence », à confirmer.
 - Quels autres concepts prototyper : F « Satellite », G « Cahier », H « Chronologie », I « Carte » (`03-concepts-experimentaux.md`).
-- Suite à donner à D et E (fusion dans la base commune, reprise d'une partie, ou abandon) : à trancher.
