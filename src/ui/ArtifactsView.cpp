@@ -192,7 +192,13 @@ const std::vector<Artifact>& App::turnArtifacts(OpenConversation& oc, int first,
     auto& es = oc.session->entries;
     TurnArtifacts& t = oc.turnArtifacts[first];
     const bool tail = last == (int)es.size() - 1;
-    const bool busy = tail && oc.session->state == claude::SessionState::Busy;
+    bool busy = oc.session->state == claude::SessionState::Busy;
+    if (busy && !tail) {  // message envoyé pendant le tour : celui d'avant n'est pas fini tant que ce message attend
+        int later = 0;
+        for (int i = last + 1; i < (int)es.size(); ++i)
+            later += es[(size_t)i].kind == EntryKind::User && es[(size_t)i].parentToolUseId.empty();
+        busy = later <= oc.session->queuedMessages;
+    }
     const Entry& e = es[(size_t)last];
     const size_t sig = e.artifacts.size() * 4 + (busy ? 1 : 0) + (e.toolDone ? 2 : 0) + (size_t)last * 1024;
     // Tour en cours : relu chaque seconde. Tour fini : une fois, puis de loin en loin (fichier supprimé entre-temps).
@@ -206,18 +212,32 @@ const std::vector<Artifact>& App::turnArtifacts(OpenConversation& oc, int first,
     t.sig = sig;
     t.at = now_;
     t.last = last;
-    t.items = claude::collectArtifacts(es, first, last, artifactContext(oc));
+    const claude::ArtifactContext ctx = artifactContext(oc);
+    t.reports = ctx.reports;
+    std::vector<Artifact> found = claude::collectArtifacts(es, first, last, ctx);
     // Déjà visibles dans la réponse (« ![…](fichier) » seul sur sa ligne) : pas une seconde fois.
     for (int i = first; i <= last; ++i) {
         if (es[(size_t)i].kind != EntryKind::Assistant || es[(size_t)i].text.find("![") == std::string::npos) continue;
         for (const auto& b : ui::parseMarkdown(es[(size_t)i].text)) {
             if (b.type != ui::MdBlock::Image) continue;
             const std::string n = fileName(b.lang);
-            t.items.erase(std::remove_if(t.items.begin(), t.items.end(),
-                                         [&](const Artifact& a) { return claude::artifactHasPicture(a.kind) && fileName(a.path) == n; }),
-                          t.items.end());
+            found.erase(std::remove_if(found.begin(), found.end(),
+                                       [&](const Artifact& a) { return claude::artifactHasPicture(a.kind) && fileName(a.path) == n; }),
+                        found.end());
         }
     }
+    if (t.final && !busy) {  // bande déjà montrée : ni ajout ni nouvel ordre
+        std::vector<Artifact> kept;
+        for (const Artifact& old : t.items)
+            for (const Artifact& a : found)
+                if (a.path == old.path) {
+                    kept.push_back(a);
+                    break;
+                }
+        found = std::move(kept);
+    }
+    t.items = std::move(found);
+    t.final = !busy;
     spent += (double)(SDL_GetTicksNS() - t0) / 1e9;
     return t.items;
 }
@@ -378,29 +398,21 @@ void App::drawTurnArtifacts(OpenConversation& oc, int first, int last, float wid
     ImGui::PushID("##results");
     ImGui::Dummy(ImVec2(0, 2));
     ImGui::Indent(4);
-    // Les fichiers du projet d'abord ; les captures rendues par les outils ensuite.
-    std::vector<Artifact> shown;
-    for (auto& a : items)
-        if (!a.capture) shown.push_back(a);
-    for (auto it = items.rbegin(); it != items.rend(); ++it)
-        if (it->capture) shown.push_back(*it);
+    const int count = (int)items.size();
+    const TurnArtifacts& t = oc.turnArtifacts[first];
     constexpr int kMax = 6;
-    const bool all = (int)shown.size() <= kMax;
-    if (shown.size() == 1) {
-        // Un seul résultat : en grand. Hauteur fixe, pour que le fil ne bouge pas quand l'aperçu arrive.
-        const bool pic = claude::artifactHasPicture(shown[0].kind);
-        const float h = pic ? fs * 19 : fs * 12;
-        float w = std::min(width - 12, pic ? fs * 32 : fs * 26);
-        if (pic) {
-            const ui::PreviewImage& im = previews_.image(shown[0].path, shown[0].kind, false, now_, false);
-            if (im.state == ui::PreviewState::Ready && im.h > 0)
-                w = std::clamp((h - fs * 2.2f) * (float)im.w / (float)im.h + fs, std::min(fs * 14, width - 12), std::max(fs * 14, width - 12));
-        }
-        drawArtifactTile(shown, 0, w, h, oc.session->localId);
+    if (!t.final || t.reports) {
+        // Tour en cours, ou discussion d'orchestration : une ligne de hauteur fixe, les vignettes sont dans la galerie.
+        const std::string label = std::to_string(count) + (count > 1 ? " résultats" : " résultat");
+        if (ui::chip(label.c_str(), &pal.link)) galleryConv_ = oc.session->localId;
+    } else if (count == 1) {
+        // Un seul résultat : en grand. Taille fixe, pour que rien ne bouge quand l'aperçu arrive.
+        const bool pic = claude::artifactHasPicture(items[0].kind);
+        drawArtifactTile(items, 0, std::min(width - 12, pic ? fs * 32 : fs * 26), pic ? fs * 19 : fs * 12, oc.session->localId);
     } else {
-        ImGui::TextColored(pal.dim, "%d résultats", (int)shown.size());
-        drawArtifactGrid(shown, oc.session->localId, kMax);
-        if (!all && ui::chip(("Tout voir (" + std::to_string(shown.size()) + ")").c_str(), &pal.link)) galleryConv_ = oc.session->localId;
+        ImGui::TextColored(pal.dim, "%d résultats", count);
+        drawArtifactGrid(items, oc.session->localId, kMax);
+        if (count > kMax && ui::chip(("Tout voir (" + std::to_string(count) + ")").c_str(), &pal.link)) galleryConv_ = oc.session->localId;
     }
     ImGui::Unindent(4);
     ImGui::Dummy(ImVec2(0, 4));

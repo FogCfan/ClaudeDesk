@@ -436,7 +436,8 @@ images rendues par les outils ; `freezeTurnArtifacts` fige la liste dans `Entry:
 PowerPoint, notebook, CSV, SVG), `src/ui/Preview` (`PreviewStore` : deux fils, textures bornées, conversions gardées 14 j
 dans `<data>/apercus`), `src/ui/ShellThumb.cpp` (vignettes de l'Explorateur, navigateur sans fenêtre et SANS réseau : ne
 pas lever ce blocage, la page exécute du code produit par un modèle), `src/ui/ArtifactsView.cpp` (bande sous chaque tour,
-visionneuse, galerie, onglet « Résultats » de l'orchestrateur, `drawInlineImage` pour `![…](fichier)`). `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
+visionneuse, galerie, onglet « Résultats » de l'orchestrateur, `drawInlineImage` pour `![…](fichier)`). Pendant un tour (et toujours dans la
+discussion d'orchestration) : une ligne « N résultats » seulement ; la bande vient à la fin, en ordre d'arrivée, puis ne change plus. `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
 (`App::drawPlayer`) par le décodeur du système — AVFoundation (`VideoPlayer_mac.mm`), Media Foundation (mfplat.dll chargée à la
 demande : ne pas l'ajouter aux bibliothèques liées, elle manque aux Windows « N ») ; format refusé → « Lecteur du système ». Réglages
 `artifactPreviews`, `webPreviews`. `third_party/stb/stb_image.h` : domaine public.

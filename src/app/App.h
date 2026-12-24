@@ -110,6 +110,8 @@ struct TurnArtifacts {
     int last = -1;
     size_t sig = 0;
     double at = -1e9;
+    bool final = false;    // relevé après la fin du tour : ordre figé, seuls les fichiers supprimés en sortent
+    bool reports = false;  // discussion d'orchestration : jamais de vignettes sous les tours
 };
 
 struct OpenConversation {
