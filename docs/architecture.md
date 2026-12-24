@@ -757,6 +757,19 @@ d'événements, jamais par le système. Un clic échoue si l'élément est absen
 - `python3 docs/refonte/banc-clics/banc.py [--captures <dossier>]` : palette, réponse depuis « À vous », carte de
   publication (jamais « Oui, publier »), et la preuve qu'un clic impossible échoue.
 
+## Texte sélectionnable à la souris (`src/ui/Markdown`)
+
+- Tout ce qui passe par `ui::renderMarkdown` est sélectionnable d'office (bilan, question, plan, guide, résumés…).
+- Texte simple qui se lit (compte rendu, erreur, chemin, journal) : `ui::plainText` au lieu de `TextUnformatted`,
+  `TextWrapped` ou `TextColored`. Il compte pour un seul élément (`IsItemHovered`, `SameLine` marchent). Les libellés
+  cliquables, eux, restent des éléments ImGui ordinaires.
+- Plusieurs lignes à prendre d'un même glisser (journaux) : ouvrir un `ui::SelScope` autour de la boucle. Un texte qui change
+  à chaque image (compte à rebours) en demande un aussi : sans lui, le repère est le texte lui-même et la sélection se perd.
+- Les conversations gardent leur propre sélection (`OpenConversation::textSel`, un bloc par message).
+- ⚠ Échap efface la sélection : `ui::selHandlesEscape()` empêche qu'il interrompe aussi Claude.
+- Essai : `--panel selection` et `--panel orchestrator:termine:selection` (glisser simulé, le texte pris est écrit sur
+  la sortie d'erreur : `SELECTION=[…]` ; prévoir `--after 5`).
+
 ## Captures (`--panel`) : liste complète
 
 - `python3 outils/balayage_ecrans.py [--clair] [--ecrans <motifs>] [--tailles <l>x<h>,…]` : ouvre chaque valeur de
@@ -772,7 +785,7 @@ Valeurs sans rubrique ci-dessous : `dashboard|detached|light|welcome|newproject|
 `gfx|usage:mesure|projets`, `config[:1|:2|:3|:4|:5|:6|:7]`, `tour[<N>]`, `guide[<N>]`, `comptes:apercu`, `maj:cours`,
 `version:disponible|version:preparation|version:attente|version:agents|version:echec|version:reglage`,
 `artefacts[:doc|:galerie|:inspecteur|:page|:plusieurs|:tableau|:un|:visionneuse]`, `reprise!<N>`,
-`orchestrator:reglages|orchestrator:detail|orchestrator:pause|orchestrator:termine|orchestrator:bloque|orchestrator:rotation`,
+`orchestrator:reglages|orchestrator:detail|orchestrator:pause|orchestrator:termine|orchestrator:termine:selection|orchestrator:bloque|orchestrator:rotation`,
 `orchestrator:glisser:<repère>:<0..1>`, `artefacts:lire:<fichier>`, `artefacts:piloter:<fichier>`.
 
 `--panel autorisation` : deux demandes d'autorisation inventées (une dans la conversation ouverte, une dans « À vous ») pour contrôler leurs boutons ; rien n'est lancé. Banc de clics, parcours `d`.

@@ -59,7 +59,7 @@ ImVec4 planColor(prov::PlanKind k) {
 void dimWrapped(const char* text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text);
+    ui::plainText(text);
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
 }

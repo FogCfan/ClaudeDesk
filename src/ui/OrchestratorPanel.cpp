@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <optional>
 #include <set>
 
 #include <SDL3/SDL.h>
@@ -2046,7 +2047,8 @@ void App::drawOrchestratorHeaderNotes() {
     const bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
     if (paused && !o.brainPaused() && !o.cyclesExhausted() && !o.pauseReason.empty()) {
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(pal.warn, "%s", o.pauseReasonAt(util::nowUnix()).c_str());  // compte à rebours
+        ui::SelScope sel("##pausereason");  // le compte à rebours change le texte : repère fixe
+        ui::plainText(o.pauseReasonAt(util::nowUnix()), pal.warn);
         ImGui::PopTextWrapPos();
     }
     if (o.finalPhase()) ImGui::TextColored(pal.warn, "Conclusion demandée.");
@@ -2324,7 +2326,7 @@ void App::drawOrchestratorRest() {
         ui::sameLineIfFits(ImGui::CalcTextSize(why.c_str()).x);
         ImGui::AlignTextToFramePadding();
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(pal.warn, "%s", why.c_str());
+        ui::plainText(why, pal.warn);
         ImGui::PopTextWrapPos();
     }
     ImGui::Spacing();
@@ -2352,6 +2354,10 @@ void App::drawOrchestratorBilan() {
                       ImGuiChildFlags_AutoResizeY);
     ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
     ui::renderMarkdown(ui::parseMarkdown(orch_->finalSummary), md, 890000);
+    if (optPanel_ == "orchestrator:termine:selection") {
+        const ImVec2 p = ImGui::GetWindowPos(), s = ImGui::GetWindowSize();
+        scriptSelBox_ = ImVec4(p.x, p.y, p.x + s.x, p.y + s.y);
+    }
     ImGui::EndChild();
 }
 
@@ -2445,7 +2451,7 @@ void App::drawOrchestratorStalledNote() {
         ImGui::SameLine();
         std::string w = "L'orchestrateur a confié du travail" + (agents.empty() ? std::string() : " à " + agents) +
                         " : il partira dès la reprise.";
-        ImGui::TextUnformatted(w.c_str());
+        ui::plainText(w);
     }
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
@@ -3447,12 +3453,13 @@ void App::drawOrchestratorLog() {
     if (!o.qaHistory.empty()) {
         std::string hdr = "Questions et réponses (" + std::to_string(o.qaHistory.size()) + ")";
         if (ImGui::CollapsingHeader(hdr.c_str())) {
+            ui::SelScope sel("##qasel");
             for (auto it = o.qaHistory.rbegin(); it != o.qaHistory.rend(); ++it) {
                 ImGui::TextDisabled("%s", clockOf(it->time).c_str());
                 ImGui::SameLine();
                 ImGui::PushTextWrapPos(0);
-                ImGui::TextColored(pal.warn, "❓ %s", util::firstLine(it->question, 200).c_str());
-                ImGui::TextUnformatted(("→ " + util::truncateUtf8(it->answer, 400)).c_str());
+                ui::plainText("❓ " + util::firstLine(it->question, 200), pal.warn);
+                ui::plainText("→ " + util::truncateUtf8(it->answer, 400));
                 ImGui::PopTextWrapPos();
                 ImGui::Spacing();
             }
@@ -3464,14 +3471,15 @@ void App::drawOrchestratorLog() {
     ImGui::BeginChild("##orchlog", ImVec2(0, std::max(ImGui::GetContentRegionAvail().y, ImGui::GetFontSize() * 8)),
                       ImGuiChildFlags_Borders);
     if (o.log.empty()) ImGui::TextDisabled("Les décisions de l'orchestrateur et l'avancement des agents s'afficheront ici.");
+    auto logSel = std::make_optional<ui::SelScope>("##logsel");  // un glisser prend plusieurs lignes
     for (auto& l : o.log) {
         ImGui::TextDisabled("%s", clockOf(l.time).c_str());
         ImGui::SameLine();
         ImGui::PushTextWrapPos(0);
-        if (l.important) ImGui::TextColored(pal.accent, "%s", l.text.c_str());
-        else ImGui::TextUnformatted(l.text.c_str());
+        ui::plainText(l.text, l.important ? &pal.accent : nullptr);
         ImGui::PopTextWrapPos();
     }
+    logSel.reset();
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4) ImGui::SetScrollHereY(1.0f);
     ImGui::EndChild();
 }
@@ -3792,7 +3800,7 @@ void App::drawOrchestratorTeam(bool compact) {
         ImGui::PushTextWrapPos(0);
         if (v.task) {
             std::string t = util::firstLine(v.task->task, compact ? 110 : 200);
-            ImGui::TextUnformatted(t.c_str());
+            ui::plainText(t);
             if (ImGui::IsItemHovered()) {
                 ImGui::BeginTooltip();
                 ImGui::PushTextWrapPos(fs * 35);
@@ -3805,7 +3813,7 @@ void App::drawOrchestratorTeam(bool compact) {
                 ImGui::EndTooltip();
             }
         } else if (const claude::BackgroundJob* job = app::runningJob(o.jobs, chf->name)) {
-            ImGui::TextUnformatted(util::firstLine(job->command, compact ? 110 : 200).c_str());
+            ui::plainText(util::firstLine(job->command, compact ? 110 : 200));
         } else {
             ImGui::TextDisabled("Pas de tâche à cette étape.");
         }
@@ -3992,7 +4000,7 @@ void App::drawBrainRotationBanner(OpenConversation& oc, bool preparing) {
                           ImGuiChildFlags_Borders);
         ImGui::PushTextWrapPos(0.0f);
         if (recap.empty()) ImGui::TextDisabled("Résumé de la conversation précédente indisponible.");
-        else ImGui::TextUnformatted(recap.c_str());
+        else ui::plainText(recap);
         ImGui::PopTextWrapPos();
         ImGui::EndChild();
     }

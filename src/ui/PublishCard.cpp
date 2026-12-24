@@ -42,7 +42,7 @@ bool ghInstalled() {
 void wrapped(const std::string& text, const ImVec4* color = nullptr) {
     ImGui::PushStyleColor(ImGuiCol_Text, color ? *color : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text.c_str());
+    ui::plainText(text);
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
     app::probe::name(text.c_str());  // essais de vrais clics : « voir » ce texte

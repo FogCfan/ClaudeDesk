@@ -890,7 +890,10 @@ void App::drawLogWindow() {
     ImGui::TextDisabled("Sortie d'erreur du processus Claude Code (%zu lignes)", log.size());
     ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
     ImGui::PushFont(fontMono, ImGui::GetStyle().FontSizeBase * 0.84f);
-    for (auto& l : log) ImGui::TextUnformatted(l.c_str());
+    {
+        ui::SelScope sel("##logsel");  // un glisser prend plusieurs lignes
+        for (auto& l : log) ui::plainText(l, nullptr, false);
+    }
     ImGui::PopFont();
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 5) ImGui::SetScrollHereY(1.0f);
     ImGui::EndChild();

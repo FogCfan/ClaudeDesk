@@ -113,7 +113,7 @@ void App::drawApiKeyEditor() {
             if (!auth_.planLabel().empty()) line += " " + auth_.planLabel();
             if (!auth_.email.empty()) line += " · " + auth_.email;
         }
-        ImGui::TextWrapped("%s", line.c_str());
+        ui::plainText(line);
     } else if (auth_.known) {
         ImGui::TextColored(pal.warn, "● Non connecté.");
         ImGui::SameLine();

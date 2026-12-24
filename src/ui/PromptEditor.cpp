@@ -222,7 +222,7 @@ void App::drawQuickBar(OpenConversation& oc) {
 }
 
 void App::scriptTextSelection() {
-    if (optPanel_ != "selection" || scriptSelBox_.z <= scriptSelBox_.x) return;
+    if ((optPanel_ != "selection" && optPanel_ != "orchestrator:termine:selection") || scriptSelBox_.z <= scriptSelBox_.x) return;
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigInputTrickleEventQueue = false;
     const ImVec4 b = scriptSelBox_;
@@ -252,6 +252,7 @@ void App::scriptTextSelection() {
         } else if (phase == 3) {
             io.AddMouseButtonEvent(1, false);
             phase = 4;
+            if (!ui::scopeSelection().empty()) std::fprintf(stderr, "SELECTION=[%s]\n", ui::scopeSelection().c_str());
             for (auto& oc : open_)
                 if (oc->textSel.active()) std::fprintf(stderr, "SELECTION=[%s]\n", oc->textSel.text.c_str());
         }

@@ -36,7 +36,7 @@ void label(ImFont* bold, const char* text) {
 void besideOrBelow(const std::string& text, const ImVec4& color) {
     ui::sameLineIfFits(ImGui::CalcTextSize(text.c_str()).x);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(color, "%s", text.c_str());
+    ui::plainText(text, color);
     ImGui::PopTextWrapPos();
 }
 

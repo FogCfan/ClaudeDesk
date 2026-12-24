@@ -76,7 +76,7 @@ void cardTitle(const char* title, ImFont* bold) {
 
 void dimWrapped(const std::string& text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", text.c_str());
+    ui::plainText(text);
     ImGui::PopStyleColor();
 }
 
@@ -909,7 +909,7 @@ void App::drawDesignerPage() {
             ImGui::PushID((int)qi);
             beginCard("##q");
             ImGui::PushFont(fontBold, 0.0f);
-            ImGui::TextWrapped("%d. %s", (int)qi + 1, q.question.c_str());
+            ui::plainText(std::to_string(qi + 1) + ". " + q.question);
             ImGui::PopFont();
             if (!q.why.empty()) dimWrapped(q.why);
             for (size_t oi = 0; oi < q.options.size(); ++oi) {
@@ -1495,7 +1495,7 @@ void App::drawDesignerExchange() {
             ImGui::TextUnformatted("Réponse");
             ImGui::PopFont();
             ImGui::PushFont(fontMono ? fontMono : fontUi, 0.0f);
-            ImGui::TextWrapped("%s", b.text.c_str());
+            ui::plainText(b.text);
             ImGui::PopFont();
         }
         ImGui::PopID();

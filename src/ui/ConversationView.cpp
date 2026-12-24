@@ -122,12 +122,12 @@ void diffView(ImFont* mono, const std::string& oldS, const std::string& newS) {
     int n = 0;
     for (auto& l : util::splitLines(oldS)) {
         if (++n > 40) break;
-        ImGui::TextColored(pal.diffDel, "- %s", l.c_str());
+        ui::plainText("- " + l, pal.diffDel);
     }
     n = 0;
     for (auto& l : util::splitLines(newS)) {
         if (++n > 40) break;
-        ImGui::TextColored(pal.diffAdd, "+ %s", l.c_str());
+        ui::plainText("+ " + l, pal.diffAdd);
     }
     ImGui::PopTextWrapPos();
     ImGui::PopFont();
@@ -893,7 +893,7 @@ void App::drawEntry(OpenConversation& oc, int i, float width) {
             }
             ImGui::PushStyleColor(ImGuiCol_Text, e.kind == EntryKind::Error ? pal.err : pal.dim);
             ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted(((e.kind == EntryKind::Error ? "⚠ " : "• ") + e.text).c_str());
+            ui::plainText((e.kind == EntryKind::Error ? "⚠ " : "• ") + e.text);
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
             break;
@@ -963,7 +963,7 @@ void App::drawAuthErrorCard(OpenConversation& oc, int i, float width) {
         ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
         if (ImGui::TreeNode(("Message de Claude Code##autherr" + std::to_string(i)).c_str())) {
             ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted(e.text.c_str());
+            ui::plainText(e.text);
             ImGui::PopTextWrapPos();
             ImGui::TreePop();
         }
@@ -996,7 +996,7 @@ void App::drawModelRefusedCard(OpenConversation& oc, int i, float width) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", clockTime(e.time).c_str());
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(e.text.c_str());
+        ui::plainText(e.text);
         ImGui::PopTextWrapPos();
         if (latest && orchManages(s.localId)) {
             ImGui::TextDisabled("L'orchestrateur renvoie la tâche avec un modèle de votre abonnement.");
@@ -1141,7 +1141,7 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
                 }
                 ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextUnformatted(util::trim(preview).c_str());
+                ui::plainText(util::trim(preview));
                 ImGui::PopTextWrapPos();
                 ImGui::PopStyleColor();
             }
@@ -1169,7 +1169,7 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
             if (!open && lines.size() > 4) command = lines[0] + "\n" + lines[1] + "\n" + lines[2];
             ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - card.pad);
-            ImGui::TextUnformatted(command.c_str());
+            ui::plainText(command);
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
             if (lines.size() > 4 && ImGui::SmallButton(open ? "Réduire" : ("Voir toute la commande (" +
@@ -1298,7 +1298,7 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
                     ImGui::TextDisabled("· %s", lt.agent.c_str());
                 }
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextUnformatted(lt.goal.c_str());
+                ui::plainText(lt.goal);
                 std::string files;
                 for (auto& w : lt.write) files += (files.empty() ? "" : ", ") + w;
                 if (!files.empty()) ImGui::TextDisabled("Écrit : %s", files.c_str());
@@ -1394,7 +1394,7 @@ void App::drawToolEntry(OpenConversation& oc, int i, float width) {
         RightMargin rm(card.pad);
         bool showAll = oc.selectable.count(-i - 1) > 0;  // clé négative : « tout afficher » des outils
         if (e.toolName == "Edit" || e.toolName == "MultiEdit") {
-            ImGui::TextDisabled("%s", str("file_path").c_str());
+            ui::plainText(str("file_path"), pal.dim);
             if (input.contains("edits") && input["edits"].is_array()) {
                 for (auto& ed : input["edits"])
                     diffView(fontMono, ed.value("old_string", ""), ed.value("new_string", ""));
@@ -1402,10 +1402,10 @@ void App::drawToolEntry(OpenConversation& oc, int i, float width) {
                 diffView(fontMono, str("old_string"), str("new_string"));
             }
         } else if (e.toolName == "Write") {
-            ImGui::TextDisabled("%s", str("file_path").c_str());
+            ui::plainText(str("file_path"), pal.dim);
             monoText(fontMono, str("content"), 25, &showAll, &pal.diffAdd);
         } else if (e.toolName == "Bash" || e.toolName == "PowerShell") {
-            if (!str("description").empty()) ImGui::TextDisabled("%s", str("description").c_str());
+            if (!str("description").empty()) ui::plainText(str("description"), pal.dim);
             monoText(fontMono, (e.toolName == "Bash" ? "$ " : "PS> ") + str("command"), 30, nullptr, &pal.codeText);
         } else if (e.toolName == "TodoWrite" && input.contains("todos")) {
             for (auto& t : input["todos"]) {
@@ -1414,13 +1414,13 @@ void App::drawToolEntry(OpenConversation& oc, int i, float width) {
                 ImGui::TextColored(c, "%s", st == "completed" ? "☑" : st == "in_progress" ? "◐" : "☐");
                 ImGui::SameLine();
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextUnformatted(t.value("content", "").c_str());
+                ui::plainText(t.value("content", ""));
                 ImGui::PopTextWrapPos();
             }
         } else if (e.toolName == "Task" || e.toolName == "Agent") {
             ImGui::TextDisabled("Sous-agent : %s", str("subagent_type").empty() ? "général" : str("subagent_type").c_str());
             ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted(util::truncateUtf8(str("prompt"), 1500).c_str());
+            ui::plainText(util::truncateUtf8(str("prompt"), 1500));
             ImGui::PopTextWrapPos();
             ImGui::SeparatorText("Activité");
             for (auto& x : s.entries) {
@@ -1429,7 +1429,7 @@ void App::drawToolEntry(OpenConversation& oc, int i, float width) {
                     ImGui::TextColored(x.toolError ? pal.err : pal.dim, "%s %s", x.toolError ? "✗" : "✓", x.text.c_str());
                 else if (x.kind == EntryKind::Assistant && !x.text.empty()) {
                     ImGui::PushTextWrapPos(0.0f);
-                    ImGui::TextUnformatted(util::truncateUtf8(x.text, 600).c_str());
+                    ui::plainText(util::truncateUtf8(x.text, 600));
                     ImGui::PopTextWrapPos();
                 }
             }

@@ -113,7 +113,7 @@ int drawList(const std::vector<Choice>& all, StepState& st) {
 void title(ImFont* bold, const char* text) {
     ImGui::PushFont(bold, textSize(bold, kTitle));
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text);
+    ui::plainText(text);
     ImGui::PopTextWrapPos();
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0, 8));
@@ -122,7 +122,7 @@ void title(ImFont* bold, const char* text) {
 void paragraph(const std::string& text, bool dim) {
     if (dim) ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text.c_str());
+    ui::plainText(text);
     ImGui::PopTextWrapPos();
     if (dim) ImGui::PopStyleColor();
     ImGui::Dummy(ImVec2(0, 4));

@@ -8,6 +8,7 @@
 #include <vector>
 
 struct ImFont;
+struct ImVec4;
 
 namespace ui {
 
@@ -31,7 +32,8 @@ struct MdStyle {
     const std::function<bool(const std::string& alt, const std::string& url)>* image = nullptr;
 };
 
-// Rend une liste de blocs. `idSeed` distingue les boutons de copie entre messages.
+// Rend une liste de blocs. `idSeed` distingue les boutons de copie entre messages. Le texte est sélectionnable à la
+// souris : dans la sélection de l'appelant (selBegin) s'il en a ouvert une, sinon dans un bloc à lui (SelScope).
 void renderMarkdown(const std::vector<MdBlock>& blocks, const MdStyle& style, int idSeed);
 // Rend une ligne avec mise en forme en ligne, retour à la ligne à `wrapRight` (x écran).
 void renderRichText(std::string_view text, const MdStyle& style, float wrapRight);
@@ -65,5 +67,28 @@ void selText(const char* b, const char* e = nullptr);
 void selTextWrapped(std::string_view text, float wrapRight);
 // Séparateur avant le prochain morceau dans le texte copié : 1 = retour à la ligne, 2 = tabulation (cellule).
 void selBreak(int kind = 1);
+
+// Même chose sans état à tenir : la sélection est commune à toute l'interface (une seule à la fois), le clic droit
+// propose « Copier la sélection ». Sans effet à l'intérieur d'un bloc déjà ouvert. `seed` : stable d'une image à l'autre.
+class SelScope {
+public:
+    explicit SelScope(const char* seed);
+    explicit SelScope(int seed);
+    ~SelScope();
+    SelScope(const SelScope&) = delete;
+    SelScope& operator=(const SelScope&) = delete;
+
+private:
+    void open(unsigned id);
+    unsigned id_ = 0;  // 0 : bloc de l'appelant
+};
+// Texte simple sélectionnable, à la place de TextUnformatted / TextWrapped / TextColored pour tout ce qui se lit
+// (compte rendu, erreur, chemin…) ; pas pour un libellé cliquable. Retour à la ligne selon PushTextWrapPos, sinon au bord du
+// contenu ; `wrap` faux : jamais. Compte pour un seul élément (IsItemHovered, SameLine).
+void plainText(std::string_view text, const ImVec4* color = nullptr, bool wrap = true);
+void plainText(std::string_view text, const ImVec4& color);
+const std::string& scopeSelection();  // texte sélectionné hors conversations (vide : aucun)
+bool selTakeCopied();        // vrai une fois après une copie faite dans un SelScope
+bool selHandlesEscape();     // une sélection affichée attend Échap : ne pas l'utiliser pour autre chose
 
 }  // namespace ui

@@ -399,7 +399,7 @@ void App::drawRunQuestion(const std::string& id) {
     }
     if (auto it = askError_.find(id); it != askError_.end()) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(pal.warn, "%s", it->second.c_str());
+        ui::plainText(it->second, pal.warn);
         ImGui::PopTextWrapPos();
     }
     ImGui::EndChild();

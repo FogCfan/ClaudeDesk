@@ -5,12 +5,14 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include <imgui.h>
 #include <imgui_internal.h>
 
 #include "ui/Theme.h"
 #include "util/Paths.h"
+#include "util/Shortcuts.h"
 #include "util/Strings.h"
 
 namespace ui {
@@ -31,6 +33,11 @@ TextSelection* g_sel = nullptr;
 int g_owner = -1;
 std::vector<SelRun> g_runs;
 int g_break = 0;
+TextSelection g_shared;       // sélection des SelScope
+bool g_copied = false;
+bool g_overBlock = false;     // souris sur le bloc que selEnd vient de traiter
+int g_escFrame = -10;         // dernière image où une sélection attendait Échap…
+ImGuiContext* g_escCtx = nullptr;  // … et sa fenêtre système (tableau de bord détaché : autre contexte)
 }  // namespace
 
 // --- Analyse ------------------------------------------------------------------
@@ -424,6 +431,7 @@ static void table(const MdBlock& b, const MdStyle& st, int id) {
 }
 
 void renderMarkdown(const std::vector<MdBlock>& blocks, const MdStyle& st, int idSeed) {
+    SelScope scope(idSeed);
     const Palette& pal = palette();
     float baseSize = ImGui::GetStyle().FontSizeBase;
     for (size_t i = 0; i < blocks.size(); ++i) {
@@ -504,13 +512,12 @@ void selBreak(int kind) {
 
 void selText(const char* b, const char* e) {
     if (!e) e = b + std::strlen(b);
-    ImVec2 pos = ImGui::GetCursorScreenPos();
     ImGui::TextUnformatted(b, e);
     if (!g_sel) return;
     ImGuiWindow* w = ImGui::GetCurrentWindow();
     SelRun r;
     r.text.assign(b, e);
-    r.pos = pos;
+    r.pos = ImGui::GetItemRectMin();  // et non le curseur : après AlignTextToFramePadding, le texte est plus bas
     r.w = ImGui::GetItemRectSize().x;
     r.h = ImGui::GetItemRectSize().y;
     r.font = ImGui::GetFont();
@@ -551,8 +558,14 @@ void selTextWrapped(std::string_view text, float wrapRight) {
                         cut = b + 1;
                         while (cut < e && (*cut & 0xC0) == 0x80) ++cut;
                     }
+                    // Les espaces de la coupure restent en fin de ligne (et dans la copie), sans élargir le contenu.
+                    if (cut < e)
+                        while (cut < e && (*cut == ' ' || *cut == '\t')) ++cut;
                 }
+                ImVec2& contentMax = ImGui::GetCurrentWindow()->DC.CursorMaxPos;
+                const float before = contentMax.x;
                 selText(b, cut);
+                if (cut < e) contentMax.x = std::max(before, std::min(contentMax.x, wrapRight));
                 b = cut;
             }
         }
@@ -629,8 +642,12 @@ bool selEnd() {
     const ImVec2 m = io.MousePos;
     bool hoverWin = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
     bool inBox = hoverWin && bb.Contains(m);
-    bool overItem = g.HoveredId != 0 && g.HoveredId != id;  // bouton, lien… : leur clic d'abord
-    bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    g_overBlock = inBox;
+    // Bouton, ligne cliquable… : leur clic d'abord (image précédente : ceux dessinés après le texte).
+    bool overItem = (g.HoveredId != 0 && g.HoveredId != id) ||
+                    (g.HoveredIdPreviousFrame != 0 && g.HoveredIdPreviousFrame != id);
+    // Menu ou dialogue ouvert par-dessus ; le texte du dialogue lui-même reste sélectionnable.
+    bool popup = g.OpenPopupStack.Size > 0 && g.OpenPopupStack.back().Window != win->RootWindow;
 
     bool overText = false;
     if (inBox && !overItem)
@@ -695,6 +712,10 @@ bool selEnd() {
         sel->bRun = last;
         sel->bOff = (int)runs[last].text.size();
     }
+    if (focused && sel->active()) {
+        g_escFrame = ImGui::GetFrameCount();
+        g_escCtx = &g;
+    }
     if (focused && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         sel->clear();
         return false;
@@ -736,6 +757,68 @@ bool selEnd() {
         return true;
     }
     return false;
+}
+
+// --- Sélection commune ------------------------------------------------------------
+
+SelScope::SelScope(const char* seed) { open(ImGui::GetID(seed)); }
+SelScope::SelScope(int seed) { open(ImGui::GetID(seed)); }
+
+void SelScope::open(unsigned id) {
+    if (g_sel || ImGui::GetCurrentWindow()->SkipItems) return;
+    id_ = id ? id : 1;
+    selBegin(&g_shared, (int)(id_ & 0x7fffffff));
+}
+
+SelScope::~SelScope() {
+    if (!id_) return;
+    const int owner = (int)(id_ & 0x7fffffff);
+    ImGui::PushID(owner);
+    if (selEnd()) g_copied = true;
+    if (g_shared.owner == owner && g_shared.active()) {
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+            g_overBlock)
+            ImGui::OpenPopup("##selctx");
+        if (ImGui::BeginPopup("##selctx")) {
+            if (ImGui::MenuItem("Copier la sélection", util::shortcutText("Ctrl+C").c_str())) {
+                ImGui::SetClipboardText(g_shared.text.c_str());
+                g_copied = true;
+            }
+            ImGui::EndPopup();
+        }
+    }
+    ImGui::PopID();
+}
+
+void plainText(std::string_view text, const ImVec4* color, bool wrap) {
+    ImGuiWindow* win = ImGui::GetCurrentWindow();
+    if (win->SkipItems) return;
+    const char* b = text.data() ? text.data() : "";
+    const ImGuiID seed = ImHashStr(b, text.size(), win->IDStack.back());  // avant le groupe et le style
+    float right = FLT_MAX;
+    if (wrap) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        right = p.x + ImGui::CalcWrapWidthForPos(p, std::max(0.0f, win->DC.TextWrapPos));
+    }
+    SelScope scope((int)seed);
+    if (color) ImGui::PushStyleColor(ImGuiCol_Text, *color);
+    // Lignes serrées, comme un seul TextWrapped.
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0));
+    ImGui::BeginGroup();
+    selTextWrapped(std::string_view(b, text.size()), right);
+    ImGui::PopStyleVar();
+    ImGui::EndGroup();
+    if (color) ImGui::PopStyleColor();
+}
+
+void plainText(std::string_view text, const ImVec4& color) { plainText(text, &color); }
+
+const std::string& scopeSelection() { return g_shared.text; }
+
+bool selTakeCopied() { return std::exchange(g_copied, false); }
+
+bool selHandlesEscape() {
+    return g_escCtx == ImGui::GetCurrentContext() && ImGui::GetFrameCount() - g_escFrame <= 1;
 }
 
 void selectableText(const char* id, const std::string& text, float width, ImFont* font) {

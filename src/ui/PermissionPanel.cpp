@@ -29,12 +29,13 @@ void mono(ImFont* f, const std::string& text, const ImVec4* color = nullptr, int
     if (color) ImGui::PushStyleColor(ImGuiCol_Text, *color);
     ImGui::PushTextWrapPos(0.0f);
     int n = 0;
+    ui::SelScope sel(text.c_str());
     for (auto& l : util::splitLines(text)) {
         if (++n > maxLines) {
             ImGui::TextDisabled("… (%d lignes au total)", (int)util::splitLines(text).size());
             break;
         }
-        ImGui::TextUnformatted(l.c_str());
+        ui::plainText(l);
     }
     ImGui::PopTextWrapPos();
     if (color) ImGui::PopStyleColor();
@@ -85,7 +86,7 @@ void App::drawQuestionFields(OpenConversation& oc, const claude::PermissionReque
         ImGui::PushID(qi++);
         ImGui::SeparatorText(jstr(q, "header").c_str());
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(question.c_str());
+        ui::plainText(question);
         ImGui::PopTextWrapPos();
         std::string& ans = oc.answers[question];
         auto selected = util::split(ans, '\x1f');
@@ -151,7 +152,7 @@ void App::drawRequestDetail(const claude::PermissionRequest& p) {
         if (!jstr(in, "description").empty()) ImGui::TextDisabled("%s", jstr(in, "description").c_str());
         mono(fontMono, jstr(in, "command"), &pal.codeText);
     } else if (p.toolName == "Edit" || p.toolName == "MultiEdit") {
-        ImGui::TextUnformatted(jstr(in, "file_path").c_str());
+        ui::plainText(jstr(in, "file_path"));
         auto diff = [&](const json& e) {
             mono(fontMono, jstr(e, "old_string"), &pal.diffDel, 15);
             mono(fontMono, jstr(e, "new_string"), &pal.diffAdd, 15);
@@ -159,11 +160,11 @@ void App::drawRequestDetail(const claude::PermissionRequest& p) {
         if (in.contains("edits")) for (auto& e : in["edits"]) diff(e);
         else diff(in);
     } else if (p.toolName == "Write") {
-        ImGui::TextUnformatted(jstr(in, "file_path").c_str());
+        ui::plainText(jstr(in, "file_path"));
         mono(fontMono, jstr(in, "content"), &pal.diffAdd, 20);
     } else if (p.toolName == "WebFetch") {
-        ImGui::TextUnformatted(jstr(in, "url").c_str());
-        ImGui::TextDisabled("%s", jstr(in, "prompt").c_str());
+        ui::plainText(jstr(in, "url"));
+        ui::plainText(jstr(in, "prompt"), ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     } else if (p.toolName == "ExitPlanMode") {
         ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
         ui::renderMarkdown(ui::parseMarkdown(jstr(in, "plan")), md, 99991);
@@ -222,19 +223,19 @@ void App::drawPendingRequest(OpenConversation& oc, const claude::PermissionReque
             for (size_t i = 0; i < lines.size() && i < 6; ++i) shown += (i ? "\n" : "") + lines[i];
             if (sum != command) {
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextUnformatted(util::firstLine(sum, 160).c_str());
+                ui::plainText(util::firstLine(sum, 160));
                 ImGui::PopTextWrapPos();
             }
             ImGui::PushFont(fontMono, 0.0f);
             ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(pal.codeText, "%s", shown.c_str());
+            ui::plainText(shown, pal.codeText);
             ImGui::PopTextWrapPos();
             ImGui::PopFont();
             if (lines.size() > 6) ImGui::TextDisabled("%d lignes de plus : voir « Détails »", (int)lines.size() - 6);
             ImGui::TextDisabled("dossier : %s", ui::shortPath(oc.session->cwd, 3).c_str());
         } else if (!sum.empty()) {
             ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted(util::firstLine(sum, 160).c_str());
+            ui::plainText(util::firstLine(sum, 160));
             ImGui::PopTextWrapPos();
         }
         if (ImGui::TreeNode(plan ? "Plan" : "Détails")) {

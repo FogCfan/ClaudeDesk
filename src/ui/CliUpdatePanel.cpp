@@ -124,7 +124,7 @@ void App::drawCliUpdateCard() {
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking);
     auto dim = [&](const std::string& t) {
         ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
-        ImGui::TextWrapped("%s", t.c_str());
+        ui::plainText(t);
         ImGui::PopStyleColor();
     };
     if (updating) {
@@ -141,7 +141,7 @@ void App::drawCliUpdateCard() {
     ImGui::PopFont();
     dim(v.installed + " → " + v.offered);
     if (cliUpdateFailed_) {
-        ImGui::TextWrapped("%s", util::truncateUtf8(cliUpdater_.error(), 240).c_str());
+        ui::plainText(util::truncateUtf8(cliUpdater_.error(), 240));
         dim("Claude Code est peut-être ouvert ailleurs (terminal, éditeur). Fermez-le puis réessayez, ou lancez : " +
             cliUpdater_.command().display);
     } else if (cliUpdateWanted_) {

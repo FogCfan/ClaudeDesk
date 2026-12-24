@@ -254,7 +254,7 @@ void App::drawPilotageBody(int64_t nowT) {
     if (o.state == claude::OrchState::Finished) {
         ImGui::Spacing();
         ImGui::SeparatorText("Bilan");
-        ImGui::TextUnformatted(economyReportText().c_str());
+        ui::plainText(economyReportText(), nullptr, false);
     }
 }
 

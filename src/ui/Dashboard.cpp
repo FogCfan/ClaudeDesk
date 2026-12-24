@@ -3,6 +3,7 @@
 // autorisations en un clic, réponse rapide) + un fil d'activité global.
 // S'affiche dans la fenêtre principale (Ctrl+2) ou dans sa propre fenêtre (Ctrl+Maj+D).
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <cfloat>
 
@@ -185,7 +186,7 @@ const char* const kOrchKey = "orch:";
 void dimWrapped(const std::string& text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text.c_str());
+    ui::plainText(text);
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
 }
@@ -432,6 +433,7 @@ void App::drawActivityFeed() {
         if (shown.size() >= 250) break;
     }
     int n = 0;
+    auto feedSel = std::make_optional<ui::SelScope>("##feedsel");  // un glisser prend plusieurs lignes
     for (auto it = shown.rbegin(); it != shown.rend(); ++it) {
         const ActivityEvent& ev = **it;
         ++n;
@@ -461,11 +463,12 @@ void App::drawActivityFeed() {
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Text, ev.kind == ActivityKind::Tool ? pal.dim : ImGui::GetStyleColorVec4(ImGuiCol_Text));
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(ev.text.c_str());
+        ui::plainText(ev.text);
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         ImGui::PopID();
     }
+    feedSel.reset();
     if (atBottom) {
         ImGui::SetScrollHereY(1.0f);
         feedSeenSeq_ = activitySeq_;

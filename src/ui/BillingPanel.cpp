@@ -304,7 +304,7 @@ void App::drawApiLimitWindow() {
     ImGui::TextColored(pal.warn, "Limite de dépenses atteinte");
     ImGui::PopFont();
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + em * 32);
-    ImGui::TextUnformatted(st.reason.empty() ? "Limite de dépenses API atteinte." : st.reason.c_str());
+    ui::plainText(st.reason.empty() ? "Limite de dépenses API atteinte." : st.reason.c_str());
     ImGui::TextColored(pal.dim, "Avec une clé API, chaque message est facturé. Vous avez fixé cette limite pour ne pas la "
                                 "dépasser sans le savoir.");
     if (!apiPendingText_.empty())

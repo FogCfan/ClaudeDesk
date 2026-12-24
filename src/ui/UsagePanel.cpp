@@ -19,7 +19,7 @@ namespace {
 
 void dimWrapped(const std::string& text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", text.c_str());
+    ui::plainText(text);
     ImGui::PopStyleColor();
 }
 

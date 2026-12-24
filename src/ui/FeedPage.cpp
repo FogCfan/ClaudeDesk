@@ -294,7 +294,7 @@ void App::drawDashboard(bool detached) {
         const std::string line = sinceLabel(dashSince_, util::nowUnix()) + " : " + news;
         ImGui::AlignTextToFramePadding();
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(pal.dim, "%s", line.c_str());
+        ui::plainText(line, pal.dim);
         ImGui::PopTextWrapPos();
         const float buttons = ui::buttonWidth("Fermer l'activité") + ui::buttonWidth("Masquer") + fs * 2;
         if (ImGui::CalcTextSize(line.c_str()).x + buttons < ImGui::GetContentRegionAvail().x) ImGui::SameLine(0, fs);
@@ -523,7 +523,7 @@ void App::drawDashboard(bool detached) {
                 if (last) {
                     ImGui::PushTextWrapPos(0.0f);
                     ImGui::TextDisabled("Dernier compte rendu, %s :", last->agent.c_str());
-                    ImGui::TextUnformatted(util::truncateUtf8(last->report, 300).c_str());
+                    ui::plainText(util::truncateUtf8(last->report, 300));
                     ImGui::PopTextWrapPos();
                     ImGui::Separator();
                 }
@@ -831,7 +831,7 @@ void App::drawFeedDelegate(bool detached) {
     if (!why.empty()) {
         ui::sameLineIfFits(ImGui::CalcTextSize(why.c_str()).x);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(pal.warn, "%s", why.c_str());
+        ui::plainText(why, pal.warn);
         ImGui::PopTextWrapPos();
         ui::sameLineIfFits(ui::buttonWidth("Ouvrir la page"));
         if (ui::chip("Ouvrir la page", &pal.link)) openProjectOrchestrator(f);

@@ -111,7 +111,7 @@ std::string count(size_t n, const char* one, const char* many) { return std::to_
 
 void dim(const std::string& t) {
     ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
-    ImGui::TextWrapped("%s", t.c_str());
+    ui::plainText(t);
     ImGui::PopStyleColor();
 }
 bool primary(const char* label) {
@@ -762,7 +762,7 @@ void App::drawResumeSources() {
             }
             if (r.chatJob && !r.chatJob->ok) {
                 ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
-                ImGui::TextWrapped("%s", r.chatJob->error.c_str());
+                ui::plainText(r.chatJob->error);
                 ImGui::PopStyleColor();
             }
         }
@@ -948,7 +948,7 @@ void App::drawResumeHistory() {
             ImGui::TextColored(pal.warn, "%s", count(r.failed.size(), "résumé a échoué.", "résumés ont échoué.").c_str());
         if (!r.error.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, pal.err);
-            ImGui::TextWrapped("%s", util::truncateUtf8(r.error, 300).c_str());
+            ui::plainText(util::truncateUtf8(r.error, 300));
             ImGui::PopStyleColor();
         }
         ImGui::BeginDisabled(claudeExe_.empty());

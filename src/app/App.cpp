@@ -429,9 +429,10 @@ int App::run(int argc, char** argv) {
             orchBudgetOpen_ = optPanel_.size() > 7 && optPanel_.compare(optPanel_.size() - 7, 7, ":detail") == 0;
         }
         // --panel orchestrator:pause / :termine / :bloque : les autres états, sans rien lancer.
-        if (orch_ && (optPanel_ == "orchestrator:pause" || optPanel_ == "orchestrator:termine")) {
+        if (orch_ && (optPanel_ == "orchestrator:pause" || optPanel_ == "orchestrator:termine" ||
+                      optPanel_ == "orchestrator:termine:selection")) {
             auto& o = *orch_;
-            const bool done = optPanel_ == "orchestrator:termine";
+            const bool done = optPanel_ != "orchestrator:pause";  // « :termine:selection » : glisser simulé dans le bilan
             o.state = done ? claude::OrchState::Finished : claude::OrchState::Paused;
             o.cycle = done ? 5 : 3;
             o.settings.maxCycles = 8;
@@ -1174,6 +1175,7 @@ void App::frame() {
     drawArtifactGallery();
     drawArtifactViewer();
     drawPalette();
+    if (ui::selTakeCopied()) toast("Sélection copiée.");
     if (!ui::tickDictation(now_)) toast("La dictée du système n'a pas pu s'ouvrir : cliquez d'abord dans un champ de saisie.", true);
     if (!step) drawCliUpdateCard();
 
@@ -2410,8 +2412,9 @@ void App::handleGlobalShortcuts() {
             }
         }
     }
-    // Échap quitte d'abord le mode « Sélectionner » (géré par drawConversation) ; sinon il interrompt Claude.
-    if (ImGui::Shortcut(ImGuiKey_Escape, g) && oc && !oc->hasTextSelection() && oc->session->state == claude::SessionState::Busy)
+    // Échap quitte d'abord le mode « Sélectionner » (géré par drawConversation) ou efface la sélection à la souris ; sinon il interrompt Claude.
+    if (ImGui::Shortcut(ImGuiKey_Escape, g) && oc && !oc->hasTextSelection() && !ui::selHandlesEscape() &&
+        oc->session->state == claude::SessionState::Busy)
         oc->session->interrupt();
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F, g) && oc) oc->focusSearch = oc->showSearch = !oc->showSearch;
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_L, g) && oc) oc->focusEditor = true;

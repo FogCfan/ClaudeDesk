@@ -1036,7 +1036,7 @@ void App::drawFileInspector() {
     ui::icon(ui::fileIcon(name));
     ImGui::SameLine();
     ImGui::PushFont(fontBold, 0.0f);
-    ImGui::TextWrapped("%s", name.c_str());
+    ui::plainText(name);
     ImGui::PopFont();
     ws::Folder* owner = selectedFileOwner_.empty() ? nullptr : workspace_.findFolderByPath(util::pathFromUtf8(selectedFileOwner_));
     if (owner) ImGui::TextDisabled("Document de référence · %s", owner->displayPath().c_str());
@@ -1044,7 +1044,7 @@ void App::drawFileInspector() {
     uintmax_t size = fs::file_size(p, ec);
     ImGui::TextDisabled("%s", ec ? "" : humanSize(size).c_str());
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", selectedFile_.c_str());
+    ui::plainText(selectedFile_, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::PopTextWrapPos();
     if (ImGui::Button("Ouvrir")) util::openInShell(selectedFile_);
     ImGui::SameLine();
@@ -1086,7 +1086,7 @@ void App::drawFileInspector() {
         ImGui::SeparatorText("Aperçu");
         ImGui::BeginChild("##preview", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
         ImGui::PushFont(fontMono, 0.0f);
-        ImGui::TextUnformatted(cachedText.c_str());
+        ui::plainText(cachedText, nullptr, false);
         ImGui::PopFont();
         ImGui::EndChild();
     }
@@ -1134,14 +1134,14 @@ void App::drawInspector() {
             ui::icon(isBrainConversation(folder, *m) ? ui::Icon::Orchestrator : ui::Icon::Chat);
             ImGui::SameLine();
             ImGui::PushFont(fontBold, 0.0f);
-            ImGui::TextWrapped("%s", m->title.c_str());
+            ui::plainText(m->title);
             ImGui::PopFont();
             ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
-            ImGui::TextWrapped("%s", folder->displayPath().c_str());
+            ui::plainText(folder->displayPath());
             std::string facts = std::to_string(m->messages) + " message" + (m->messages > 1 ? "s" : "");
             if (!m->model.empty()) facts += " · " + claude::modelDisplayName(m->model);
             facts += " · " + util::humanDate(m->updated);
-            ImGui::TextWrapped("%s", facts.c_str());
+            ui::plainText(facts);
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Créée %s · modifiée %s\n%s en équivalent API", util::humanDate(m->created).c_str(),
@@ -1318,7 +1318,7 @@ void App::drawInspector() {
             }
         } else {
             ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
-            ImGui::TextWrapped("Dossier de travail : %s", f->effectiveCwd().empty() ? "(par défaut)" : f->effectiveCwd().c_str());
+            ui::plainText("Dossier de travail : " + (f->effectiveCwd().empty() ? std::string("(par défaut)") : f->effectiveCwd()));
             ImGui::PopStyleColor();
             if (ImGui::TreeNode("Dossier de travail spécifique")) {
                 ImGui::SetNextItemWidth(-1);
