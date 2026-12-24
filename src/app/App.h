@@ -115,6 +115,14 @@ struct TurnArtifacts {
     bool reports = false;  // discussion d'orchestration : jamais de vignettes sous les tours
     int toSee = -1;        // discussion d'orchestration : résultats « À voir » du tour (-1 : pas compté)
     uint64_t toSeeRev = 0;  // tri pour lequel il a été compté
+    std::vector<claude::Artifact> shown;  // tour fini d'une conversation ordinaire : « À voir », en ordre d'arrivée
+    int work = 0;                         // ses fichiers de travail
+    uint64_t sortRev = 0;                 // choix pris en compte
+};
+
+struct ConversationSort {  // résultats triés d'une conversation, refaits quand la liste des fichiers change
+    std::string sig;
+    std::vector<claude::SortedArtifact> files;
 };
 
 struct OpenConversation {
@@ -173,6 +181,7 @@ struct OpenConversation {
     std::string denyReason;
     std::unordered_map<std::string, std::string> answers;        // question -> réponse
     std::unordered_map<std::string, std::string> otherAnswers;   // question -> texte « Autre »
+    ConversationSort sortedResults;
 };
 // Arrête les sessions au repos (elles reprennent au prochain message) ; vrai s'il reste un tour en cours (LoginPanel.cpp).
 bool restartIdleSessions(std::vector<std::unique_ptr<OpenConversation>>& open);
@@ -554,10 +563,7 @@ private:
     void drawPlayer(const claude::Artifact& a, const ui::PreviewImage* poster);
     std::string galleryConv_;          // galerie ouverte sur cette conversation ("" : fermée)
     int galleryFilter_ = 0;
-    struct GallerySort {  // contenu trié de la galerie, refait quand la liste des fichiers change
-        std::string sig;
-        std::vector<claude::SortedArtifact> files;
-    } gallerySort_;
+    claude::ArtifactSortInput conversationSortInput(const OpenConversation& oc);  // projet et choix (lit le disque)
     const std::vector<claude::SortedArtifact>& sortedConversationArtifacts(OpenConversation& oc);
     claude::ArtifactContext artifactContext(const OpenConversation& oc);
     const std::vector<claude::Artifact>& turnArtifacts(OpenConversation& oc, int first, int last);

@@ -403,11 +403,16 @@ void App::drawConversation(OpenConversation& oc, bool reading) {
         const char* searchLabel = oc.showSearch ? "Rechercher ×###search" : "Rechercher###search";
         const char* moreLabel = recapRunning ? "Résumé…###convmore" : restarting ? "↻ Repart…###convmore" : "…###convmore";
         const bool orchResults = settings_.artifactPreviews && orchResultsFor(s.localId);  // « À voir » seulement
-        const int results = !settings_.artifactPreviews ? 0 : orchResults ? orchResults_.toSee : (int)conversationArtifacts(oc).size();
-        const std::string resultsLabel = "Résultats (" + std::to_string(results) + ")###results";
+        int results = orchResults ? orchResults_.toSee : 0;  // « À voir » seulement, comme dans la fenêtre ouverte
+        bool hasResults = results > 0;
+        if (settings_.artifactPreviews && !orchResults) {
+            for (const claude::SortedArtifact& a : sortedConversationArtifacts(oc)) results += a.toSee;
+            hasResults = !sortedConversationArtifacts(oc).empty();
+        }
+        const std::string resultsLabel = (results ? "Résultats (" + std::to_string(results) + ")" : std::string("Résultats")) + "###results";
         float sp = ImGui::GetStyle().ItemSpacing.x * 0.5f;
         float bw = ui::buttonWidth(searchLabel) + ui::buttonWidth(moreLabel) + sp +
-                   (results ? ui::buttonWidth(resultsLabel.c_str()) + sp : 0.0f);
+                   (hasResults ? ui::buttonWidth(resultsLabel.c_str()) + sp : 0.0f);
         // Le fil d'Ariane prend ce qui reste, raccourci par la gauche
         float room = avail - bw - ImGui::GetFontSize();
         std::string where = f ? f->displayPath() : "Non classée";
@@ -426,7 +431,7 @@ void App::drawConversation(OpenConversation& oc, bool reading) {
             ImGui::SetCursorPosX(startX + std::max(0.0f, avail - bw));
         }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp, ImGui::GetStyle().ItemSpacing.y));
-        if (results) {
+        if (hasResults) {
             if (ui::chip(resultsLabel.c_str(), &pal2.link)) {
                 if (orchResults) openOrchResults();
                 else galleryConv_ = galleryConv_ == s.localId ? std::string() : s.localId;

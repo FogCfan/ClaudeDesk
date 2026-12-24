@@ -448,8 +448,9 @@ L'onglet « Résultats » montre « À voir » et « Historique » (par tâche d
 `sortArtifacts` / `artifactHistory` ; `src/app/OrchResults` lit les conversations fermées (fichiers et réponses `@@HUMAIN` /
 `@@TERMINE`) et `<projet>/_choix-resultats.json` (choix au clic droit). Tri refait seulement quand ses entrées changent. Dans la
 discussion d'orchestration, les compteurs ne comptent que « À voir » et ouvrent cet onglet (le menu « Résultats » de
-l'arbre aussi). La galerie d'une autre conversation montre « À voir » puis « Fichiers de travail » replié ; sa dernière
-réponse y tient lieu de bilan. `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
+l'arbre aussi). Une autre conversation est triée de même, la réponse de chaque tour tenant lieu de bilan : galerie (« À voir » puis
+« Fichiers de travail » replié), compteur du lien « Résultats » et bande de fin de tour (vignettes « À voir », puis une
+ligne « Fichiers de travail · N » qui ouvre la galerie). `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
 (`App::drawPlayer`) par le décodeur du système — AVFoundation (`VideoPlayer_mac.mm`), Media Foundation (mfplat.dll chargée à la
 demande : ne pas l'ajouter aux bibliothèques liées, elle manque aux Windows « N ») ; format refusé → « Lecteur du système ». Réglages
 `artifactPreviews`, `webPreviews`. `third_party/stb/stb_image.h` : domaine public.

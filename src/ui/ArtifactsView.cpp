@@ -1,5 +1,6 @@
 // Résultats produits par Claude et les agents : aperçus sous chaque tour, visionneuse, galerie, onglet « Résultats » de
 // l'orchestrateur. La détection est dans claude/Artifacts, le chargement des aperçus dans ui/Preview.
+#include <set>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -204,6 +205,50 @@ claude::ArtifactContext App::artifactContext(const OpenConversation& oc) {
     return c;
 }
 
+claude::ArtifactSortInput App::conversationSortInput(const OpenConversation& oc) {
+    claude::ArtifactSortInput in;
+    const std::string& id = oc.session->localId;
+    in.project = oc.session->cwd;
+    for (auto& p : workspace_.projects()) {
+        bool mine = false;
+        for (auto& m : p->conversations) mine |= m.id == id;
+        for (ws::Folder* ch : p->agents())
+            for (auto& m : ch->conversations) mine |= m.id == id;
+        if (!mine) continue;
+        in.project = p->effectiveCwd();
+        in.choices = loadResultChoices(p->path / kResultChoicesFile);
+        break;
+    }
+    return in;
+}
+
+namespace {
+// La dernière réponse d'un tour tient lieu de bilan : un fichier qu'elle cite est à voir.
+void addTurnReply(const std::vector<Entry>& es, int first, int last, std::vector<std::string>& replies) {
+    for (int i = last; i >= first; --i)
+        if (es[(size_t)i].kind == EntryKind::Assistant && es[(size_t)i].parentToolUseId.empty() && !es[(size_t)i].text.empty()) {
+            replies.push_back("@@TERMINE\n" + es[(size_t)i].text + "\n@@FIN");
+            return;
+        }
+}
+}  // namespace
+
+// Tri d'une conversation seule, avec la réponse de chacun de ses tours. Les choix du projet s'appliquent.
+const std::vector<claude::SortedArtifact>& App::sortedConversationArtifacts(OpenConversation& oc) {
+    const std::vector<Artifact>& files = conversationArtifacts(oc);
+    ConversationSort& g = oc.sortedResults;
+    const std::string sig = std::to_string(oc.allArtifactsAt) + "/" + std::to_string(orchChoicesRev_);
+    if (sig == g.sig) return g.files;  // rien de neuf : ni disque ni tri
+    g.sig = sig;
+    claude::ArtifactSortInput in = conversationSortInput(oc);
+    const auto& es = oc.session->entries;
+    for (int i = 0, first = 0; i < (int)es.size(); ++i)
+        if (i + 1 == (int)es.size() || (es[(size_t)i + 1].kind == EntryKind::User && es[(size_t)i + 1].parentToolUseId.empty()))
+            addTurnReply(es, first, i, in.replies), first = i + 1;
+    g.files = claude::sortArtifacts(files, in);
+    return g.files;
+}
+
 const std::vector<Artifact>& App::turnArtifacts(OpenConversation& oc, int first, int last) {
     auto& es = oc.session->entries;
     TurnArtifacts& t = oc.turnArtifacts[first];
@@ -218,7 +263,7 @@ const std::vector<Artifact>& App::turnArtifacts(OpenConversation& oc, int first,
     const Entry& e = es[(size_t)last];
     const size_t sig = e.artifacts.size() * 4 + (busy ? 1 : 0) + (e.toolDone ? 2 : 0) + (size_t)last * 1024;
     // Tour en cours : relu chaque seconde. Tour fini : une fois, puis de loin en loin (fichier supprimé entre-temps).
-    if (sig == t.sig && now_ - t.at < (busy ? 1.0 : 20.0)) return t.items;
+    if (sig == t.sig && t.sortRev == orchChoicesRev_ && now_ - t.at < (busy ? 1.0 : 20.0)) return t.items;
     if (sig != t.sig && busy && now_ - t.at < 0.4) return t.items;
     // Longue conversation qu'on vient d'ouvrir : le travail est réparti sur plusieurs images.
     static double spent = 0, frameAt = -1;
@@ -254,6 +299,19 @@ const std::vector<Artifact>& App::turnArtifacts(OpenConversation& oc, int first,
     }
     t.items = std::move(found);
     t.final = !busy;
+    t.sortRev = orchChoicesRev_;
+    if (t.final && !t.reports) {
+        claude::ArtifactSortInput in = conversationSortInput(oc);
+        addTurnReply(es, first, last, in.replies);
+        std::set<std::string> see;
+        t.work = 0;
+        for (const claude::SortedArtifact& s : claude::sortArtifacts(t.items, in))
+            if (s.toSee) see.insert(util::toLower(s.key));
+            else ++t.work;
+        t.shown.clear();
+        for (const Artifact& a : t.items)  // l'ordre d'arrivée, pas celui du tri ; une vignette par fichier
+            if (see.erase(util::toLower(claude::artifactKey(a.path, in.project, in.copies)))) t.shown.push_back(a);
+    }
     spent += (double)(SDL_GetTicksNS() - t0) / 1e9;
     return t.items;
 }
@@ -447,14 +505,19 @@ void App::drawTurnArtifacts(OpenConversation& oc, int first, int last, float wid
             if (orch) openOrchResults();
             else galleryConv_ = oc.session->localId;
         }
-    } else if (count == 1) {
-        // Un seul résultat : en grand. Taille fixe, pour que rien ne bouge quand l'aperçu arrive.
-        const bool pic = claude::artifactHasPicture(items[0].kind);
-        drawArtifactTile(items, 0, std::min(width - 12, pic ? fs * 32 : fs * 26), pic ? fs * 19 : fs * 12, oc.session->localId);
     } else {
-        ImGui::TextColored(pal.dim, "%d résultats", count);
-        drawArtifactGrid(items, oc.session->localId, kMax);
-        if (count > kMax && ui::chip(("Tout voir (" + std::to_string(count) + ")").c_str(), &pal.link)) galleryConv_ = oc.session->localId;
+        const int n = (int)t.shown.size();
+        if (n == 1) {
+            // Un seul résultat : en grand. Taille fixe, pour que rien ne bouge quand l'aperçu arrive.
+            const bool pic = claude::artifactHasPicture(t.shown[0].kind);
+            drawArtifactTile(t.shown, 0, std::min(width - 12, pic ? fs * 32 : fs * 26), pic ? fs * 19 : fs * 12, oc.session->localId);
+        } else if (n > 1) {
+            ImGui::TextColored(pal.dim, "%d résultats", n);
+            drawArtifactGrid(t.shown, oc.session->localId, kMax);
+            if (n > kMax && ui::chip(("Tout voir (" + std::to_string(n) + ")").c_str(), &pal.link)) galleryConv_ = oc.session->localId;
+        }
+        if (t.work && ui::chip(("Fichiers de travail · " + std::to_string(t.work) + "###turnwork").c_str(), &pal.dim))
+            galleryConv_ = oc.session->localId;
     }
     ImGui::Unindent(4);
     ImGui::Dummy(ImVec2(0, 4));
@@ -892,35 +955,6 @@ bool inFamily(ArtifactKind k, int family) {
 constexpr const char* kFamilies[] = {"Tout", "Images", "Documents", "Tableaux", "Sons et vidéos"};
 
 }  // namespace
-
-// Tri d'une conversation seule : sa dernière réponse tient lieu de bilan. Les choix du projet s'appliquent.
-const std::vector<claude::SortedArtifact>& App::sortedConversationArtifacts(OpenConversation& oc) {
-    const std::vector<Artifact>& files = conversationArtifacts(oc);
-    GallerySort& g = gallerySort_;
-    const std::string sig = oc.session->localId + ":" + std::to_string(oc.allArtifactsAt);
-    if (sig == g.sig) return g.files;  // rien de neuf : ni disque ni tri
-    g.sig = sig;
-    claude::ArtifactSortInput in;
-    in.project = oc.session->cwd;
-    for (auto& p : workspace_.projects()) {
-        bool mine = false;
-        for (auto& m : p->conversations) mine |= m.id == oc.session->localId;
-        for (ws::Folder* ch : p->agents())
-            for (auto& m : ch->conversations) mine |= m.id == oc.session->localId;
-        if (!mine) continue;
-        in.project = p->effectiveCwd();
-        in.choices = loadResultChoices(p->path / kResultChoicesFile);
-        break;
-    }
-    const auto& es = oc.session->entries;
-    for (auto it = es.rbegin(); it != es.rend(); ++it)
-        if (it->kind == EntryKind::Assistant && !it->text.empty()) {
-            in.replies.push_back("@@TERMINE\n" + it->text + "\n@@FIN");
-            break;
-        }
-    g.files = claude::sortArtifacts(files, in);
-    return g.files;
-}
 
 void App::drawArtifactGallery() {
     if (galleryConv_.empty()) return;
