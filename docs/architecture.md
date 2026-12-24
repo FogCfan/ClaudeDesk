@@ -440,6 +440,9 @@ visionneuse, galerie, onglet « Résultats » de l'orchestrateur, `drawInlineIma
 (`App::drawPlayer`) par le décodeur du système — AVFoundation (`VideoPlayer_mac.mm`), Media Foundation (mfplat.dll chargée à la
 demande : ne pas l'ajouter aux bibliothèques liées, elle manque aux Windows « N ») ; format refusé → « Lecteur du système ». Réglages
 `artifactPreviews`, `webPreviews`. `third_party/stb/stb_image.h` : domaine public.
+Tri et historique, sans interface ni disque : `sortArtifacts` (« À voir » / « Fichiers de travail » : choix de
+l'utilisateur, puis cité dans @@HUMAIN / @@TERMINE, dossier de travail, format à remettre ; une seule copie par fichier)
+et `artifactHistory` (par tâche, sinon par jour). Choix enregistrés : `ArtifactChoices` (chemins relatifs au projet).
 
 ## src/ui — panneaux
 

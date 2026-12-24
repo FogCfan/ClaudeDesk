@@ -5,8 +5,10 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <set>
 
+#include "claude/Orchestrator.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
 #include "util/Zip.h"
@@ -364,6 +366,181 @@ std::string saveMediaImage(const std::string& dir, const std::string& mediaType,
     if (fs::exists(p, ec)) return util::pathToUtf8(p);
     if (!util::writeFileAtomic(p, std::string(data.begin(), data.end()))) return {};
     return util::pathToUtf8(p);
+}
+
+// --- Tri et historique ----------------------------------------------------------------------------------------------
+
+namespace {
+
+std::string slashes(std::string p) {
+    std::replace(p.begin(), p.end(), '\\', '/');
+    while (util::startsWith(p, "./")) p.erase(0, 2);
+    return p;
+}
+
+// Les disques de Windows et de macOS ignorent la casse.
+std::string fold(const std::string& p) { return util::toLower(p); }
+
+bool under(const std::string& path, std::string dir, std::string& rest) {
+    dir = slashes(dir);
+    while (!dir.empty() && dir.back() == '/') dir.pop_back();
+    if (dir.empty() || path.size() <= dir.size() + 1 || path[dir.size()] != '/' || fold(path.substr(0, dir.size())) != fold(dir))
+        return false;
+    rest = path.substr(dir.size() + 1);
+    return true;
+}
+
+bool inWorkFolder(const std::string& key) {
+    const std::string k = "/" + fold(key);
+    const bool outside = !key.empty() && (key[0] == '/' || (key.size() > 1 && key[1] == ':'));
+    if (outside)
+        for (const char* t : {"/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"})
+            if (util::startsWith(fold(key), t)) return true;
+    if (outside && k.find("/appdata/local/temp/") != std::string::npos) return true;
+    const std::vector<std::string> parts = util::split(k, '/');
+    for (size_t i = 0; i + 1 < parts.size(); ++i) {  // les dossiers seulement, pas le nom du fichier
+        const std::string& d = parts[i];
+        if (d == "_captures" || d == "_fond" || d == "build" || (d.size() > 1 && d[0] == '.' && d != "..")) return true;
+    }
+    return false;
+}
+
+bool handOver(ArtifactKind k) {
+    return k == ArtifactKind::Document || k == ArtifactKind::Sheet || k == ArtifactKind::Slides || k == ArtifactKind::Pdf ||
+           k == ArtifactKind::Video || k == ArtifactKind::Audio;
+}
+
+bool contains(const std::vector<std::string>& list, const std::string& key) {
+    for (auto& v : list)
+        if (fold(slashes(v)) == fold(key)) return true;
+    return false;
+}
+
+}  // namespace
+
+void setArtifactChoice(ArtifactChoices& c, const std::string& key, ArtifactChoice choice) {
+    for (auto* list : {&c.kept, &c.hidden})
+        list->erase(std::remove_if(list->begin(), list->end(),
+                                   [&](const std::string& v) { return fold(slashes(v)) == fold(slashes(key)); }),
+                    list->end());
+    if (choice == ArtifactChoice::Kept) c.kept.push_back(slashes(key));
+    if (choice == ArtifactChoice::Hidden) c.hidden.push_back(slashes(key));
+}
+
+json artifactChoicesToJson(const ArtifactChoices& c) { return {{"kept", c.kept}, {"hidden", c.hidden}}; }
+
+ArtifactChoices artifactChoicesFromJson(const json& j) {
+    ArtifactChoices c;
+    if (!j.is_object()) return c;
+    auto read = [&](const char* name, std::vector<std::string>& out) {
+        if (auto it = j.find(name); it != j.end() && it->is_array())
+            for (auto& v : *it)
+                if (v.is_string()) out.push_back(v.get<std::string>());
+    };
+    read("kept", c.kept);
+    read("hidden", c.hidden);
+    return c;
+}
+
+std::string artifactKey(const std::string& path, const std::string& project, const std::vector<std::string>& copies) {
+    const std::string p = slashes(util::pathToUtf8(util::pathFromUtf8(slashes(path)).lexically_normal()));
+    std::string rest;
+    for (auto& c : copies)
+        if (under(p, c, rest)) return rest;
+    std::string root = slashes(project);
+    while (!root.empty() && root.back() == '/') root.pop_back();
+    if (!root.empty() && under(p, root + ".agents", rest))
+        if (size_t cut = rest.find('/'); cut != std::string::npos) return rest.substr(cut + 1);
+    if (under(p, root, rest)) return rest;
+    return p;
+}
+
+std::vector<SortedArtifact> sortArtifacts(const std::vector<Artifact>& files, const ArtifactSortInput& in) {
+    // Chemins cités à l'utilisateur ; le bilan l'emporte sur une question.
+    std::map<std::string, bool> cited;  // clé → dans le bilan
+    for (auto& reply : in.replies)
+        for (auto& sg : splitDirectiveSegments(reply)) {
+            const bool done = sg.kind == TextSegment::Done;
+            if (!done && sg.kind != TextSegment::Human) continue;
+            for (auto& p : extractArtifactPaths(sg.header + "\n" + sg.body))
+                cited[fold(artifactKey(p, in.project, in.copies))] |= done;
+        }
+
+    std::vector<SortedArtifact> out;
+    std::map<std::string, size_t> at;
+    auto inMain = [&](const Artifact& a) {
+        std::string rest;
+        return under(slashes(a.path), in.project, rest);
+    };
+    for (auto& a : files) {
+        const std::string key = artifactKey(a.path, in.project, in.copies);
+        auto [it, added] = at.emplace(fold(key), out.size());
+        if (added) {
+            out.push_back({a, key, false, {}, a.mtime});
+            continue;
+        }
+        SortedArtifact& s = out[it->second];
+        if (a.mtime > 0 && (s.madeAt <= 0 || a.mtime < s.madeAt)) s.madeAt = a.mtime;
+        const bool better = inMain(a) != inMain(s.file) ? inMain(a) : a.mtime > s.file.mtime;
+        const std::string agent = !s.file.agent.empty() ? s.file.agent : a.agent;
+        if (better) s.file = a;
+        s.file.agent = agent;
+    }
+
+    for (auto& s : out) {
+        auto set = [&](bool see, const char* why) { s.toSee = see, s.reason = why; };
+        const auto quoted = cited.find(fold(s.key));
+        if (contains(in.choices.hidden, s.key)) set(false, "masqué par vous");
+        else if (contains(in.choices.kept, s.key)) set(true, "gardé par vous");
+        else if (quoted != cited.end()) set(true, quoted->second ? "cité dans le bilan" : "cité dans une question");
+        else if (s.file.capture) set(false, "capture d'un outil");
+        else if (inWorkFolder(s.key)) set(false, "dossier de travail");
+        else if (handOver(s.file.kind)) set(true, "document à remettre");
+        else set(false, "fichier de travail");
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const SortedArtifact& a, const SortedArtifact& b) { return a.file.mtime > b.file.mtime; });
+    return out;
+}
+
+std::vector<ArtifactHistoryGroup> artifactHistory(const std::vector<SortedArtifact>& files,
+                                                  const std::vector<ArtifactTask>& tasks, const ArtifactSortInput& in) {
+    std::vector<std::set<std::string>> touched(tasks.size());
+    for (size_t i = 0; i < tasks.size(); ++i)
+        for (auto& f : tasks[i].files) touched[i].insert(fold(artifactKey(f, in.project, in.copies)));
+    auto end = [&](size_t i) { return tasks[i].doneAt > 0 ? tasks[i].doneAt : INT64_MAX; };
+
+    std::map<std::string, ArtifactHistoryGroup> groups;
+    for (auto& s : files) {
+        int best = -1;
+        for (size_t i = 0; i < tasks.size(); ++i)
+            if (touched[i].count(fold(s.key)) && (best < 0 || end(i) > end(best))) best = (int)i;
+        if (best < 0 && !s.file.agent.empty() && s.madeAt > 0)
+            for (size_t i = 0; i < tasks.size(); ++i)
+                // 2 s de marge : les dates des fichiers sont arrondies.
+                if (tasks[i].agent == s.file.agent && s.madeAt >= tasks[i].sentAt - 2 &&
+                    (tasks[i].doneAt <= 0 || s.madeAt <= tasks[i].doneAt + 2) && (best < 0 || end(i) > end(best)))
+                    best = (int)i;
+        const std::string day = best < 0 && s.madeAt > 0 ? util::isoFromUnix(s.madeAt).substr(0, 10) : std::string();
+        ArtifactHistoryGroup& g = groups[best < 0 ? "j" + day : "t" + std::to_string(best)];
+        if (best >= 0) {
+            const ArtifactTask& t = tasks[best];
+            g.task = true;
+            g.title = util::firstLine(t.title, 120);
+            g.agent = t.agent;
+            g.cycle = t.cycle;
+        } else {
+            g.title = day.empty() ? std::string("Date inconnue")
+                                  : day.substr(8, 2) + "/" + day.substr(5, 2) + "/" + day.substr(0, 4);
+        }
+        g.time = std::max(g.time, best >= 0 && tasks[best].doneAt > 0 ? tasks[best].doneAt : s.madeAt);
+        (s.toSee ? g.toSee : g.work).push_back(s);
+    }
+    std::vector<ArtifactHistoryGroup> out;
+    for (auto& g : groups) out.push_back(std::move(g.second));
+    std::stable_sort(out.begin(), out.end(),
+                     [](const ArtifactHistoryGroup& a, const ArtifactHistoryGroup& b) { return a.time > b.time; });
+    return out;
 }
 
 }  // namespace claude

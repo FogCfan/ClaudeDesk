@@ -14,6 +14,9 @@
 
 using namespace claude;
 
+// Midi, heure locale : les fichiers d'un essai tombent le même jour partout.
+static int64_t unixDay() { return util::unixFromIso("2026-12-20T12:00:00"); }
+
 namespace {
 
 struct Dir {
@@ -229,4 +232,119 @@ TEST_CASE("documents: CSV, notebook, SVG, GIF") {
     CHECK(util::gifFrameCount(gif, sizeof gif, &w, &h) == 2);
     CHECK(w == 2);
     CHECK(util::gifFrameCount(gif, 20) == 0);  // tronqué
+}
+
+namespace {
+Artifact made(const std::string& path, int64_t mtime = 100, const std::string& agent = {}) {
+    Artifact a;
+    a.path = path;
+    a.kind = artifactKind(path);
+    a.mtime = mtime;
+    a.agent = agent;
+    return a;
+}
+ArtifactSortInput sortInput(std::vector<std::string> replies = {}) {
+    ArtifactSortInput in;
+    in.project = "/travail/depot";
+    in.replies = std::move(replies);
+    return in;
+}
+SortedArtifact one(const Artifact& a, const ArtifactSortInput& in) { return sortArtifacts({a}, in).at(0); }
+}  // namespace
+
+TEST_CASE("tri des résultats : chaque règle") {
+    const ArtifactSortInput in = sortInput({"Voici.\n@@TERMINE\nBilan dans `docs/bilan.md`.\n@@FIN",
+                                            "@@HUMAIN\nLe tableau docs/choix.csv convient-il ?\n@@FIN",
+                                            "Hors bloc : docs/brouillon.md\n@@DELEGUER 01 Code\nÉcris docs/plan.md\n@@FIN"});
+    auto check = [&](const std::string& path, bool see, const std::string& why) {
+        CAPTURE(path);
+        const SortedArtifact s = one(made(path), in);
+        CHECK(s.toSee == see);
+        CHECK(s.reason == why);
+    };
+    check("/travail/depot/docs/bilan.md", true, "cité dans le bilan");
+    check("/travail/depot/docs/choix.csv", true, "cité dans une question");
+    check("/travail/depot/docs/brouillon.md", false, "fichier de travail");
+    check("/travail/depot/docs/plan.md", false, "fichier de travail");
+    check("/travail/depot/autre/bilan.md", false, "fichier de travail");  // le nom seul ne suffit pas
+    for (const char* p : {"/travail/depot/_captures/a.pdf", "/travail/depot/_fond/a.pdf", "/travail/depot/.claudedesk/a.pdf",
+                          "/travail/depot/build/x/a.pdf", "/travail/depot/.cache/a.pdf", "/tmp/a.pdf",
+                          "/var/folders/ab/T/a.pdf", "C:/Users/x/AppData/Local/Temp/a.pdf"})
+        check(p, false, "dossier de travail");
+    for (const char* n : {"a.docx", "a.xlsx", "a.pptx", "a.pdf", "a.mp4", "a.mp3"})
+        check(std::string("/travail/depot/livrables/") + n, true, "document à remettre");
+    check("/travail/depot/livrables/a.png", false, "fichier de travail");
+    Artifact shot = made("/donnees/images/c/a.pdf");
+    shot.capture = true;
+    CHECK(one(shot, in).reason == "capture d'un outil");
+}
+
+TEST_CASE("tri des résultats : ordre des règles et choix de l'utilisateur") {
+    ArtifactSortInput in = sortInput({"@@TERMINE\n_captures/ecran.png et docs/a.md\n@@FIN", "@@HUMAIN\ndocs/a.md ?\n@@FIN"});
+    CHECK(one(made("/travail/depot/_captures/ecran.png"), in).reason == "cité dans le bilan");
+    CHECK(one(made("/travail/depot/docs/a.md"), in).reason == "cité dans le bilan");
+    setArtifactChoice(in.choices, "docs/a.md", ArtifactChoice::Hidden);
+    setArtifactChoice(in.choices, "_fond/x.log.txt", ArtifactChoice::Kept);
+    CHECK_FALSE(one(made("/travail/depot/docs/a.md"), in).toSee);
+    CHECK(one(made("/travail/depot/docs/a.md"), in).reason == "masqué par vous");
+    CHECK(one(made("/travail/depot.agents/01 Code/_fond/x.log.txt"), in).reason == "gardé par vous");
+    setArtifactChoice(in.choices, "DOCS/A.md", ArtifactChoice::Kept);
+    CHECK(in.choices.hidden.empty());
+    const ArtifactChoices back = artifactChoicesFromJson(artifactChoicesToJson(in.choices));
+    CHECK(back.kept == in.choices.kept);
+    CHECK(artifactChoicesFromJson(nlohmann::json::array()).kept.empty());
+    setArtifactChoice(in.choices, "docs/a.md", ArtifactChoice::None);
+    CHECK(in.choices.kept.size() == 1);
+}
+
+TEST_CASE("tri des résultats : copies d'un même fichier et citation relative") {
+    const ArtifactSortInput in = sortInput({"@@TERMINE\nVoir `docs/mon rapport.md`.\n@@FIN"});
+    const SortedArtifact copy = one(made("/travail/depot.agents/01 Code/docs/mon rapport.md"), in);
+    CHECK(copy.key == "docs/mon rapport.md");
+    CHECK(copy.toSee);
+
+    auto list = sortArtifacts({made("/travail/depot.agents/01 Code/r.pdf", 300, "01 Code"), made("/travail/depot/r.pdf", 200),
+                               made("/travail/depot.agents/01 Code/n.pdf", 100), made("/travail/depot.agents/02 Docs/n.pdf", 150)},
+                              in);
+    REQUIRE(list.size() == 2);
+    CHECK(list[0].file.path == "/travail/depot/r.pdf");  // dépôt principal, même plus ancien
+    CHECK(list[0].file.agent == "01 Code");
+    CHECK(list[1].file.path == "/travail/depot.agents/02 Docs/n.pdf");  // sinon le plus récent
+    CHECK(list[1].madeAt == 100);
+}
+
+TEST_CASE("historique des résultats : par tâche, sinon par jour") {
+    const ArtifactSortInput in = sortInput();
+    const int64_t day = unixDay();
+    const auto files = sortArtifacts({made("/travail/depot/docs/a.pdf", day + 500), made("/travail/depot/docs/a.md", day + 500),
+                                      made("/travail/depot.agents/02 Docs/b.png", day + 220, "02 Docs"),
+                                      made("/travail/depot/vieux.pdf", day - 3 * 86400)},
+                                     in);
+    std::vector<ArtifactTask> tasks(2);
+    tasks[0] = {"Écrire le guide\nDétail", "01 Code", day + 10, day + 100, 1, {"docs/a.pdf", "docs/a.md"}};
+    tasks[1] = {"Vérifier l'écran", "02 Docs", day + 200, day + 300, 2, {}};
+    const auto groups = artifactHistory(files, tasks, in);
+    REQUIRE(groups.size() == 3);
+    CHECK(groups[0].title == "Vérifier l'écran");
+    CHECK(groups[0].toSee.empty());
+    CHECK(groups[0].work.size() == 1);
+    CHECK(groups[1].title == "Écrire le guide");
+    CHECK(groups[1].agent == "01 Code");
+    CHECK(groups[1].cycle == 1);
+    CHECK(groups[1].time == day + 100);
+    CHECK(groups[1].toSee.size() == 1);
+    CHECK(groups[1].work.size() == 1);
+    CHECK_FALSE(groups[2].task);
+    CHECK(groups[2].title.size() == 10);
+    CHECK(groups[2].toSee.size() == 1);
+
+    const auto unknown = artifactHistory(files, {}, in);
+    REQUIRE(unknown.size() == 2);
+    CHECK_FALSE(unknown[0].task);
+    CHECK(unknown[0].toSee.size() + unknown[0].work.size() == 3);
+}
+
+TEST_CASE("tri et historique des résultats : listes vides") {
+    CHECK(sortArtifacts({}, {}).empty());
+    CHECK(artifactHistory({}, {}, {}).empty());
 }
