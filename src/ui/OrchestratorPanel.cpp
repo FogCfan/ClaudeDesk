@@ -12,6 +12,7 @@
 #include <imgui_stdlib.h>
 
 #include "app/App.h"
+#include "app/DashModel.h"
 #include "app/OrchSettingsModel.h"
 #include "ui/Dictation.h"
 #include "ui/Anim.h"
@@ -1865,11 +1866,20 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     const claude::RateWindow* five = usage_.find("five_hour");
     const BudgetNow b = budgetNow(o, five, sub, nowT);
 
-    const ImVec4 sc = finished                                                 ? pal.ok
+    const ImVec4 sc = o.jobsRunning() && finished && o.tasksWorking() == 0 ? pal.accent
+                      : finished                                                 ? pal.ok
                       : o.state == claude::OrchState::WaitingHuman || paused   ? pal.warn
                       : o.running()                                            ? pal.accent
                                                                                : pal.dim;
-    const std::string state = o.brainPaused() ? "En pause" : claude::orchStateLabel(o.state);
+    std::string state = o.brainPaused() ? "En pause" : claude::orchStateLabel(o.state);
+    // Plus aucun agent au travail mais une tâche de fond tourne : le dire, ce n'est pas terminé.
+    const std::string background =
+        !o.brainPaused() && !paused && o.state != claude::OrchState::Thinking &&
+                o.state != claude::OrchState::WaitingHuman && o.tasksWorking() == 0
+            ? app::backgroundStatus(o.jobs, nowT)
+            : std::string();
+    const bool onlyJobs = !background.empty();
+    if (onlyJobs) state = background;
     // Budget : en abonnement, la barre de la session (mêmes chiffres que le détail) et, à côté, la part de
     // l'orchestration sur son budget, en points de session. En API, le montant ; sans limite, aucune barre.
     const double u = sub && five && !five->expired(nowT) ? five->current(nowT) : -1;  // -1 : pas de mesure valable
@@ -1930,7 +1940,10 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     const std::string cycle = o.settings.maxCycles > 0
                                   ? "étape " + std::to_string(o.cycle) + " / " + std::to_string(o.settings.maxCycles)
                                   : "étape " + std::to_string(o.cycle);
-    const float stateW = ImGui::CalcTextSize(state.c_str()).x + gap + (spinning ? fs * 1.3f : 0.0f);
+    // Le texte d'état cède avant les boutons : il reste au moins le choix du projet et un bout de barre.
+    const float stateRoom = ImGui::GetContentRegionAvail().x - right - ImGui::CalcTextSize(value.c_str()).x - pad - fs * 10;
+    const std::string stateShown = ui::fitText(state, std::max(fs * 6, stateRoom));
+    const float stateW = ImGui::CalcTextSize(stateShown.c_str()).x + gap + (spinning || onlyJobs ? fs * 1.3f : 0.0f);
     const float cycleW = ImGui::CalcTextSize(cycle.c_str()).x + gap;
     const float valueW = ImGui::CalcTextSize(value.c_str()).x + pad + gap;
     float flex = ImGui::GetContentRegionAvail().x - right - stateW - valueW - gap * 4;
@@ -1949,12 +1962,12 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     drawOrchestratorProjectCombo(comboW);
     ImGui::SameLine(0, fs * 0.8f);
     ImGui::AlignTextToFramePadding();
-    if (spinning) {
+    if (spinning || onlyJobs) {
         ui::spinner((float)now_, pal.accent);
         ImGui::SameLine();
     }
-    ImGui::TextColored(sc, "%s", state.c_str());
-    if (ImGui::IsItemHovered() && (!showCycle || o.brainPaused()))
+    ImGui::TextColored(sc, "%s", stateShown.c_str());
+    if (ImGui::IsItemHovered() && (!showCycle || o.brainPaused() || stateShown != state))
         ImGui::SetTooltip("%s%s%s", o.brainPaused() ? "En pause jusqu'à la réinitialisation de la limite de 5 h" : state.c_str(),
                           " · ", cycle.c_str());
     if (showCycle) {
@@ -2066,7 +2079,8 @@ void App::drawOrchestratorActivity() {
             AgentView v = agentView(ch->name);
             working += v.working;
             waiting += v.attention;
-            if (v.task && v.task->done) (v.task->failed ? failed : done)++;
+            if (v.task && v.task->done && (v.working || !app::runningJob(o.jobs, ch->name)))
+                (v.task->failed ? failed : done)++;
             if (v.task && !v.task->sent && !v.task->done) ++queued;
         }
     std::string team = counted(proj ? (int)proj->agents().size() : 0, "agent", "agents");
@@ -2075,6 +2089,8 @@ void App::drawOrchestratorActivity() {
     if (queued) team += " · " + std::to_string(queued) + " en file";
     if (done) team += " · " + std::to_string(done) + (done > 1 ? " terminés" : " terminé");
     if (failed) team += " · " + std::to_string(failed) + (failed > 1 ? " échecs" : " échec");
+    if (const int bg = o.jobsRunning())
+        team += " · " + counted(bg, "tâche de fond", "tâches de fond");
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("Équipe : %s", team.c_str());
     ImGui::PopTextWrapPos();
@@ -2087,6 +2103,61 @@ void App::drawOrchestratorActivity() {
         ImGui::SameLine();
         ImGui::TextUnformatted(ev.c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", o.log.back().text.c_str());
+    }
+    drawBackgroundJobs();
+}
+
+// Une ligne par tâche de fond en cours, ou finie et pas encore transmise.
+void App::drawBackgroundJobs() {
+    auto& o = *orch_;
+    ws::Folder* proj = orchProjectFolder();
+    if (!proj || o.jobs.empty()) return;
+    const auto& pal = ui::palette();
+    // Racine du projet : la sortie est relative au dossier de travail, lu une fois par image seulement s'il y a des tâches.
+    const std::filesystem::path root = util::pathFromUtf8(AppOrchHost(*this, *shownRun()).projectDir());
+    static std::map<std::string, app::OutputTail> tails;
+    for (const claude::BackgroundJob& j : o.jobs) {
+        if (!j.running() && j.reported) continue;
+        const std::filesystem::path file = root / util::pathFromUtf8(j.output);
+        ImGui::PushID(j.id);
+        const bool ok = j.error.empty() && j.exitCode == 0;
+        const ImVec4 color = j.running() ? pal.accent : ok ? pal.ok : pal.err;
+        std::string state;
+        if (j.running()) {
+            state = util::humanDuration(std::max<int64_t>(0, util::nowUnix() - j.startedAt)) + " / " +
+                    util::humanDuration((int64_t)j.timeoutMinutes * 60);
+            ui::spinner((float)now_, color);
+        } else {
+            state = app::jobResult(j);
+            ImGui::TextColored(color, "%s", ok ? "✓" : "✗");
+        }
+        ImGui::SameLine();
+        const std::string head = "n° " + std::to_string(j.id) + " · " + app::jobOwner(j) + " · " + state;
+        const std::string shown = ui::fitText(head, ImGui::GetContentRegionAvail().x);
+        ImGui::TextColored(color, "%s", shown.c_str());
+        if (shown != head && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", head.c_str());
+        ImGui::Indent();
+        const std::string cmd = util::firstLine(j.command, 200);
+        ImGui::TextUnformatted(ui::fitText(cmd, ImGui::GetContentRegionAvail().x).c_str());
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35);
+            ImGui::TextUnformatted(j.command.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+        const std::string last = j.running() ? tails[util::pathToUtf8(file)].line(file, now_) : app::lastOutputLine(j.tail);
+        const float linkW = ui::buttonWidth("Sortie");
+        const std::string text = last.empty() ? std::string("pas encore de sortie") : last;
+        const std::string fitted = ui::fitText(text, ImGui::GetContentRegionAvail().x - linkW - ImGui::GetStyle().ItemSpacing.x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(pal.dim, "%s", fitted.c_str());
+        if (fitted != text && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text.c_str());
+        ui::sameLineIfFits(linkW);
+        if (ui::chip("Sortie", &pal.link)) util::openInShell(util::pathToUtf8(file));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ouvrir le fichier de sortie : %s", j.output.c_str());
+        ImGui::Unindent();
+        ImGui::PopID();
     }
 }
 
@@ -3598,6 +3669,18 @@ void App::drawOrchestratorTeam(bool compact) {
     int k = 0;
     for (ws::Folder* chf : proj->agents()) {
         AgentView v = agentView(chf->name);
+        // Tâche de fond à son nom : l'agent au repos n'est pas « terminé » ; au travail, la mention s'ajoute.
+        if (const claude::BackgroundJob* job = app::runningJob(o.jobs, chf->name)) {
+            const std::string since = util::humanDuration(std::max<int64_t>(0, util::nowUnix() - job->startedAt));
+            if (v.working || v.attention) {
+                v.detail = "+ tâche de fond · " + since + (v.detail.empty() ? "" : " · " + v.detail);
+            } else {
+                if (v.task && (v.task->failed || !v.task->stopNote.empty()))
+                    v.detail = "avant : " + v.label + (v.detail.empty() ? "" : " · " + v.detail);
+                v.label = "Tâche de fond", v.icon = "●", v.color = pal.accent, v.working = true;
+                v.since = job->startedAt;
+            }
+        }
         if (!v.task && !v.working && !v.attention) {
             idle.push_back(chf);
             continue;
@@ -3723,6 +3806,8 @@ void App::drawOrchestratorTeam(bool compact) {
                 ImGui::PopTextWrapPos();
                 ImGui::EndTooltip();
             }
+        } else if (const claude::BackgroundJob* job = app::runningJob(o.jobs, chf->name)) {
+            ImGui::TextUnformatted(util::firstLine(job->command, compact ? 110 : 200).c_str());
         } else {
             ImGui::TextDisabled("Pas de tâche à cette étape.");
         }
@@ -4013,7 +4098,7 @@ void App::drawOrchestratorPage() {
         std::string team = "Équipe (" + std::to_string(proj->agents().size()) + ")";
         if (ImGui::BeginTabItem(team.c_str(), nullptr, tabFlags(false))) {
             ImGui::BeginChild("##teamscroll");
-            if (launched || orch_->cycle > 0) drawOrchestratorActivity();
+            if (launched || orch_->cycle > 0 || !orch_->jobs.empty()) drawOrchestratorActivity();
             drawOrchestratorTeam(false);
             ImGui::EndChild();
             ImGui::EndTabItem();

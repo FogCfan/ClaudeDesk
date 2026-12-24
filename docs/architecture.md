@@ -289,6 +289,8 @@ par `gitRunner()` dans le dossier de l'agent, sortie `<projet>/_fond/<n>-<agent>
 (code, 15 dernières lignes) ; `jobsSection` : en cours dans « Toujours en cours » et aux reprises, terminées au compte
 rendu suivant ; @@ATTENDRE attend aussi les tâches de fond ; en isolation, l'agent qui l'héberge ne reçoit pas de
 tâche avant sa fin. Une tâche de fond rechargée depuis le JSON n'est plus suivie (signalé au cerveau).
+Affichage (carte d'agent, « Équipe », en-tête, tableau de bord) : textes et rattachement dans `app/DashModel`
+(`backgroundStatus`, `runningJob`, `OutputTail` : fin du fichier seulement, au plus toutes les 2 s).
 Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste** au lieu de l'attendre.
 
 ### Suites conditionnelles, ressources, produit propre

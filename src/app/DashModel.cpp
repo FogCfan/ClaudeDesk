@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <fstream>
 
 namespace app {
 
@@ -114,6 +115,82 @@ bool announces(const std::string& text, const DashRequest& r) {
     if (r.question && r.convId.empty()) return has(" : Question pour vous : ");
     if (agent == kBrainLabel) return has("L'orchestrateur attend votre autorisation");
     return has(" : " + agent + " attend votre autorisation");
+}
+
+const claude::BackgroundJob* runningJob(const std::vector<claude::BackgroundJob>& jobs, const std::string& agent) {
+    for (auto& j : jobs)
+        if (j.running() && !agent.empty() && j.agent == agent) return &j;
+    return nullptr;
+}
+
+std::string jobOwner(const claude::BackgroundJob& job) {
+    return job.agent.empty() ? std::string("racine du projet") : job.agent;
+}
+
+std::string backgroundStatus(const std::vector<claude::BackgroundJob>& jobs, int64_t now) {
+    const claude::BackgroundJob* first = nullptr;
+    int n = 0;
+    for (auto& j : jobs)
+        if (j.running()) {
+            ++n;
+            if (!first) first = &j;
+        }
+    if (!first) return {};
+    const std::string head = n == 1 ? "Tâche de fond en cours · " + jobOwner(*first)
+                                    : std::to_string(n) + " tâches de fond en cours";
+    return head + " · " + util::humanDuration(std::max<int64_t>(0, now - first->startedAt));
+}
+
+std::string jobResult(const claude::BackgroundJob& job) {
+    if (!job.error.empty()) return "échec : " + job.error;
+    return job.exitCode == 0 ? std::string("réussie") : "échec (code " + std::to_string(job.exitCode) + ")";
+}
+
+std::string lastOutputLine(const std::string& tail) {
+    size_t end = tail.size();
+    while (end > 0) {
+        size_t begin = end;
+        while (begin > 0 && tail[begin - 1] != '\n' && tail[begin - 1] != '\r') --begin;  // \r : barres de progression
+        std::string out;
+        // Seuls les caractères UTF-8 entiers sont gardés ; les caractères de commande deviennent des espaces.
+        for (size_t i = begin; i < end;) {
+            const unsigned char ch = (unsigned char)tail[i];
+            const size_t len = ch < 0x80 ? 1 : (ch & 0xE0) == 0xC0 ? 2 : (ch & 0xF0) == 0xE0 ? 3 : (ch & 0xF8) == 0xF0 ? 4 : 0;
+            bool whole = len > 0 && i + len <= end;
+            for (size_t k = 1; whole && k < len; ++k) whole = ((unsigned char)tail[i + k] & 0xC0) == 0x80;
+            if (!whole) {
+                ++i;
+                continue;
+            }
+            if (len == 1 && ch < 0x20)
+                out += ' ';
+            else
+                out.append(tail, i, len);
+            i += len;
+        }
+        out = util::trim(out);
+        if (!out.empty()) return out;
+        end = begin > 0 ? begin - 1 : 0;
+    }
+    return {};
+}
+
+const std::string& OutputTail::line(const std::filesystem::path& file, double now) {
+    if (now - readAt_ < 2.0) return line_;
+    readAt_ = now;
+    line_.clear();
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return line_;
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size <= 0) return line_;
+    const std::streamoff take = std::min<std::streamoff>(size, 4096);
+    in.seekg(size - take);
+    std::string data((size_t)take, '\0');
+    in.read(data.data(), take);
+    data.resize((size_t)std::max<std::streamsize>(0, in.gcount()));
+    line_ = lastOutputLine(data);
+    return line_;
 }
 
 int activeOrchestrations(const std::vector<claude::OrchSummary>& orchestrations) {

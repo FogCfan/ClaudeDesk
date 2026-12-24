@@ -26,6 +26,27 @@ struct DashRequest {
 // Nom affiché de l'agent qui pilote une orchestration (« Projet › Orchestrateur »).
 inline constexpr const char* kBrainLabel = "Orchestrateur";
 
+// --- Tâches de fond : textes et rattachement communs à la carte d'agent, à l'équipe et au tableau de bord ---
+
+// Plus ancienne tâche de fond en cours de cet agent ; nullptr sinon.
+const claude::BackgroundJob* runningJob(const std::vector<claude::BackgroundJob>& jobs, const std::string& agent);
+std::string jobOwner(const claude::BackgroundJob& job);  // nom de l'agent, ou « racine du projet »
+// « Tâche de fond en cours · <qui> · 12 min » (« 2 tâches de fond en cours · 12 min ») ; vide si aucune ne tourne.
+std::string backgroundStatus(const std::vector<claude::BackgroundJob>& jobs, int64_t now);
+std::string jobResult(const claude::BackgroundJob& job);  // « réussie », « échec (code 2) », « échec : … »
+// Dernière ligne non vide d'une fin de sortie, même coupée au milieu d'un caractère UTF-8.
+std::string lastOutputLine(const std::string& tail);
+
+// Dernière ligne d'un fichier de sortie : seuls ses derniers Ko sont lus, au plus une fois toutes les 2 s.
+class OutputTail {
+public:
+    const std::string& line(const std::filesystem::path& file, double now);
+
+private:
+    double readAt_ = -1e9;
+    std::string line_;
+};
+
 // Question en attente d'un chef de projet ; `who` porte le nom de son projet.
 struct PendingChef {
     std::string orch, who;

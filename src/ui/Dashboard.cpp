@@ -261,6 +261,11 @@ void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>&
         const bool running = e->running();
         w.tone = waits ? 2 : running ? 1 : s.state == claude::OrchState::Finished ? 3 : 0;
         w.icon = s.state == claude::OrchState::WaitingHuman ? "?" : waits ? "‖" : running ? "▶" : "✓";
+        // Agents au repos mais tâche de fond en cours : la ligne ne doit pas ressembler à un travail terminé.
+        if (!active && !waits && s.state != claude::OrchState::Thinking) {
+            const std::string bg = app::backgroundStatus(e->jobs, util::nowUnix());
+            if (!bg.empty()) w.state = bg, w.tone = 1, w.icon = "▶";
+        }
         if (s.budget >= 0) w.tail = "budget " + std::to_string((int)(s.budget * 100 + 0.5)) + " %";
         works.push_back(std::move(w));
     }

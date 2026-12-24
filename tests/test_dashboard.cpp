@@ -562,3 +562,62 @@ TEST_CASE("notification : reconnaît la demande déjà affichée dans la page") 
     CHECK_FALSE(app::announces("Boutique : Beta : processus arrêté.", brain));
     CHECK_FALSE(app::announces("Boutique : Question pour vous : Quel port ?", publish));
 }
+
+namespace {
+claude::BackgroundJob backgroundJob(int id, const std::string& agent, int64_t started) {
+    claude::BackgroundJob j;
+    j.id = id;
+    j.agent = agent;
+    j.command = "sh mesures.sh";
+    j.startedAt = started;
+    return j;
+}
+}  // namespace
+
+TEST_CASE("tâches de fond : rattachement à un agent et texte d'état") {
+    std::vector<claude::BackgroundJob> jobs = {backgroundJob(1, "Mesures", 1000)};
+    // Agent inactif avec tâche de fond : l'état nomme la tâche, l'agent et la durée.
+    REQUIRE(app::runningJob(jobs, "Mesures"));
+    CHECK(app::runningJob(jobs, "Mesures")->id == 1);
+    CHECK(app::backgroundStatus(jobs, 1000 + 12 * 60) == "Tâche de fond en cours · Mesures · 12 min");
+    CHECK_FALSE(app::runningJob(jobs, "Code"));
+    // Agent actif avec tâche de fond : la tâche lui reste rattachée, la plus ancienne d'abord.
+    jobs.push_back(backgroundJob(2, "Mesures", 1600));
+    CHECK(app::runningJob(jobs, "Mesures")->id == 1);
+    CHECK(app::backgroundStatus(jobs, 1000 + 12 * 60) == "2 tâches de fond en cours · 12 min");
+    // Tâche sans agent : « racine du projet », rattachée à personne.
+    jobs = {backgroundJob(3, "", 1000)};
+    CHECK(app::jobOwner(jobs[0]) == "racine du projet");
+    CHECK_FALSE(app::runningJob(jobs, ""));
+    CHECK(app::backgroundStatus(jobs, 1045) == "Tâche de fond en cours · racine du projet · 45 s");
+    // Tâche finie en échec : plus « en cours », son résultat dit pourquoi.
+    jobs[0].endedAt = 1100;
+    jobs[0].exitCode = 2;
+    CHECK(app::backgroundStatus(jobs, 1200).empty());
+    CHECK(app::jobResult(jobs[0]) == "échec (code 2)");
+    jobs[0].error = "délai dépassé";
+    CHECK(app::jobResult(jobs[0]) == "échec : délai dépassé");
+    jobs[0].error.clear();
+    jobs[0].exitCode = 0;
+    CHECK(app::jobResult(jobs[0]) == "réussie");
+}
+
+TEST_CASE("tâches de fond : dernière ligne de la sortie") {
+    CHECK(app::lastOutputLine("") == "");
+    CHECK(app::lastOutputLine("\n  \r\n") == "");
+    CHECK(app::lastOutputLine("1/60\n2/60\n\n") == "2/60");
+    CHECK(app::lastOutputLine("10 %\r20 %\r") == "20 %");
+    // Caractère UTF-8 coupé à la fin de la dernière ligne, ou au début de la fin de fichier lue.
+    CHECK(app::lastOutputLine("ok\nmesur\xc3\xa9 \xe2\x82") == "mesur\xc3\xa9");
+    CHECK(app::lastOutputLine("\xa9 reste") == "reste");
+    CHECK(app::lastOutputLine("avant\n\xc3") == "avant");
+
+    const auto file = std::filesystem::temp_directory_path() / "desk_tests_sortie.log";
+    std::filesystem::remove(file);
+    app::OutputTail tail;
+    CHECK(tail.line(file, 0.0) == "");  // fichier absent
+    { std::ofstream(file, std::ios::binary) << std::string(10000, 'x') << "\nfin 3/60\n"; }
+    CHECK(tail.line(file, 1.0) == "");  // pas de relecture avant 2 s
+    CHECK(tail.line(file, 2.5) == "fin 3/60");
+    std::filesystem::remove(file);
+}

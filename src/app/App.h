@@ -465,7 +465,8 @@ private:
     void drawOrchestratorProjectCombo(float width);
     void drawOrchestratorHeaderLine(bool subscription);   // orchestration lancée : en-tête sur une ligne
     void drawOrchestratorHeaderNotes();  // sous la ligne et la question : alertes
-    void drawOrchestratorActivity();          // équipe, intégration, dernier événement
+    void drawOrchestratorActivity();
+    void drawBackgroundJobs();          // équipe, intégration, dernier événement
     bool integrationBlocked() const;
     void drawOrchestratorBudgetCard(bool subscription, bool withBar = true);
     void drawBudgetGauge(double fraction, double tolerance, float width, float height);
