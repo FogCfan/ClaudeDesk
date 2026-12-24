@@ -23,6 +23,9 @@ struct DashRequest {
     bool publish = false;  // publication à valider (convId vide, `orch` désigne le projet)
 };
 
+// Nom affiché de l'agent qui pilote une orchestration (« Projet › Orchestrateur »).
+inline constexpr const char* kBrainLabel = "Orchestrateur";
+
 // Question en attente d'un chef de projet ; `who` porte le nom de son projet.
 struct PendingChef {
     std::string orch, who;
@@ -48,6 +51,9 @@ struct PendingPublish {
 std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations,
                                       const std::vector<PendingChef>& chefs,
                                       const std::vector<PendingPublish>& publications = {});
+
+// La notification (texte affiché) annonce-t-elle déjà cette demande ? Elle n'est alors pas répétée dans la page.
+bool announces(const std::string& text, const DashRequest& r);
 
 // --- Carte de publication ---
 

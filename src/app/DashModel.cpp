@@ -97,8 +97,23 @@ std::string sinceLabel(int64_t since, int64_t now) {
 std::vector<PendingChef> pendingChefs(const std::vector<claude::OrchSummary>& orchestrations) {
     std::vector<PendingChef> out;
     for (auto& s : orchestrations)
-        if (s.questions > 0) out.push_back({s.id, s.name + " › Orchestrateur", s.questionSeq});
+        if (s.questions > 0) out.push_back({s.id, s.name + " › " + kBrainLabel, s.questionSeq});
     return out;
+}
+
+// Textes du journal de l'orchestrateur (Orchestrator.cpp), précédés du nom du projet (OrchestratorPanel.cpp).
+bool announces(const std::string& text, const DashRequest& r) {
+    const std::string sep = " › ";
+    const size_t at = r.who.find(sep);
+    const std::string project = r.who.substr(0, at);
+    const std::string agent = at == std::string::npos ? std::string() : r.who.substr(at + sep.size());
+    if (!util::startsWith(text, std::string(kBrainLabel) + " : ") && !util::startsWith(text, project + " : ")) return false;
+    auto has = [&](const std::string& part) { return text.find(part) != std::string::npos; };
+    if (r.publish)
+        return has(" : Publication prête") || has(" : Publication en attente") || has(" : Publication retenue");
+    if (r.question && r.convId.empty()) return has(" : Question pour vous : ");
+    if (agent == kBrainLabel) return has("L'orchestrateur attend votre autorisation");
+    return has(" : " + agent + " attend votre autorisation");
 }
 
 int activeOrchestrations(const std::vector<claude::OrchSummary>& orchestrations) {

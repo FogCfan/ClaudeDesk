@@ -46,21 +46,6 @@ struct Item {
 
 std::string firstLine(const std::string& s) { return s.substr(0, s.find('\n')); }
 
-// La notification annonce-t-elle cette demande ? D'après les textes du journal de l'orchestrateur (Orchestrator.cpp).
-bool announces(const std::string& text, const DashRequest& r) {
-    const std::string sep = " › ";
-    const size_t at = r.who.find(sep);
-    const std::string project = r.who.substr(0, at);
-    const std::string agent = at == std::string::npos ? std::string() : r.who.substr(at + sep.size());
-    if (!util::startsWith(text, "Orchestrateur : ") && !util::startsWith(text, project + " : ")) return false;
-    auto has = [&](const std::string& part) { return text.find(part) != std::string::npos; };
-    if (r.publish)
-        return has(" : Publication prête") || has(" : Publication en attente") || has(" : Publication retenue");
-    if (r.question && r.convId.empty()) return has(" : Question pour vous : ");
-    return has(" : " + agent + " attend votre autorisation") ||
-           (agent == "Chef" && has("L'orchestrateur attend votre autorisation"));
-}
-
 std::string waited(int64_t since) {
     const int64_t s = util::nowUnix() - since;
     return s < 60 ? std::string("< 1 min") : util::humanDuration(s);

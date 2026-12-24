@@ -525,3 +525,40 @@ TEST_CASE("curseurs : la place de la valeur ne dépend pas des chiffres, la larg
     CHECK(ui::sliderValueFits(200.0f, 40.0f, 6.0f, 30.0f));
     CHECK_FALSE(ui::sliderValueFits(60.0f, 80.0f, 6.0f, 30.0f));  // la valeur passe alors sous la barre
 }
+
+TEST_CASE("notification : reconnaît la demande déjà affichée dans la page") {
+    using app::DashRequest;
+    DashRequest agent;  // autorisation d'un agent du projet
+    agent.convId = "c1";
+    agent.requestId = "r1";
+    agent.who = "Boutique › Code";
+    DashRequest brain;  // autorisation de l'orchestrateur (sa conversation)
+    brain.convId = "b1";
+    brain.requestId = "r2";
+    brain.who = std::string("Boutique › ") + app::kBrainLabel;
+    DashRequest question;  // question d'une orchestration
+    question.question = true;
+    question.orch = "/boutique";
+    question.who = std::string("Boutique › ") + app::kBrainLabel;
+    DashRequest publish;  // publication à valider
+    publish.publish = true;
+    publish.orch = "/boutique";
+    publish.who = "Boutique";
+
+    // Reconnues : phrases réelles du journal, précédées du nom du projet ou de « Orchestrateur ».
+    CHECK(app::announces("Boutique : Code attend votre autorisation : Bash.", agent));
+    CHECK(app::announces("Boutique : L'orchestrateur attend votre autorisation (voir sa conversation).", brain));
+    CHECK(app::announces("Orchestrateur : L'orchestrateur attend votre autorisation (voir sa conversation).", brain));
+    CHECK(app::announces("Boutique : Question pour vous : Quel port ?", question));
+    CHECK(app::announces("Boutique : Publication prête (3 fichiers) : elle attend votre accord.", publish));
+    CHECK(app::announces("Boutique : Publication en attente : dépôt inconnu.", publish));
+    CHECK(app::announces("Boutique : Publication retenue : contenu sensible possible, à vous de décider.", publish));
+
+    // Non reconnues.
+    CHECK_FALSE(app::announces("Météo : Code attend votre autorisation : Bash.", agent));       // autre projet
+    CHECK_FALSE(app::announces("Boutique : Tests attend votre autorisation : Bash.", agent));   // autre agent
+    CHECK_FALSE(app::announces("Météo : L'orchestrateur attend votre autorisation.", brain));   // autre projet
+    CHECK_FALSE(app::announces("Boutique : Beta : processus arrêté.", agent));                  // processus arrêté
+    CHECK_FALSE(app::announces("Boutique : Beta : processus arrêté.", brain));
+    CHECK_FALSE(app::announces("Boutique : Question pour vous : Quel port ?", publish));
+}

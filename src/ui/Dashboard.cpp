@@ -199,7 +199,7 @@ std::map<std::string, std::pair<std::string, std::string>> App::dashTeam() {
         const claude::Orchestrator* e = orchEngine(s.id);
         if (!e) continue;
         for (auto& [agent, id] : e->agentConv) team[id] = {s.id, s.name + " › " + agent};
-        if (!e->brainConvId.empty()) team[e->brainConvId] = {s.id, s.name + " › Orchestrateur"};
+        if (!e->brainConvId.empty()) team[e->brainConvId] = {s.id, s.name + " › " + app::kBrainLabel};
     }
     return team;
 }
