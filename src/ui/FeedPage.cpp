@@ -211,9 +211,15 @@ void App::drawDashboard(bool detached) {
     if (!head.empty() && head != dashQueue_.selected()) dashQueue_.select(head);
 
     // Déplie ou replie une ligne : même effet au clic et à Entrée
+    // Images restantes avant de faire remonter « Plus anciens » après un dépliage (voir la ligne plus bas)
+    const ImGuiID olderScrollKey = ImGui::GetID("##olderscroll");
     auto activate = [&](const Item& it) {
         if (it.kind == Kind::Older) {
             feed_.older = !feed_.older;
+            if (feed_.older) {  // la liste n'a sa vraie hauteur qu'à l'image suivante : on attend deux images
+                ImGui::GetStateStorage()->SetInt(olderScrollKey, 3);
+                ui::anim::markBusy();
+            }
             return;
         }
         if (it.kind == Kind::Request) {
@@ -476,6 +482,13 @@ void App::drawDashboard(bool detached) {
         const float h = (twoLines ? line * 2 + 2 : line) + fs * 0.8f;
         const ImVec2 p = ImGui::GetCursorScreenPos();
         if (ui::cardButton("##row", ImVec2(w, h))) activate(*it);
+        if (it->kind == Kind::Older) {  // après un dépliage : « Plus anciens » remonte en haut de la liste, une fois
+            ImGuiStorage* st = ImGui::GetStateStorage();
+            if (const int left = st->GetInt(olderScrollKey, 0); left > 0) {
+                st->SetInt(olderScrollKey, left - 1);
+                if (left == 1 && feed_.older) ImGui::SetScrollHereY(0.0f);
+            }
+        }
         // Discussion sans titre : le début du premier message en tient lieu (lu sur le disque une seule fois).
         std::string title = it->title;
         if (it->kind == Kind::Talk && (title.empty() || title == "Nouvelle conversation") && ImGui::IsItemVisible())
@@ -483,8 +496,7 @@ void App::drawDashboard(bool detached) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 q(p.x + w, p.y + h);
         const bool hovered = ImGui::IsItemHovered();
-        if (hovered || it->kind != Kind::Older)
-            dl->AddRectFilled(p, q, ImGui::GetColorU32(hovered ? ImGuiCol_HeaderHovered : ImGuiCol_FrameBg), 6);
+        dl->AddRectFilled(p, q, ImGui::GetColorU32(hovered ? ImGuiCol_HeaderHovered : ImGuiCol_FrameBg), 6);
         if (open || aimed) dl->AddRect(p, q, ui::col(pal.accent, aimed ? 1.0f : 0.8f), 6, 0, aimed ? 2.0f : 1.0f);
         const float x = p.x + fs * 0.6f, tx = x + fs * 1.3f;
         float y = p.y + fs * 0.4f;
