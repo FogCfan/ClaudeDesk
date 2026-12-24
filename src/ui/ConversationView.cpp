@@ -1150,6 +1150,34 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
                 else oc.expanded.insert(key);
             }
             card.end();
+        } else if (sg.kind == claude::TextSegment::Job) {
+            const claude::JobRequest job = claude::parseJobBlock(sg.header, sg.body);
+            const std::string who = job.agent.empty() ? std::string("racine du projet") : job.agent;
+            ImGui::Dummy(ImVec2(0, 2));
+            Card card(width - 8, pal.cardBg, true, pal.link);
+            ImGui::TextColored(pal.link, "→ Tâche de fond ·");
+            ImGui::PushFont(fontBold, 0.0f);
+            ui::sameLineIfFits(ImGui::CalcTextSize(who.c_str()).x);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(who.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopFont();
+            const std::vector<std::string> lines = util::splitLines(job.command);
+            const int key = expandKey + 32 + (int)k;
+            const bool open = oc.expanded.count(key) > 0;
+            std::string command = job.command;
+            if (!open && lines.size() > 4) command = lines[0] + "\n" + lines[1] + "\n" + lines[2];
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.dim);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - card.pad);
+            ImGui::TextUnformatted(command.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+            if (lines.size() > 4 && ImGui::SmallButton(open ? "Réduire" : ("Voir toute la commande (" +
+                                                       std::to_string(lines.size()) + " lignes)").c_str())) {
+                if (open) oc.expanded.erase(key);
+                else oc.expanded.insert(key);
+            }
+            card.end();
         } else if (sg.kind == claude::TextSegment::Human) {
             ImGui::Dummy(ImVec2(0, 2));
             Card card(width - 8, ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, 0.08f), true, pal.warn);

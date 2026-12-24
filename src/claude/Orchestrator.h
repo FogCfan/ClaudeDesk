@@ -201,11 +201,18 @@ bool pathPatternsOverlap(const std::string& a, const std::string& b);
 
 // Découpe une réponse du cerveau pour l'affichage : texte libre et blocs de directives.
 struct TextSegment {
-    enum Kind { Text, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask } kind = Text;
+    enum Kind { Text, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask, Job } kind = Text;
     std::string header;  // après le mot-clé (« 02 Build | modele=… »)
     std::string body;
 };
 std::vector<TextSegment> splitDirectiveSegments(const std::string& text);
+
+// Vrai si la commande en enchaîne plusieurs par « ; » ou un retour à la ligne : son code de sortie n'est alors que
+// celui de la dernière. Guillemets, commentaires, « \ » en fin de ligne, « && », boucles et conditions ne comptent
+// pas. Détection simple : les documents « << » et « set -e » arrêtent ou ignorent l'analyse.
+bool chainsCommands(const std::string& command);
+// Ce que la carte « → Tâche de fond » montre : agent (vide : racine du projet) et commande sans clôtures Markdown.
+JobRequest parseJobBlock(const std::string& header, const std::string& body);
 
 // Message envoyé au cerveau par ClaudeDesk (mission, comptes rendus, relances…) : son
 // intitulé court (« Comptes rendus du cycle 3 »), ou "" pour un message écrit par l'humain.

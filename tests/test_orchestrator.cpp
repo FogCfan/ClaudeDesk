@@ -4999,3 +4999,41 @@ TEST_CASE("orchestrateur : ligne de coût « appels API · outils », ancien fic
     CHECK(o2.tasks[0].toolsAtSend == -1);
     CHECK(callsSummary(o2.tasks[0].calls, o2.tasks[0].tools).find("outil") == std::string::npos);
 }
+
+TEST_CASE("tâche de fond : commandes enchaînées, le code n'est que celui de la dernière") {
+    CHECK(chainsCommands("a; echo \"code $?\"; b"));
+    CHECK(chainsCommands("python a.py\npython b.py"));
+    CHECK(chainsCommands("for i in 1 2; do a; done; b"));
+    CHECK(chainsCommands("a;b"));
+    CHECK(chainsCommands("cd x && make; ./run"));
+    CHECK_FALSE(chainsCommands("make"));
+    CHECK_FALSE(chainsCommands("make;\n"));
+    CHECK_FALSE(chainsCommands("a && b"));
+    CHECK_FALSE(chainsCommands("a &&\n  b"));
+    CHECK_FALSE(chainsCommands("a \\\n  --full"));
+    CHECK_FALSE(chainsCommands("python -c 'a; b'"));
+    CHECK_FALSE(chainsCommands("echo \"a; b\nc\""));
+    CHECK_FALSE(chainsCommands("for i in 1 2; do echo $i; done"));
+    CHECK_FALSE(chainsCommands("for i in 1 2\ndo\n  a; b\ndone"));
+    CHECK_FALSE(chainsCommands("if x; then a; else b; fi"));
+    CHECK_FALSE(chainsCommands("# préparation\nmake"));
+    CHECK_FALSE(chainsCommands("set -e\nmake"));
+    CHECK_FALSE(chainsCommands("python - <<'EOF'\na\nb\nEOF"));
+}
+
+TEST_CASE("tâche de fond : encadré de la discussion, toutes les écritures") {
+    for (const char* key : {"@@TACHE_DE_FOND", "@@TÂCHE DE FOND", "@@Tache-de-fond", "@@FOND", "@@ARRIERE_PLAN"}) {
+        CAPTURE(key);
+        auto segs = splitDirectiveSegments("Je lance.\n" + std::string(key) + " 01 Code | delai=2h\n```bash\nmake\n```\n@@FIN\nSuite.");
+        REQUIRE(segs.size() == 3);
+        CHECK(segs[1].kind == TextSegment::Job);
+        const JobRequest j = parseJobBlock(segs[1].header, segs[1].body);
+        CHECK(j.agent == "01 Code");
+        CHECK(j.command == "make");
+        CHECK(j.timeoutMinutes == 120);
+        CHECK(segs[2].body == "Suite.");
+    }
+    auto segs = splitDirectiveSegments("@@TACHE_DE_FOND\nmake\n@@FIN");
+    REQUIRE(segs.size() == 1);
+    CHECK(parseJobBlock(segs[0].header, segs[0].body).agent.empty());
+}

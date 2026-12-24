@@ -33,6 +33,9 @@ const claude::BackgroundJob* runningJob(const std::vector<claude::BackgroundJob>
 std::string jobOwner(const claude::BackgroundJob& job);  // nom de l'agent, ou « racine du projet »
 // « Tâche de fond en cours · <qui> · 12 min » (« 2 tâches de fond en cours · 12 min ») ; vide si aucune ne tourne.
 std::string backgroundStatus(const std::vector<claude::BackgroundJob>& jobs, int64_t now);
+// La même chose quand elle doit remplacer l'état de l'orchestration : plus aucun agent au travail, ni pause, ni
+// question, ni réflexion en cours. Vide sinon.
+std::string onlyJobsStatus(const claude::Orchestrator& o, int64_t now);
 std::string jobResult(const claude::BackgroundJob& job);  // « réussie », « échec (code 2) », « échec : … »
 // Dernière ligne non vide d'une fin de sortie, même coupée au milieu d'un caractère UTF-8.
 std::string lastOutputLine(const std::string& tail);

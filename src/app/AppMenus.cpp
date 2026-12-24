@@ -650,7 +650,10 @@ void App::drawStatusBar() {
                     orchLabel = "❓ L'orchestrateur vous pose une question";
                     orchShort = "❓ Question pour vous";
                 } else {
-                    orchShort = e->brainPaused() ? "en pause jusqu'à la réinitialisation" : claude::orchStateLabel(e->state);
+                    const std::string bg = app::onlyJobsStatus(*e, util::nowUnix());
+                    orchShort = e->brainPaused() ? "en pause jusqu'à la réinitialisation"
+                                : !bg.empty()    ? bg
+                                                 : claude::orchStateLabel(e->state);
                     orchLabel = "Orchestrateur : " + orchShort + " · étape " + std::to_string(e->cycle);
                 }
                 orchItem = (int)items.size();

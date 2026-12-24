@@ -524,6 +524,9 @@ void App::drawOrchestratorNode(ws::Folder* project) {
             case claude::OrchState::UsagePause: state = "pause : limite d'usage", stateCol = pal.warn; break;
             case claude::OrchState::Finished: state = "terminé", stateCol = pal.ok; break;
         }
+        static std::string background;  // lu par `state` jusqu'à la fin de la fonction
+        background = app::onlyJobsStatus(*engine, util::nowUnix());
+        if (!background.empty()) state = background.c_str(), stateCol = pal.accent, active = true;
         for (const claude::OrchSummary& o : orchList()) {
             if (o.id != ppath) continue;
             word = claude::stateWord(o);

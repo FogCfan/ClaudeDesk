@@ -447,6 +447,17 @@ void parseJobHeader(const std::string& header, JobRequest& j) {
         j.timeoutMinutes = (int)std::lround(hours ? n * 60 : n);
     }
 }
+// « @@TACHE_DE_FOND 03 Eval | delai=6h » → « 03 Eval | delai=6h » : ce qui suit le mot-clé, composé ou non.
+std::string jobHeader(const std::string& t) {
+    size_t sp = t.find_first_of(" \t");
+    std::string kw = noCircumflex(normKey(t.substr(0, sp)));
+    if (sp == std::string::npos || (kw != "@@tache" && kw != "@@tâche")) return afterKeyword(t);
+    // « @@TACHE DE FOND … » : les mots « de fond » font partie du mot-clé
+    std::string rest = util::trim(t.substr(sp));
+    for (const char* w : {"de ", "fond"})
+        if (util::startsWith(util::toLower(rest), w)) rest = util::trim(rest.substr(std::string(w).size()));
+    return rest;
+}
 // Nom après le mot-clé ; « @@NOUVEL AGENT 09 Interface » laisse « AGENT 09 Interface » : on retire « agent ».
 std::string newAgentName(const std::string& line) {
     std::string n = afterKeyword(line);
@@ -661,20 +672,7 @@ Directives parseDirectives(const std::string& text) {
             if (jobKey(k)) {
                 flush();
                 mode = Mode::Job;
-                // « @@TACHE_DE_FOND 03 Eval | delai=6h » : ce qui suit le mot-clé composé.
-                std::string rest = t;
-                size_t sp = rest.find_first_of(" \t");
-                std::string kw = noCircumflex(normKey(rest.substr(0, sp)));
-                if (sp != std::string::npos && (kw == "@@tache" || kw == "@@tâche")) {
-                    // « @@TACHE DE FOND … » : les mots « de fond » font partie du mot-clé
-                    rest = util::trim(rest.substr(sp));
-                    for (const char* w : {"de ", "fond"}) {
-                        if (util::startsWith(util::toLower(rest), w)) rest = util::trim(rest.substr(std::string(w).size()));
-                    }
-                    parseJobHeader(rest, jobCur);
-                } else {
-                    parseJobHeader(afterKeyword(t), jobCur);
-                }
+                parseJobHeader(jobHeader(t), jobCur);
                 continue;
             }
             if (localTaskKey(k)) {
@@ -1105,6 +1103,85 @@ bool looksLikePauseNotice(const std::string& body) {
     return false;
 }
 
+JobRequest parseJobBlock(const std::string& header, const std::string& body) {
+    Directives d = parseDirectives("@@TACHE_DE_FOND " + header + "\n" + body + "\n@@FIN");
+    if (!d.jobs.empty()) return d.jobs.front();
+    JobRequest j;  // bloc sans commande
+    parseJobHeader(header, j);
+    return j;
+}
+
+bool chainsCommands(const std::string& command) {
+    if (util::startsWith(util::trim(command), "set -e")) return false;  // la première erreur arrête tout
+    char quote = 0;
+    int depth = 0;           // boucles, conditions, parenthèses : leurs « ; » ne séparent pas deux résultats
+    bool pending = false;    // un séparateur a été vu après une commande
+    bool started = false;    // au moins une commande
+    bool atStart = true;     // le prochain mot est en tête de commande
+    std::string word;
+    auto endWord = [&] {
+        if (word.empty()) return false;
+        bool chained = false;
+        if (atStart) {
+            if (word == "done" || word == "fi" || word == "esac" || word == "}") {
+                if (depth > 0) --depth;
+            } else if (pending && depth == 0 && word != "then" && word != "do") {
+                chained = true;
+            }
+            if (word == "for" || word == "while" || word == "until" || word == "if" || word == "case" || word == "{")
+                ++depth;
+            atStart = word == "if" || word == "while" || word == "until" || word == "then" || word == "do" ||
+                      word == "else" || word == "{";
+        }
+        started = true;
+        word.clear();
+        return chained;
+    };
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char ch = command[i];
+        if (quote) {
+            if (ch == '\\' && quote == '"') ++i;
+            else if (ch == quote) quote = 0;
+            continue;
+        }
+        if (ch == '\\') {
+            if (i + 1 < command.size() && command[i + 1] != '\n' && command[i + 1] != '\r') word += ch;
+            if (i + 1 < command.size() && command[i + 1] == '\r') ++i;
+            ++i;
+            continue;
+        }
+        if (ch == '#' && word.empty()) {
+            while (i + 1 < command.size() && command[i + 1] != '\n') ++i;
+            continue;
+        }
+        if (ch == '<' && i + 1 < command.size() && command[i + 1] == '<') return false;
+        if (ch == '"' || ch == '\'' || ch == ' ' || ch == '\t' || ch == '\r' || ch == ';' || ch == '\n' || ch == '&' ||
+            ch == '|' || ch == '(' || ch == ')') {
+            if (ch == '"' || ch == '\'') {
+                if (word.empty()) word = "\"";  // un mot commence, quel que soit son contenu
+                quote = ch;
+                continue;
+            }
+            if (endWord()) return true;
+            if (ch == '(') ++depth, atStart = true;
+            else if (ch == ')') depth -= depth > 0 ? 1 : 0;
+            else if (ch == ';' || ch == '\n') {
+                // « && », « || » ou « | » en fin de ligne : la commande continue.
+                size_t p = command.find_last_not_of(" \t\r", i ? i - 1 : 0);
+                const bool continued = ch == '\n' && i && p != std::string::npos && (command[p] == '&' || command[p] == '|');
+                if (started && !continued) pending = true;
+                atStart = true;
+            } else if (ch == '&' || ch == '|') {
+                atStart = true;
+                // Ces suites ne sont pas des enchaînements, mais un « ; » placé avant reste compté.
+            }
+            continue;
+        }
+        word += ch;
+    }
+    return endWord();
+}
+
 std::vector<TextSegment> splitDirectiveSegments(const std::string& text) {
     std::vector<TextSegment> out;
     TextSegment cur;
@@ -1127,6 +1204,7 @@ std::vector<TextSegment> splitDirectiveSegments(const std::string& text) {
             }
             if (util::startsWith(k, "@@deleguer")) kind = TextSegment::Delegate;
             else if (newAgentKey(k)) kind = TextSegment::NewAgent;
+            else if (jobKey(k)) kind = TextSegment::Job;
             else if (localTaskKey(k)) kind = TextSegment::LocalTask;
             else if (util::startsWith(k, "@@humain")) kind = TextSegment::Human;
             else if (util::startsWith(k, "@@termine")) kind = TextSegment::Done;
@@ -1135,7 +1213,7 @@ std::vector<TextSegment> splitDirectiveSegments(const std::string& text) {
             if (kind != TextSegment::Text) {
                 flush();
                 cur.kind = kind;
-                cur.header = afterKeyword(t);
+                cur.header = kind == TextSegment::Job ? jobHeader(t) : afterKeyword(t);
                 continue;
             }
         }
@@ -2924,7 +3002,8 @@ std::string Orchestrator::brainPrompt(const std::string& projectDir) const {
              "avant). Aucun agent n'est immobilisé pendant ce temps. Réserve-la aux commandes de plus de ~15 min "
              "(entraînement, évaluation complète, long banc) qu'un agent a préparées et essayées, et dont il t'a donné "
              "la commande exacte. Elle tourne sans surveillance ni autorisation : rien d'irréversible ni d'externe "
-             "(envoi, publication, suppression, matériel). @@ATTENDRE attend aussi les tâches de fond ; 3 au plus en "
+             "(envoi, publication, suppression, matériel). Son code de sortie est celui de la dernière commande : enchaîne les "
+             "étapes par `&&`, ou fais échouer la commande si une étape échoue. @@ATTENDRE attend aussi les tâches de fond ; 3 au plus en "
              "même temps ; délai par défaut " + std::to_string(std::max(1, settings.jobTimeoutHours)) + " h." +
              (settings.isolation.enabled
                   ? " L'agent dont le worktree l'accueille ne reçoit pas de nouvelle tâche avant sa fin (son worktree "
@@ -6515,6 +6594,12 @@ void Orchestrator::startJob(OrchestratorHost& h, const JobRequest& req) {
     jobs.push_back(std::move(j));
 }
 
+namespace {
+std::string exitText(const BackgroundJob& j) {
+    return "code " + std::to_string(j.exitCode) + (chainsCommands(j.command) ? " de la dernière commande" : "");
+}
+}  // namespace
+
 void Orchestrator::tickJobs(OrchestratorHost& h) {
     CommandRunner* r = nullptr;
     for (auto& j : jobs) {
@@ -6546,7 +6631,7 @@ void Orchestrator::tickJobs(OrchestratorHost& h) {
         changed = true;
         const bool ok = j.error.empty() && j.exitCode == 0;
         addLog(&h, std::string(ok ? "✓" : "⚠") + " Tâche de fond n° " + std::to_string(j.id) + " terminée" +
-                       (j.error.empty() ? " (code " + std::to_string(j.exitCode) + ")" : " : " + j.error) + " en " +
+                       (j.error.empty() ? " (" + exitText(j) + ")" : " : " + j.error) + " en " +
                        util::humanDuration(j.endedAt - j.startedAt) + ".",
                !ok);
     }
@@ -6565,8 +6650,8 @@ std::string Orchestrator::jobsSection(int64_t now, bool running) const {
         }
         const bool ok = j.error.empty() && j.exitCode == 0;
         r += "### Tâche de fond n° " + std::to_string(j.id) + " (" + who + ") — " +
-             (ok ? std::string("terminée (code 0)")
-                 : j.error.empty() ? "ÉCHEC (code " + std::to_string(j.exitCode) + ")" : "ÉCHEC : " + j.error) +
+             (ok ? "terminée (" + exitText(j) + ")"
+                 : j.error.empty() ? "ÉCHEC (" + exitText(j) + ")" : "ÉCHEC : " + j.error) +
              " en " + util::humanDuration(std::max<int64_t>(0, j.endedAt - j.startedAt)) + "\n`" +
              util::firstLine(j.command, 160) + "`\nSortie complète : `" + j.output + "`" +
              (j.tail.empty() ? std::string(" (vide)\n") : ", dernières lignes :\n```\n" + j.tail + "\n```\n") + "\n";

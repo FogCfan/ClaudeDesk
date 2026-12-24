@@ -1873,11 +1873,7 @@ void App::drawOrchestratorHeaderLine(bool sub) {
                                                                                : pal.dim;
     std::string state = o.brainPaused() ? "En pause" : claude::orchStateLabel(o.state);
     // Plus aucun agent au travail mais une tâche de fond tourne : le dire, ce n'est pas terminé.
-    const std::string background =
-        !o.brainPaused() && !paused && o.state != claude::OrchState::Thinking &&
-                o.state != claude::OrchState::WaitingHuman && o.tasksWorking() == 0
-            ? app::backgroundStatus(o.jobs, nowT)
-            : std::string();
+    const std::string background = app::onlyJobsStatus(o, nowT);
     const bool onlyJobs = !background.empty();
     if (onlyJobs) state = background;
     // Budget : en abonnement, la barre de la session (mêmes chiffres que le détail) et, à côté, la part de
@@ -2121,7 +2117,9 @@ void App::drawBackgroundJobs() {
         const std::filesystem::path file = root / util::pathFromUtf8(j.output);
         ImGui::PushID(j.id);
         const bool ok = j.error.empty() && j.exitCode == 0;
-        const ImVec4 color = j.running() ? pal.accent : ok ? pal.ok : pal.err;
+        // Code 0 d'un enchaînement : ni réussite ni échec, un point à vérifier.
+        const bool unsure = ok && !j.running() && claude::chainsCommands(j.command);
+        const ImVec4 color = j.running() ? pal.accent : unsure ? pal.warn : ok ? pal.ok : pal.err;
         std::string state;
         if (j.running()) {
             state = util::humanDuration(std::max<int64_t>(0, util::nowUnix() - j.startedAt)) + " / " +
@@ -2129,7 +2127,7 @@ void App::drawBackgroundJobs() {
             ui::spinner((float)now_, color);
         } else {
             state = app::jobResult(j);
-            ImGui::TextColored(color, "%s", ok ? "✓" : "✗");
+            ImGui::TextColored(color, "%s", unsure ? "!" : ok ? "✓" : "✗");
         }
         ImGui::SameLine();
         const std::string head = "n° " + std::to_string(j.id) + " · " + app::jobOwner(j) + " · " + state;

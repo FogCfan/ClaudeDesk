@@ -141,9 +141,18 @@ std::string backgroundStatus(const std::vector<claude::BackgroundJob>& jobs, int
     return head + " · " + util::humanDuration(std::max<int64_t>(0, now - first->startedAt));
 }
 
+std::string onlyJobsStatus(const claude::Orchestrator& o, int64_t now) {
+    if (o.brainPaused() || o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause ||
+        o.state == claude::OrchState::Thinking || o.state == claude::OrchState::WaitingHuman || o.tasksWorking() > 0)
+        return {};
+    return backgroundStatus(o.jobs, now);
+}
+
 std::string jobResult(const claude::BackgroundJob& job) {
     if (!job.error.empty()) return "échec : " + job.error;
-    return job.exitCode == 0 ? std::string("réussie") : "échec (code " + std::to_string(job.exitCode) + ")";
+    if (job.exitCode != 0) return "échec (code " + std::to_string(job.exitCode) + ")";
+    // Commandes enchaînées : le code 0 ne dit rien des précédentes.
+    return claude::chainsCommands(job.command) ? "code 0 de la dernière commande" : "réussie";
 }
 
 std::string lastOutputLine(const std::string& tail) {
