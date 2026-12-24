@@ -46,6 +46,21 @@ struct Item {
 
 std::string firstLine(const std::string& s) { return s.substr(0, s.find('\n')); }
 
+// La notification annonce-t-elle cette demande ? D'après les textes du journal de l'orchestrateur (Orchestrator.cpp).
+bool announces(const std::string& text, const DashRequest& r) {
+    const std::string sep = " › ";
+    const size_t at = r.who.find(sep);
+    const std::string project = r.who.substr(0, at);
+    const std::string agent = at == std::string::npos ? std::string() : r.who.substr(at + sep.size());
+    if (!util::startsWith(text, "Orchestrateur : ") && !util::startsWith(text, project + " : ")) return false;
+    auto has = [&](const std::string& part) { return text.find(part) != std::string::npos; };
+    if (r.publish)
+        return has(" : Publication prête") || has(" : Publication en attente") || has(" : Publication retenue");
+    if (r.question && r.convId.empty()) return has(" : Question pour vous : ");
+    return has(" : " + agent + " attend votre autorisation") ||
+           (agent == "Chef" && has("L'orchestrateur attend votre autorisation"));
+}
+
 std::string waited(int64_t since) {
     const int64_t s = util::nowUnix() - since;
     return s < 60 ? std::string("< 1 min") : util::humanDuration(s);
@@ -360,8 +375,32 @@ void App::drawDashboard(bool detached) {
         ImGui::PopTextWrapPos();
     }
 
+    // Notifications : celle d'une demande affichée ici n'ajoute rien (le journal « Activité » la garde). Les autres
+    // ont leur bande réservée entre la liste et le champ : les trois dernières, les erreurs d'abord.
+    std::vector<Toast> band;
+    for (Toast& t : toasts_) {
+        bool& covered = detached ? t.inDetached : t.inPage;
+        if (!t.error && !dashFeed_)
+            for (const Item* it : shown)
+                if (it->kind == Kind::Request && announces(t.text, it->request)) covered = true;
+        if (!covered && t.until >= now_) band.push_back(t);
+    }
+    while (band.size() > 3) {
+        auto info = std::find_if(band.begin(), band.end(), [](const Toast& t) { return !t.error; });
+        band.erase(info == band.end() ? band.begin() : info);
+    }
+    float bandH = 0;
+    if (!band.empty()) {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float wrap = ImGui::GetContentRegionAvail().x - style.WindowPadding.x * 2;
+        bandH = style.WindowPadding.y * 2 - style.ItemSpacing.y;
+        for (const Toast& t : band)
+            bandH += ImGui::CalcTextSize(t.text.c_str(), nullptr, false, wrap).y + style.ItemSpacing.y;
+    }
+
     // La liste, ou le journal d'activité
-    const float listH = std::max(fs * 6, ImGui::GetContentRegionAvail().y - feed_.composerH);
+    const float listH = std::max(fs * 6, ImGui::GetContentRegionAvail().y - feed_.composerH -
+                                             (band.empty() ? 0 : bandH + ImGui::GetStyle().ItemSpacing.y));
     ImGui::BeginChild("##feedlist", ImVec2(0, listH), ImGuiChildFlags_NavFlattened);
     bool openShown = dashFeed_;
     if (dashFeed_) {
@@ -512,6 +551,12 @@ void App::drawDashboard(bool detached) {
     ImGui::EndChild();
     if (!openShown) feed_.open.clear();  // filtré ou disparu : le champ ne le vise plus
 
+    if (!band.empty()) {
+        ImGui::BeginChild("##feedtoasts", ImVec2(0, bandH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+        for (const Toast& t : band) drawToastText(t, 0.0f, true);
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0)) toasts_.clear();
+        ImGui::EndChild();
+    }
     drawFeedComposer(detached);
     ImGui::EndChild();
     drawDelegateForm(detached);
@@ -592,6 +637,12 @@ std::string App::feedTitle(const std::string& id) {
     return first.empty() ? std::string("Nouvelle discussion") : first;
 }
 
+bool App::hasProject() {
+    for (auto& p : workspace_.projects())
+        if (p->name != "Divers") return true;
+    return false;
+}
+
 void App::drawFeedComposer(bool detached) {
     const auto& pal = ui::palette();
     const float fs = ImGui::GetFontSize();
@@ -611,7 +662,7 @@ void App::drawFeedComposer(bool detached) {
         ui::sameLineIfFits(ui::buttonWidth(label.c_str()));
         if (ui::chip(label.c_str())) feed_.open.clear();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nClic : écrire plutôt une nouvelle demande", title.c_str());
-    } else {
+    } else if (feed_.mode == 0 || hasProject()) {  // « Déléguer » sans projet : la phrase sous le champ le dit
         ws::Folder* f = feedProject();
         const std::string label = "Projet : " + ui::fitText(f ? f->name : std::string("aucun"), fs * 10) + "  ▾###feedtarget";
         ui::sameLineIfFits(ui::buttonWidth(label.c_str()));
@@ -735,13 +786,15 @@ ws::Folder* App::feedProject() {
 void App::drawFeedDelegate(bool detached) {
     const auto& pal = ui::palette();
     if (delegate_.open) return;  // le formulaire « Confier » est ouvert : le brouillon est à lui
-    if (std::all_of(workspace_.projects().begin(), workspace_.projects().end(),
-                    [](const auto& p) { return p->name == "Divers"; })) {
+    if (!hasProject()) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("Aucun projet : le Designer prépare d'abord le travail.");
         ImGui::PopTextWrapPos();
         ImGui::BeginDisabled(util::trim(feed_.draft).empty());
-        if (ImGui::Button("Préparer")) {
+        ui::pushAccentButton();  // la seule action de l'écran
+        const bool prepare = ImGui::Button("Préparer");
+        ui::popAccentButton();
+        if (prepare) {
             delegate_.project.clear();
             delegate_.detached = detached;
             delegate_.drafts[""].objective = feed_.draft;

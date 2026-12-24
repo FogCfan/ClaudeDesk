@@ -1178,9 +1178,10 @@ void App::frame() {
     if (!step) drawCliUpdateCard();
 
     // Notifications éphémères en haut à droite : en bas, elles couvriraient la saisie et son bouton d'envoi.
+    // Le tableau de bord les place lui-même, dans une bande au-dessus de son champ (FeedPage.cpp).
     while (!toasts_.empty() && toasts_.front().until < now_) toasts_.pop_front();
     // Mode simplifié : affichée seulement une fois sa place réservée par l'écran.
-    if (!toasts_.empty() && !(step && step_.toastH <= 0)) {
+    if (!toasts_.empty() && !(step && step_.toastH <= 0) && !(!step && page_ == 1)) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         // Glisse depuis la droite à l'arrivée du plus récent
         float slide = settings_.animations ? 1.0f - ui::anim::easeOutCubic((float)((now_ - toasts_.back().start) / 0.3)) : 0.0f;
@@ -1199,16 +1200,7 @@ void App::frame() {
         ImGui::Begin("##toasts", nullptr,
                      ImGuiWindowFlags_NoDecoration | (step ? 0 : ImGuiWindowFlags_AlwaysAutoResize) | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking);
-        for (auto& t : toasts_) {
-            float a = settings_.animations && !step ? std::clamp((float)((t.until - now_) / 0.35), 0.0f, 1.0f) *
-                                                 std::clamp((float)((now_ - t.start) / 0.2), 0.0f, 1.0f)
-                                           : 1.0f;
-            ImVec4 c = t.error ? ui::palette().err : ImGui::GetStyleColorVec4(ImGuiCol_Text);
-            c.w *= a;
-            ImGui::PushTextWrapPos(step ? 0.0f : ImGui::GetFontSize() * 28);
-            ImGui::TextColored(c, "%s", t.text.c_str());
-            ImGui::PopTextWrapPos();
-        }
+        for (auto& t : toasts_) drawToastText(t, step ? 0.0f : ImGui::GetFontSize() * 28, !step);
         if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0)) toasts_.clear();
         ImGui::End();
         if (step) ImGui::PopFont();
@@ -1540,6 +1532,17 @@ void App::processAsyncResults() {
         usage_.dirty = false;
         lastUsageSave = now_;
     }
+}
+
+void App::drawToastText(const Toast& t, float wrap, bool fade) {
+    const float a = fade && settings_.animations ? std::clamp((float)((t.until - now_) / 0.35), 0.0f, 1.0f) *
+                                                       std::clamp((float)((now_ - t.start) / 0.2), 0.0f, 1.0f)
+                                                 : 1.0f;
+    ImVec4 c = t.error ? ui::palette().err : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    c.w *= a;
+    ImGui::PushTextWrapPos(wrap);
+    ImGui::TextColored(c, "%s", t.text.c_str());
+    ImGui::PopTextWrapPos();
 }
 
 void App::toast(const std::string& text, bool error) {

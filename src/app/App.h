@@ -177,6 +177,7 @@ struct Toast {
     double until;
     bool error;
     double start = 0;
+    bool inPage = false, inDetached = false;  // demande annoncée déjà affichée : page, fenêtre détachée
 };
 
 // PermissionPanel.cpp : résumé d'une ligne d'une autorisation, et ce que « Toujours autoriser » ajouterait ("" sans).
@@ -357,6 +358,7 @@ private:
     void drawPageSwitch();                    // Dashboard.cpp
     void drawFeedComposer(bool detached);     // FeedPage.cpp : le champ « Demander | Déléguer » du tableau de bord
     void feedSend(OpenConversation* target);  // nul : nouvelle discussion
+    bool hasProject();  // hors « Divers » : ce à quoi un travail délégué peut aller
     ws::Folder* feedProject();                // projet visé par le champ
     void drawFeedDelegate(bool detached);     // « Déléguer » : budget, contrôles et « Démarrer »
     void drawDelegateBudget();                // budget du brouillon (formulaire et fil)
@@ -674,6 +676,7 @@ private:
     void attachFile(OpenConversation& oc, const std::string& path);
     void handleGlobalShortcuts();
     void toast(const std::string& text, bool error = false);
+    void drawToastText(const Toast& t, float wrap, bool fade);  // wrap : 0 = bord de la fenêtre
     void wireSession(claude::ClaudeSession& s);
     ws::Folder* folderOf(const OpenConversation& oc);
     ws::Folder* defaultFolder();

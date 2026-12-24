@@ -330,6 +330,7 @@ void App::drawDashTalkInfo(OpenConversation& oc, int index, bool detached) {
     const TodoProgress tp = todoProgress(s);
     if (tp.total > 0)
         info += " · " + std::to_string(tp.done) + " / " + std::to_string(tp.total) + (tp.total > 1 ? " tâches" : " tâche");
+    ImGui::AlignTextToFramePadding();  // même ligne de base que « Ouvrir »
     ImGui::TextColored(stateColor(st), "%s", stateText(st));
     ImGui::SameLine();
     dimWrapped(info);
