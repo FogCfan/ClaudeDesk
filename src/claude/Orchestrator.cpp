@@ -1,5 +1,6 @@
 #include "claude/Orchestrator.h"
 #include "claude/Friction.h"
+#include "claude/TaskHistory.h"
 
 #include "claude/LocalLane.h"
 
@@ -3496,6 +3497,7 @@ void Orchestrator::interruptAll(OrchestratorHost& h) {
         t.integrating = false;
         t.doneAt = h.now();
         t.report = "Tâche interrompue à la demande de l'utilisateur.";
+        traceTask(t, "interrompue");
         ++n;
     }
     if (!brainConvId.empty() && h.status(brainConvId).busy) h.interrupt(brainConvId);
@@ -4009,6 +4011,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     windowSpent = 0;
     sessionGrant_ = loggedGrant_ = -1;
     teamWeight_ = 0;
+    traceDoneTasks();
     tasks.clear();
     doneLog_.clear();
     jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const BackgroundJob& j) { return !j.running(); }), jobs.end());
@@ -4594,7 +4597,37 @@ void Orchestrator::trackUsage(OrchestratorHost& h) {
     // u <= lastFiveHour_ : bruit de mesure, ignoré (on garde le maximum observé).
 }
 
+void Orchestrator::traceTask(OrchTask& t, const char* state) {
+    if (taskHistoryFile.empty()) return;
+    TaskRecord r;
+    r.id = t.id;
+    r.title = taskHistoryTitle(t.task);
+    r.agent = t.agent;
+    r.sentAt = t.sentAt;
+    r.doneAt = t.doneAt;
+    r.cycle = t.cycle;
+    r.state = state ? state : !t.stopNote.empty() || !t.guardNote.empty() ? "interrompue" : t.failed ? "échec" : "réussie";
+    for (auto& f : t.files) r.files.push_back(f.path);
+    r.reportFile = t.reportFile;
+    r.commit = t.commit;
+    recordTask(taskHistoryFile, r);  // un échec d'écriture est sans conséquence : pas de nouvel essai à chaque tour
+    t.traced = true;
+    changed = true;
+}
+
+void Orchestrator::traceDoneTasks() {
+    for (auto& t : tasks) {
+        if (!t.done || t.integrating || t.verifying) t.traced = false;  // repartie : sa ligne sera remplacée
+        else if (!t.traced) traceTask(t);
+    }
+}
+
 void Orchestrator::tick(OrchestratorHost& h) {
+    // En sortie, quel que soit le chemin pris : les tâches finies pendant ce passage sont notées.
+    struct Trace {
+        Orchestrator& o;
+        ~Trace() { o.traceDoneTasks(); }
+    } trace{*this};
     // Installation neuve : l'abonnement n'est connu qu'après la première réponse de Claude.
     if (settings.budgetMode == "auto" && !subscription && state != OrchState::Idle && state != OrchState::Finished &&
         h.isSubscription()) {
@@ -5347,6 +5380,7 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
     std::vector<int> awaited;
     for (auto& o : tasks)
         if (!o.done && o.afterId != 0) awaited.push_back(o.afterId);
+    traceDoneTasks();
     tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
                                [&](const OrchTask& t) {
                                    return t.done && t.reported &&
@@ -6879,6 +6913,7 @@ json Orchestrator::toJson() const {
                               {"billed", t.billed}, {"superMsg", t.superMsg}, {"superNote", t.superNote},
                               {"outbox", t.outbox}});
         if (!t.parent.empty()) jt.back().update({{"parent", t.parent}, {"forParent", t.forParent}});
+        if (t.traced) jt.back()["traced"] = true;
         json jf = json::array();
         for (auto& f : t.files) jf.push_back({f.path, f.time});
         if (!jf.empty()) jt.back()["files"] = jf;
@@ -7271,6 +7306,7 @@ void Orchestrator::fromJson(const json& j) {
         t.outbox = jt.value("outbox", "");
         t.parent = jt.value("parent", "");
         t.forParent = jt.value("forParent", false);
+        t.traced = jt.value("traced", false);
         taskSeq_ = std::max(taskSeq_, t.id);
         tasks.push_back(std::move(t));
     }

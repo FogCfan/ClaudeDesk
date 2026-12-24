@@ -444,6 +444,9 @@ demande : ne pas l'ajouter aux bibliothèques liées, elle manque aux Windows «
 Tri et historique, sans interface ni disque : `sortArtifacts` (« À voir » / « Fichiers de travail » : choix de
 l'utilisateur, puis cité dans @@HUMAIN / @@TERMINE, dossier de travail, format à remettre ; une seule copie par fichier)
 et `artifactHistory` (par tâche, sinon par jour). Choix enregistrés : `ArtifactChoices` (chemins relatifs au projet).
+`src/claude/TaskHistory` : une ligne par tâche finie dans `<projet>/_taches.jsonl` (1000 dernières, réécriture atomique),
+écrite par `Orchestrator::traceDoneTasks` avant que la tâche soit retirée ; `readTaskHistory` la relit pour
+`artifactHistory`. ⚠ Ne relire que si `taskHistoryRevision()` a changé.
 
 ## src/ui — panneaux
 

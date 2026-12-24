@@ -86,6 +86,7 @@ add_library(desk_core STATIC
     src/claude/History.cpp
     src/claude/Orchestrator.cpp
     src/claude/Friction.cpp
+    src/claude/TaskHistory.cpp
     src/claude/OrchArbiter.cpp
     src/claude/OrchRuns.cpp
     src/claude/SuperAgents.cpp
@@ -269,6 +270,7 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_pacer.cpp
         tests/test_usage.cpp
         tests/test_artifacts.cpp
+        tests/test_task_history.cpp
         tests/test_providers.cpp
         tests/test_gateway_e2e.cpp
         tests/test_oneshot_fallback.cpp

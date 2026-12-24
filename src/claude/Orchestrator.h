@@ -794,6 +794,7 @@ struct OrchTask {
     bool reported = false;      // compte rendu transmis au cerveau
     std::string report;
     int64_t sentAt = 0, doneAt = 0;
+    bool traced = false;        // sa ligne est écrite dans l'historique des tâches
 };
 
 // Tâche de fond lancée par ClaudeDesk à la demande du cerveau (@@TACHE_DE_FOND).
@@ -830,6 +831,8 @@ public:
     void noteRefusals(const std::string& convId, const std::vector<ToolRefusal>& list, int64_t now);
     // Journal des frictions (claude/Friction.h) du projet ; vide : rien n'est noté. Non enregistré avec l'état.
     std::filesystem::path frictionFile;
+    // Historique des tâches terminées (TaskHistory) ; vide : rien n'est écrit.
+    std::filesystem::path taskHistoryFile;
     OrchState state = OrchState::Idle;
     // Motif de la pause. kRemaining y marque le temps restant jusqu'à pauseDeadline : l'afficher par pauseReasonAt,
     // qui le recalcule à chaque image (sinon la durée resterait figée à celle du début de la pause).
@@ -1055,6 +1058,8 @@ private:
     // Réponse du cerveau à un message direct de l'humain (équipe au travail) : appliquée si elle contient des directives.
     bool brainChatReply(OrchestratorHost& h);
     void collectTasks(OrchestratorHost& h);   // relève les tâches terminées (quel que soit l'état du cerveau)
+    void traceDoneTasks();                      // écrit les tâches finies qui ne le sont pas encore
+    void traceTask(OrchTask& t, const char* state = nullptr);
     void collectStopped(OrchestratorHost& h);  // tâches interrompues (humain, @@INTERROMPRE) : relevées dès l'arrêt
     // `announce` : interruption pas encore annoncée au journal (coupée depuis la conversation de l'agent).
     void finishStopped(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st, bool announce = false);

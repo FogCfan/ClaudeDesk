@@ -1,4 +1,5 @@
 #include "claude/OrchRuns.h"
+#include "claude/TaskHistory.h"
 
 #include <algorithm>
 #include <climits>
@@ -343,6 +344,7 @@ OrchRun& OrchRuns::add(const std::string& project) {
     runs_.push_back(std::make_unique<OrchRun>());
     runs_.back()->project = project;
     runs_.back()->engine.frictionFile = util::pathFromUtf8(project) / kFrictionFile;
+    runs_.back()->engine.taskHistoryFile = util::pathFromUtf8(project) / kTaskHistoryFile;
     return *runs_.back();
 }
 
