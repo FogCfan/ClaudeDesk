@@ -379,7 +379,7 @@ du projet, « Modifier » (réglages de l'orchestrateur) et « Plus de réglages
 s'il est fermé sans démarrer : `handToForm` / `takeFromForm`).
 
 **Formulaire « Déléguer »** (`ui/DelegateForm.cpp`, fenêtre modale du tableau de bord, ouverte par « Plus de réglages… » ou la palette) : projet, objectif, budget, puis
-`loadOrchestrator` et `orchestratorStart`. ⚠ Avant « Commencer », ne jamais appeler `loadOrchestrator` (il enregistre et
+`loadOrchestrator` et `orchestratorStart`. ⚠ Avant « Démarrer », ne jamais appeler `loadOrchestrator` (il enregistre et
 archive les consignes préparées) : l'aperçu passe par `delegatePreview` (DashModel, lecture seule). La raison de blocage
 `launchBlock` sert aussi au bouton « Démarrer » de la page Orchestrateur. La saisie est gardée par projet pendant la
 session. Captures : `--panel dashboard:deleguer[-saisi|-commencer|-perso]` (`-commencer` lance vraiment : `claudeExe` factice).
@@ -487,6 +487,10 @@ existant » : `importAll` avec `fullOutputs`, jamais de doublon (`knownConversat
 `OrchestratorPanel` (page 2 « Orchestrateur », Ctrl+3, + `AppOrchHost`, l'adaptateur moteur ↔ conversations ; état dans
 `<projet>/_orchestrateur.json`). La discussion du cerveau est exclue des onglets (`isOrchBrain`) et rendue en cartes
 (`drawBrainEntry`) ; le tableau de bord en fait une ligne, détail et équipe dépliés dessous (`drawDashOrchestration`) ; l'ordre et la sélection des demandes sont dans `app/DashModel` (testé sans fenêtre) ; `dashCollect` est le seul passage vers orchestrations et conversations.
+**Arrêter depuis le tableau de bord** : ligne repliée en cours (« Interrompre ») et, quand la discussion visée par le champ
+travaille, bouton d'arrêt à côté d'« Envoyer » (`drawFeedComposer`) : il reste visible quelle que soit la position dans le
+fil. ⚠ Échap n'y interrompt pas : il replie la discussion. ⚠ Le bouton « ↓ » du fil remonté replace le curseur sans rien
+poser : la carte dépliée ajoute un élément vide après `drawConversation`, sinon ImGui s'arrête en Debug.
 Orchestrations non chargées : `app/DashSaved` (testé) n'extrait que les champs affichés, en tâche de fond, et ne relit un fichier que si sa date ou sa taille change
 (attendu au démarrage seulement) ; ⚠ une règle de `fromJson` qui change état, étape, plafond ou journal se reporte dans `dashRecord`.
 

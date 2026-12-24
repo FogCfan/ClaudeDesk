@@ -1,5 +1,5 @@
 // Formulaire « Déléguer » du tableau de bord : projet, résultat voulu, budget, puis le lancement de la page
-// Orchestrateur. Rien n'est écrit dans le projet avant « Commencer » (règles : app/DashModel).
+// Orchestrateur. Rien n'est écrit dans le projet avant « Démarrer » (règles : app/DashModel).
 #include <algorithm>
 #include <cfloat>
 
@@ -174,7 +174,7 @@ LaunchCheck App::launchCheckFor(ws::Folder* f) {
     return c;
 }
 
-// Lancement, commun à « Commencer » et « Démarrer ». `budget` : le budget du brouillon.
+// Lancement, commun au formulaire et au champ du tableau de bord. `budget` : le budget du brouillon.
 bool App::launchOrchestration(ws::Folder* f, const std::string& objective, const DelegateDraft& budget,
                               std::string& error) {
     if (!f) {
@@ -418,7 +418,7 @@ void App::drawDelegateForm(bool detached) {
     const bool blocked = !delegate_.block.empty();
     ImGui::BeginDisabled(blocked);
     ui::pushAccentButton();
-    go = ImGui::Button(noProject ? "Préparer" : proposing ? "Proposer" : "Commencer");
+    go = ImGui::Button(noProject ? "Préparer" : proposing ? "Proposer" : "Démarrer");
     ui::popAccentButton();
     ImGui::EndDisabled();
     ImGui::SameLine();

@@ -131,7 +131,7 @@ TEST_CASE("déléguer : projet proposé") {
     CHECK(app::delegateDefault({"a"}, {}).empty());
 }
 
-TEST_CASE("déléguer : lire un projet n'écrit rien avant « Commencer »") {
+TEST_CASE("déléguer : lire un projet n'écrit rien avant « Démarrer »") {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "desk_test_deleguer";
     fs::remove_all(dir);

@@ -18,6 +18,7 @@
 #include "claude/Models.h"
 #include "ui/Anim.h"
 #include "ui/Dictation.h"
+#include "ui/Icons.h"
 #include "ui/Theme.h"
 #include "util/Paths.h"
 #include "util/Shortcuts.h"
@@ -555,6 +556,10 @@ void App::drawDashboard(bool detached) {
                 feedEmbed_ = true;
                 drawConversation(*open_[i]);
                 feedEmbed_ = false;
+                // Fil remonté : le bouton « ↓ » replace le curseur sans rien poser ensuite, ce qu'ImGui refuse
+                // (arrêt en Debug). Un élément vide, sans agrandir la zone.
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y);
+                ImGui::Dummy(ImVec2(0, 0));
                 ImGui::EndChild();
             }
         }
@@ -693,8 +698,12 @@ void App::drawFeedComposer(bool detached) {
     // Le champ et son unique bouton principal (« Déléguer » : le bouton est sous le budget)
     const bool talk = feed_.mode == 0;
     const float bw = talk ? ui::buttonWidth("Envoyer") : 0;
+    // La discussion visée travaille : l'arrêt reste à portée, où que l'on soit dans le fil
+    const bool busy = talk && oc && oc->session->state == claude::SessionState::Busy;
+    const float sw = busy ? ImGui::GetTextLineHeight() * 2 : 0;
     if (feed_.focus) ImGui::SetKeyboardFocusHere(), feed_.focus = false;
-    const ImVec2 box(ImGui::GetContentRegionAvail().x - (talk ? bw + ImGui::GetStyle().ItemSpacing.x : 0),
+    const ImVec2 box(ImGui::GetContentRegionAvail().x - (talk ? bw + ImGui::GetStyle().ItemSpacing.x : 0) -
+                         (busy ? sw + ImGui::GetStyle().ItemSpacing.x : 0),
                      ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().FramePadding.y * 2);
     const std::string before = feed_.draft;
     // Demander : Entrée envoie. Déléguer : Entrée passe à la ligne, Ctrl+Entrée démarre (un travail coûte).
@@ -726,6 +735,16 @@ void App::drawFeedComposer(bool detached) {
         feed_.cursor = feed_.order.back();
     }
     if (talk) {
+        if (busy) {
+            ImGui::SameLine();
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            if (ImGui::Button("##stop", ImVec2(sw, box.y))) oc->session->interrupt();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Interrompre le tour en cours (Échap)");
+            const float is = sw * 0.46f;
+            ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::Stop,
+                         ImVec2(p.x + (sw - is) * 0.5f, p.y + (box.y - is) * 0.5f), is,
+                         ui::col(ImGui::GetStyleColorVec4(ImGuiCol_Text)));
+        }
         ImGui::SameLine();
         // Un seul bouton plein à la fois : tant qu'une demande attend, « Envoyer » ne l'est qu'avec une saisie.
         const bool primary = dashQueue_.keys().empty() || !feed_.draft.empty();
