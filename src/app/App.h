@@ -837,6 +837,7 @@ private:
     // Orchestration à qui appartient une conversation (nullptr : aucune).
     claude::OrchRun* orchRunOf(const std::string& convId) const { return orchRuns_.ownerOf(convId); }
     ws::Folder* orchFolder(const claude::OrchRun& run);
+    std::string orchProjectDir(const claude::OrchRun& run);  // dossier de travail (vide : projet disparu)
     bool orchestratorStart();
     void orchestratorResume();
     void orchestratorResume(claude::OrchRun& run);

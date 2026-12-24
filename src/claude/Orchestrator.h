@@ -994,7 +994,7 @@ public:
                                     const std::string& projectKind = "software", const std::string& agentGit = "",
                                     bool isolation = false, int maxFixRounds = 2, bool publication = false);
     // `projectDir` non vide : les interdits de ses réglages (permissions.deny) sont joints.
-    std::string brainPrompt(const std::string& projectDir = {}) const;  // systemPrompt(…) + agents équipés du navigateur
+    std::string brainPrompt(const std::string& projectDir) const;  // systemPrompt(…) + agents équipés du navigateur
     // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
     std::string economyReport(OrchestratorHost& h) const;
     bool isBrowserAgent(const std::string& agent) const;
@@ -1032,6 +1032,9 @@ public:
     // Dossiers lisibles par le cerveau en plus du projet : les worktrees des agents (isolation), pour voir ce qu'ils
     // produisent hors de git (captures, PDF, journaux).
     std::vector<std::string> brainDirs() const;
+    // Dossiers de la session du cerveau : ceux de l'utilisateur, puis `brain`. Stable d'un appel à l'autre (sinon la
+    // session repart et tout le contexte est réécrit en cache).
+    static std::vector<std::string> mergeBrainDirs(const std::vector<std::string>& current, const std::vector<std::string>& brain);
     std::string brainPermissionMode() const;
     int64_t cacheTtlSeconds(bool brain = false) const;
     std::string firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName = {}) const;

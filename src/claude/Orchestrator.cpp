@@ -2776,6 +2776,17 @@ std::vector<std::string> Orchestrator::brainDirs() const {
     return dirs;
 }
 
+std::vector<std::string> Orchestrator::mergeBrainDirs(const std::vector<std::string>& current,
+                                                      const std::vector<std::string>& brain) {
+    std::vector<std::string> dirs;
+    for (const std::string& d : current)
+        if (!util::endsWith(d, ".agents") && !util::endsWith(d, ".agents/") &&
+            std::find(brain.begin(), brain.end(), d) == brain.end())
+            dirs.push_back(d);
+    dirs.insert(dirs.end(), brain.begin(), brain.end());
+    return dirs;
+}
+
 std::string Orchestrator::brainPermissionMode() const {
     return settings.brainReadOnly ? "dontAsk" : settings.brainMode;
 }

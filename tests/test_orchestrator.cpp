@@ -2282,8 +2282,8 @@ TEST_CASE("vérification visuelle : captures et agents équipés du navigateur")
     // Désactivée : ni consigne de capture, ni section dans le prompt du cerveau
     o.settings.visualChecks = false;
     o.settings.browserAgents.clear();
-    CHECK(o.brainPrompt().find("VISUELLE") == std::string::npos);
-    CHECK(o.brainPrompt().find("navigateur (🌐)") == std::string::npos);
+    CHECK(o.brainPrompt("").find("VISUELLE") == std::string::npos);
+    CHECK(o.brainPrompt("").find("navigateur (🌐)") == std::string::npos);
 
     // Réglages sauvegardés
     OrchestratorSettings s;
@@ -3412,7 +3412,7 @@ TEST_CASE("publication : dépôt GitHub privé créé seulement après l'accord"
     o.settings.objective = "x";
     o.settings.createRemote = true;
     REQUIRE(o.start(h));
-    CHECK(o.brainPrompt().find("la première publication le crée") != std::string::npos);
+    CHECK(o.brainPrompt("").find("la première publication le crée") != std::string::npos);
     h.answer("brain", "@@POUSSER\nJalon 1\n@@FIN");
     o.tick(h);
     REQUIRE(settle(o, h));
@@ -3873,7 +3873,7 @@ TEST_CASE("orchestrateur : commandes de consultation listées, worktrees lisible
     o.settings.isolation.enabled = true;
     o.integ.repoDir = "C:/Dev/Projet";
     CHECK(o.brainDirs() == std::vector<std::string>{"C:/Dev/Projet.agents"});
-    CHECK(o.brainPrompt().find("`_captures/`") != std::string::npos);
+    CHECK(o.brainPrompt("").find("`_captures/`") != std::string::npos);
 }
 
 TEST_CASE("orchestrateur : tâche de fond suivie par ClaudeDesk, résultat au compte rendu") {
@@ -4927,6 +4927,40 @@ TEST_CASE("orchestrateur : les interdits du projet sont joints au contexte de l'
     CHECK(p.find("commande-499") == std::string::npos);
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("orchestrateur : les consignes restent identiques après une rotation du cerveau") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("claudedesk_test_stable_" + util::newUuid().substr(0, 8));
+    fs::create_directories(dir / ".claude");
+    util::writeFileAtomic(dir / ".claude" / "settings.json", R"x({"permissions":{"deny":["Bash(git push:*)"]}})x");
+    FakeHost h;
+    h.projDir = util::pathToUtf8(dir);
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    const std::string first = h.brainPrompt;
+    CHECK(first.find("## Interdits du projet") != std::string::npos);
+    CHECK(o.brainPrompt(h.projectDir()) == first);
+    h.answer("brain", "@@DELEGUER 01\nÉcrire le module.\n@@FIN");
+    o.tick(h);
+    // Conversation neuve, puis message suivant : le moteur redonne les mêmes consignes.
+    o.conversationReplaced("brain", "neuf");
+    h.convs["neuf"].st.exists = true;
+    h.brainPrompt.clear();
+    h.answer("conv:01 Modèle", "Terminé.");
+    o.tick(h);
+    REQUIRE(h.convs["neuf"].received.size() == 1);
+    CHECK(h.brainPrompt == first);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("orchestrateur : les dossiers du cerveau ne s'accumulent pas d'un message à l'autre") {
+    const std::vector<std::string> brain = {"/depot.agents", "/donnees"};
+    const auto once = Orchestrator::mergeBrainDirs({"/a-moi", "/ancien.agents"}, brain);
+    CHECK(once == std::vector<std::string>{"/a-moi", "/depot.agents", "/donnees"});
+    CHECK(Orchestrator::mergeBrainDirs(once, brain) == once);
 }
 
 TEST_CASE("orchestrateur : la liste des tâches terminées dit ce qui a été livré") {

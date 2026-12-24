@@ -253,6 +253,8 @@ l'avance rapide exige un arbre propre).
 (`brainCommandList`, consigne « UNE commande par appel », sans `;`/`&&`) : git status/log/diff --stat|--name-only/
 show/ls-tree/worktree list/branch --list, gh run list/view, ls/tail/head/wc ; avec l'isolation, le cerveau lit les
 worktrees des agents (`brainDirs()` → `--add-dir <dépôt>.agents`, 5e argument de `OrchestratorHost::openBrain`).
+⚠ Tout appel à `openBrain` et `replaceConversation` donne les mêmes consignes (`brainPrompt(dossier du projet)`), outils,
+règles et dossiers (`mergeBrainDirs`) : un écart relance la session et réécrit tout le contexte en cache.
 
 ### Coûts, budget et comptes rendus
 

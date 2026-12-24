@@ -2096,7 +2096,7 @@ OpenConversation* App::replaceConversation(const std::string& convId, ws::Folder
     if (brain) {
         oc->meta.pinned = true;
         s.config.systemPromptMode = claude::SystemPromptMode::Append;
-        s.config.systemPrompt = owner ? owner->engine.brainPrompt() : claude::Orchestrator::systemPrompt(true);
+        s.config.systemPrompt = owner ? owner->engine.brainPrompt(orchProjectDir(*owner)) : claude::Orchestrator::systemPrompt(true);
         s.config.enabledTools = owner ? owner->engine.brainTools() : std::vector<std::string>{"Read", "Glob", "Grep"};
     }
     oc->meta.status = "active";

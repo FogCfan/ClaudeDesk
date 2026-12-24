@@ -179,10 +179,7 @@ public:
         allowed.insert(allowed.end(), allowRules.begin(), allowRules.end());
         // Dossiers lisibles en plus (worktrees des agents, « <dépôt>.agents ») : ceux d'avant sont remplacés, ceux de
         // l'utilisateur gardés.
-        std::vector<std::string> dirs;
-        for (auto& d : s.config.addDirs)
-            if (!util::endsWith(d, ".agents") && !util::endsWith(d, ".agents/")) dirs.push_back(d);
-        dirs.insert(dirs.end(), addDirs.begin(), addDirs.end());
+        const std::vector<std::string> dirs = claude::Orchestrator::mergeBrainDirs(s.config.addDirs, addDirs);
         if (s.config.systemPrompt != systemPrompt || s.config.systemPromptMode != claude::SystemPromptMode::Append ||
             s.config.enabledTools != tools || s.config.allowedTools != allowed || s.config.addDirs != dirs) {
             claude::SessionConfig cfg = s.config;
@@ -375,10 +372,7 @@ public:
     std::string planName() override { return app.usage_.subscription; }
     int64_t now() override { return util::nowUnix(); }
     // Modes d'économie : dossier de travail du projet, voie locale, mesure d'usage (UsageTracker, /usage).
-    std::string projectDir() override {
-        ws::Folder* f = app.orchFolder(run);
-        return f ? f->effectiveCwd() : std::string();
-    }
+    std::string projectDir() override { return app.orchProjectDir(run); }
     claude::LocalLane* localLane() override { return app.localLane(run); }
     bool agentSlot(bool wanted) override { return app.orchRuns_.arbiter.agentSlot(run.project, wanted); }
     std::string slotReason() override { return app.orchRuns_.arbiter.slotReason(run.project); }
@@ -456,6 +450,11 @@ public:
 
 ws::Folder* App::orchFolder(const claude::OrchRun& run) {
     return workspace_.findFolderByPath(util::pathFromUtf8(run.project));
+}
+
+std::string App::orchProjectDir(const claude::OrchRun& run) {
+    ws::Folder* f = orchFolder(run);
+    return f ? f->effectiveCwd() : std::string();
 }
 
 ws::Folder* App::orchProjectFolder() {
@@ -781,8 +780,7 @@ void App::orchestratorRefreshBrain(claude::OrchRun& run) {
     if (o.brainConvId.empty()) return;
     AppOrchHost h(*this, run);
     // Sans effet si rien n'a changé ; sinon la session repart (--resume, historique gardé) au prochain message.
-    h.openBrain(orch_->brainConvId, orch_->brainPrompt(), orch_->brainTools(), orch_->brainAllowRules(),
-                orch_->brainDirs());
+    h.openBrain(o.brainConvId, o.brainPrompt(h.projectDir()), o.brainTools(), o.brainAllowRules(), o.brainDirs());
 }
 
 bool App::orchestratorHoldChat(claude::OrchRun& run, OpenConversation& oc, const std::string& text,
