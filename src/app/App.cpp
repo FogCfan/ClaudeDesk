@@ -308,7 +308,7 @@ int App::run(int argc, char** argv) {
             if (!orch_ && p->name != "Divers" && !p->agents().empty()) loadOrchestrator(p.get());
         demoRequests();
     }
-    // --panel dashboard:deleguer[-saisi|-commencer] : formulaire « Déléguer » (vide, saisi, saisi puis « Commencer »).
+    // --panel dashboard:deleguer[-saisi|-commencer] : formulaire « Déléguer » (vide, saisi, saisi puis « Démarrer »).
     if (optPanel_.rfind("dashboard:deleguer", 0) == 0) {
         std::vector<DashRequest> requests;
         std::vector<DashWork> works;

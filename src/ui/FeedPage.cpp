@@ -739,7 +739,7 @@ void App::drawFeedComposer(bool detached) {
             ImGui::SameLine();
             const ImVec2 p = ImGui::GetCursorScreenPos();
             if (ImGui::Button("##stop", ImVec2(sw, box.y))) oc->session->interrupt();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Interrompre le tour en cours (Échap)");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Interrompre le tour en cours");
             const float is = sw * 0.46f;
             ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::Stop,
                          ImVec2(p.x + (sw - is) * 0.5f, p.y + (box.y - is) * 0.5f), is,

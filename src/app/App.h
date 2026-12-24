@@ -393,7 +393,7 @@ private:
     // Formulaire « Déléguer » (DelegateForm.cpp).
     void openDelegateForm(bool detached, const std::vector<DashWork>& works);
     void drawDelegateForm(bool detached);
-    void delegateStart();    // « Commencer »
+    void delegateStart();    // « Démarrer »
     void delegatePrepare();  // sans projet : « Préparer » (Designer)
     struct DelegateState {
         bool open = false, detached = false, appearing = false, combo = false;
