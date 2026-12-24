@@ -90,7 +90,7 @@ TEST_CASE("demandes en attente : une seule liste, une ligne par demande et la qu
         {"c1", "Boutique › Code", {{"r1", "exécuter une commande"}, {"r2", "", true}}},
         {"c2", "Boutique › Tests", {}},
     };
-    const auto list = app::listRequests(convs, {{"/boutique", "Boutique › Chef", 4}});
+    const auto list = app::listRequests(convs, {{"/boutique", "Boutique › Orchestrateur", 4}});
     REQUIRE(list.size() == 3);
     CHECK(list[0].key == "c1\nr1");
     CHECK(list[0].what == "autorisation : exécuter une commande");
@@ -258,7 +258,7 @@ TEST_CASE("plusieurs orchestrations : la question en tête, nommée par son proj
     CHECK(app::activeOrchestrations(list) == 2);
     const auto chefs = app::pendingChefs(list);
     REQUIRE(chefs.size() == 1);
-    CHECK(chefs[0].who == "Météo › Chef");
+    CHECK(chefs[0].who == "Météo › Orchestrateur");
     CHECK(chefs[0].questionSeq == 2);
 }
 

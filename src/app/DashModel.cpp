@@ -97,7 +97,7 @@ std::string sinceLabel(int64_t since, int64_t now) {
 std::vector<PendingChef> pendingChefs(const std::vector<claude::OrchSummary>& orchestrations) {
     std::vector<PendingChef> out;
     for (auto& s : orchestrations)
-        if (s.questions > 0) out.push_back({s.id, s.name + " › Chef", s.questionSeq});
+        if (s.questions > 0) out.push_back({s.id, s.name + " › Orchestrateur", s.questionSeq});
     return out;
 }
 

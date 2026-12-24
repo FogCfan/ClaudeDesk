@@ -192,14 +192,14 @@ void dimWrapped(const std::string& text) {
 
 }  // namespace
 
-// Membres des équipes : conversation → orchestration et nom (« Projet › Chef » pour le cerveau).
+// Membres des équipes : conversation → orchestration et nom (« Projet › Orchestrateur » pour le cerveau).
 std::map<std::string, std::pair<std::string, std::string>> App::dashTeam() {
     std::map<std::string, std::pair<std::string, std::string>> team;
     for (auto& s : orchList()) {
         const claude::Orchestrator* e = orchEngine(s.id);
         if (!e) continue;
         for (auto& [agent, id] : e->agentConv) team[id] = {s.id, s.name + " › " + agent};
-        if (!e->brainConvId.empty()) team[e->brainConvId] = {s.id, s.name + " › Chef"};
+        if (!e->brainConvId.empty()) team[e->brainConvId] = {s.id, s.name + " › Orchestrateur"};
     }
     return team;
 }
