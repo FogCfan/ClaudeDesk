@@ -407,7 +407,15 @@ bool App::drawConversationItem(ws::Folder* f, ws::ConversationMeta& m, int sessi
     }
     if (ImGui::BeginPopup("##convctx")) {
         if (ImGui::MenuItem("Ouvrir / reprendre")) openConversation(m.id);
-        if (ImGui::MenuItem("Résultats") && openConversation(m.id)) galleryConv_ = m.id;
+        if (ImGui::MenuItem("Résultats")) {
+            // Discussion d'orchestrateur : ses résultats sont ceux de l'équipe, triés sur la page du projet.
+            if (settings_.artifactPreviews && f && f->isProject && isBrainConversation(f, m) && orchLoad(util::pathToUtf8(f->path))) {
+                orchOpenResults_ = true;
+                openOrchestratorPage();
+            } else if (openConversation(m.id)) {
+                galleryConv_ = m.id;
+            }
+        }
         if (ImGui::MenuItem("Renommer")) {
             renameTarget_ = m.id;
             renameIsFolder_ = false;

@@ -410,6 +410,46 @@ bool handOver(ArtifactKind k) {
            k == ArtifactKind::Video || k == ArtifactKind::Audio;
 }
 
+bool oneOf(const std::string& s, std::initializer_list<const char*> list) {
+    return std::any_of(list.begin(), list.end(), [&](const char* v) { return s == v; });
+}
+
+bool picture(ArtifactKind k) {
+    return k == ArtifactKind::Image || k == ArtifactKind::Animation || k == ArtifactKind::Vector;
+}
+
+// Raison de montrer un fichier que personne n'a cité, hors dossiers de travail ; nullptr : il reste au travail.
+const char* deliveredBecause(const std::string& key, ArtifactKind kind) {
+    std::vector<std::string> dirs = util::split(fold(key), '/');
+    std::string name = dirs.back();
+    dirs.pop_back();
+    name = name.substr(0, name.rfind('.'));
+    bool delivery = false, assets = false;
+    for (auto& d : dirs) {
+        if (oneOf(d, {"test", "tests", "test-results", "coverage", "fixtures"})) return nullptr;
+        delivery |= oneOf(d, {"livrable", "livrables", "deliverables", "export", "exports"});
+        assets |= oneOf(d, {"assets", "public"});
+    }
+    // Les mots entiers du nom : « guide-utilisateur » oui, « guidage » non.
+    std::string words = "-" + name + "-";
+    for (char& c : words)
+        if (c == '_' || c == ' ' || c == '.') c = '-';
+    auto has = [&](std::initializer_list<const char*> list) {
+        return std::any_of(list.begin(), list.end(),
+                           [&](const char* w) { return words.find("-" + std::string(w) + "-") != std::string::npos; });
+    };
+    if (handOver(kind)) return "document à remettre";
+    if (delivery) return "livré";
+    if (assets && (picture(kind) || kind == ArtifactKind::Html)) return "livré";
+    // Un mode d'emploi s'adresse à l'utilisateur près de la racine ; plus profond, il sert à ceux qui travaillent.
+    const bool near = dirs.empty() || (dirs.size() == 1 && oneOf(dirs[0], {"doc", "docs"}));
+    if (near && (kind == ArtifactKind::Markdown || kind == ArtifactKind::Text) &&
+        has({"readme", "lisezmoi", "lisez-moi", "guide", "manuel", "manual", "notice", "mode-emploi", "mode-d'emploi"}))
+        return "mode d'emploi";
+    if (kind == ArtifactKind::Html && !has({"rapport", "report", "essai", "test", "coverage"})) return "page web";
+    return nullptr;
+}
+
 bool contains(const std::vector<std::string>& list, const std::string& key) {
     for (auto& v : list)
         if (fold(slashes(v)) == fold(key)) return true;
@@ -495,7 +535,7 @@ std::vector<SortedArtifact> sortArtifacts(const std::vector<Artifact>& files, co
         else if (quoted != cited.end()) set(true, quoted->second ? "cité dans le bilan" : "cité dans une question");
         else if (s.file.capture) set(false, "capture d'un outil");
         else if (inWorkFolder(s.key)) set(false, "dossier de travail");
-        else if (handOver(s.file.kind)) set(true, "document à remettre");
+        else if (const char* why = deliveredBecause(s.key, s.file.kind)) set(true, why);
         else set(false, "fichier de travail");
     }
     std::stable_sort(out.begin(), out.end(),

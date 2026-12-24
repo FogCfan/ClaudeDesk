@@ -554,6 +554,11 @@ private:
     void drawPlayer(const claude::Artifact& a, const ui::PreviewImage* poster);
     std::string galleryConv_;          // galerie ouverte sur cette conversation ("" : fermée)
     int galleryFilter_ = 0;
+    struct GallerySort {  // contenu trié de la galerie, refait quand la liste des fichiers change
+        std::string sig;
+        std::vector<claude::SortedArtifact> files;
+    } gallerySort_;
+    const std::vector<claude::SortedArtifact>& sortedConversationArtifacts(OpenConversation& oc);
     claude::ArtifactContext artifactContext(const OpenConversation& oc);
     const std::vector<claude::Artifact>& turnArtifacts(OpenConversation& oc, int first, int last);
     const std::vector<claude::Artifact>& conversationArtifacts(OpenConversation& oc);

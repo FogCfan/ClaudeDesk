@@ -891,14 +891,36 @@ bool inFamily(ArtifactKind k, int family) {
 }
 constexpr const char* kFamilies[] = {"Tout", "Images", "Documents", "Tableaux", "Sons et vidéos"};
 
-std::vector<Artifact> filtered(const std::vector<Artifact>& v, int family) {
-    std::vector<Artifact> out;
-    for (auto& a : v)
-        if (inFamily(a.kind, family)) out.push_back(a);
-    return out;
-}
-
 }  // namespace
+
+// Tri d'une conversation seule : sa dernière réponse tient lieu de bilan. Les choix du projet s'appliquent.
+const std::vector<claude::SortedArtifact>& App::sortedConversationArtifacts(OpenConversation& oc) {
+    const std::vector<Artifact>& files = conversationArtifacts(oc);
+    GallerySort& g = gallerySort_;
+    const std::string sig = oc.session->localId + ":" + std::to_string(oc.allArtifactsAt);
+    if (sig == g.sig) return g.files;  // rien de neuf : ni disque ni tri
+    g.sig = sig;
+    claude::ArtifactSortInput in;
+    in.project = oc.session->cwd;
+    for (auto& p : workspace_.projects()) {
+        bool mine = false;
+        for (auto& m : p->conversations) mine |= m.id == oc.session->localId;
+        for (ws::Folder* ch : p->agents())
+            for (auto& m : ch->conversations) mine |= m.id == oc.session->localId;
+        if (!mine) continue;
+        in.project = p->effectiveCwd();
+        in.choices = loadResultChoices(p->path / kResultChoicesFile);
+        break;
+    }
+    const auto& es = oc.session->entries;
+    for (auto it = es.rbegin(); it != es.rend(); ++it)
+        if (it->kind == EntryKind::Assistant && !it->text.empty()) {
+            in.replies.push_back("@@TERMINE\n" + it->text + "\n@@FIN");
+            break;
+        }
+    g.files = claude::sortArtifacts(files, in);
+    return g.files;
+}
 
 void App::drawArtifactGallery() {
     if (galleryConv_.empty()) return;
@@ -919,9 +941,23 @@ void App::drawArtifactGallery() {
         ImGui::TextDisabled("%s", util::truncateUtf8(oc->session->title, 90).c_str());
         ui::segmented("##family", &galleryFilter_, kFamilies, 5);
         ImGui::BeginChild("##grid");
-        std::vector<Artifact> list = filtered(conversationArtifacts(*oc), galleryFilter_);
-        if (list.empty()) ImGui::TextDisabled("Rien de ce type dans cette conversation.");
-        drawArtifactGrid(list, galleryConv_);
+        std::vector<Artifact> see, work;
+        for (auto& s : sortedConversationArtifacts(*oc))
+            if (inFamily(s.file.kind, galleryFilter_)) (s.toSee ? see : work).push_back(s.file);
+        if (!see.empty()) drawArtifactGrid(see, galleryConv_);
+        else if (!work.empty()) ImGui::TextDisabled("Rien à voir : seulement des fichiers de travail.");
+        else ImGui::TextDisabled("Rien de ce type dans cette conversation.");
+        if (!work.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::palette().dim);
+            const bool open = ui::fitTreeNode(("Fichiers de travail · " + std::to_string(work.size()) + "###work").c_str());
+            ImGui::PopStyleColor();
+            if (open) {
+                ImGui::PushID("work");
+                drawArtifactGrid(work, galleryConv_);
+                ImGui::PopID();
+                ImGui::TreePop();
+            }
+        }
         ImGui::EndChild();
     }
     ImGui::End();
@@ -1156,7 +1192,11 @@ void App::setupArtifactTest() {
         write("courbe.svg");
         add(EntryKind::Assistant, "Voici le graphique des ventes par mois.");
     }
-    if (sub == "galerie") galleryConv_ = s.localId;
+    if (sub == "galerie") {
+        for (const char* f : {"docs/refonte/00-plan.md", "_captures/avant.svg", "_fond/essai.log.txt"}) write(f);
+        add(EntryKind::Assistant, "Le rapport est dans `rapport.md`.");
+        galleryConv_ = s.localId;
+    }
     if (sub == "inspecteur") selectedFile_ = util::pathToUtf8(util::pathFromUtf8(s.cwd) / "photo.jpg");
     const char* want = sub == "visionneuse" ? "courbe.svg" : sub == "doc" ? "rapport.md" : sub == "tableau" ? "ventes.csv" : sub == "page" ? "page.html" : nullptr;
     const std::string media = util::startsWith(sub, "lire:") ? sub.substr(5) : util::startsWith(sub, "piloter:") ? sub.substr(8) : "";

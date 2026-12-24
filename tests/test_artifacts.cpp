@@ -273,7 +273,8 @@ TEST_CASE("tri des résultats : chaque règle") {
         check(p, false, "dossier de travail");
     for (const char* n : {"a.docx", "a.xlsx", "a.pptx", "a.pdf", "a.mp4", "a.mp3"})
         check(std::string("/travail/depot/livrables/") + n, true, "document à remettre");
-    check("/travail/depot/livrables/a.png", false, "fichier de travail");
+    check("/travail/depot/livrables/a.png", true, "livré");
+    check("/travail/depot/images/a.png", false, "fichier de travail");
     Artifact shot = made("/donnees/images/c/a.pdf");
     shot.capture = true;
     CHECK(one(shot, in).reason == "capture d'un outil");
@@ -311,6 +312,62 @@ TEST_CASE("tri des résultats : copies d'un même fichier et citation relative")
     CHECK(list[0].file.agent == "01 Code");
     CHECK(list[1].file.path == "/travail/depot.agents/02 Docs/n.pdf");  // sinon le plus récent
     CHECK(list[1].madeAt == 100);
+}
+
+TEST_CASE("tri des résultats : liste réaliste d'un projet mené à plusieurs") {
+    const ArtifactSortInput in = sortInput({"Terminé.\n@@TERMINE\nComparaison dans `docs/comparaison.md`.\n@@FIN",
+                                            "@@HUMAIN\nQuelle maquette retenir : docs/maquettes/accueil.png ?\n@@FIN"});
+    const std::pair<const char*, bool> expected[] = {
+        // Ce que les agents s'échangent ou produisent pour vérifier leur travail.
+        {"docs/refonte/00-plan.md", false},
+        {"docs/journal.md", false},
+        {"docs/architecture.md", false},
+        {"docs/refonte/fiches/01 Code.md", false},
+        {"docs/refonte/fiches/02 Docs.md", false},
+        {"docs/refonte/fiches/README.md", false},
+        {"docs/refonte/guide-des-fiches.md", false},
+        {"CLAUDE.md", false},
+        {"docs/refonte/comptes-rendus/02 Docs.md", false},
+        {"_captures/refonte/accueil-avant.png", false},
+        {"_captures/refonte/accueil-apres.png", false},
+        {"_captures/refonte/etroit.png", false},
+        {"_fond/essai.log.txt", false},
+        {"_fond/mesure.csv", false},
+        {"_fond/rapport.pdf", false},
+        {"docs/refonte/rapport-essai.md", false},
+        {"docs/refonte/rapport-essai.html", false},
+        {"test-results/index.html", false},
+        {"coverage/index.html", false},
+        {"tests/donnees/exemple.html", false},
+        {"tests/donnees/exemple.pdf", false},
+        {"docs/refonte/mesures.json", false},
+        {"docs/refonte/temps.csv", false},
+        {"docs/refonte/schema.png", false},
+        {"notes.txt", false},
+        // Ce qui est remis à l'utilisateur.
+        {"README.md", true},
+        {"docs/guide-utilisateur.md", true},
+        {"LISEZMOI.txt", true},
+        {"docs/manuel.html", true},
+        {"livrables/presentation.pptx", true},
+        {"livrables/budget.xlsx", true},
+        {"docs/notice.pdf", true},
+        {"assets/icone.png", true},
+        {"assets/illustrations/accueil.svg", true},
+        {"web/index.html", true},
+        {"site/tarifs.html", true},
+        {"livrables/affiche.png", true},
+        {"docs/comparaison.md", true},
+        {"docs/maquettes/accueil.png", true},
+    };
+    int wrong = 0;
+    for (const auto& [path, see] : expected) {
+        CAPTURE(path);
+        const bool got = one(made(std::string("/travail/depot/") + path), in).toSee;
+        CHECK(got == see);
+        wrong += got != see;
+    }
+    MESSAGE("mal classés : " << wrong << " sur " << std::size(expected));
 }
 
 TEST_CASE("historique des résultats : par tâche, sinon par jour") {

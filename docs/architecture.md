@@ -447,12 +447,16 @@ discussion d'orchestration) : une ligne « N résultats » seulement ; la bande 
 L'onglet « Résultats » montre « À voir » et « Historique » (par tâche de `_taches.jsonl`, sinon par jour) à partir de
 `sortArtifacts` / `artifactHistory` ; `src/app/OrchResults` lit les conversations fermées (fichiers et réponses `@@HUMAIN` /
 `@@TERMINE`) et `<projet>/_choix-resultats.json` (choix au clic droit). Tri refait seulement quand ses entrées changent. Dans la
-discussion d'orchestration, les compteurs ne comptent que « À voir » et ouvrent cet onglet. `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
+discussion d'orchestration, les compteurs ne comptent que « À voir » et ouvrent cet onglet (le menu « Résultats » de
+l'arbre aussi). La galerie d'une autre conversation montre « À voir » puis « Fichiers de travail » replié ; sa dernière
+réponse y tient lieu de bilan. `src/ui/VideoPlayer` : lecture des vidéos ET des sons dans la visionneuse
 (`App::drawPlayer`) par le décodeur du système — AVFoundation (`VideoPlayer_mac.mm`), Media Foundation (mfplat.dll chargée à la
 demande : ne pas l'ajouter aux bibliothèques liées, elle manque aux Windows « N ») ; format refusé → « Lecteur du système ». Réglages
 `artifactPreviews`, `webPreviews`. `third_party/stb/stb_image.h` : domaine public.
 Tri et historique, sans interface ni disque : `sortArtifacts` (« À voir » / « Fichiers de travail » : choix de
-l'utilisateur, puis cité dans @@HUMAIN / @@TERMINE, dossier de travail, format à remettre ; une seule copie par fichier)
+l'utilisateur, puis cité dans @@HUMAIN / @@TERMINE, dossier de travail, puis ce qui est remis : format à remettre,
+dossier de livraison, mode d'emploi à la racine ou dans `docs/`, page web ; les dossiers d'essai restent au travail ;
+une seule copie par fichier)
 et `artifactHistory` (par tâche, sinon par jour). Choix enregistrés : `ArtifactChoices` (chemins relatifs au projet).
 `src/claude/TaskHistory` : une ligne par tâche finie dans `<projet>/_taches.jsonl` (1000 dernières, réécriture atomique),
 écrite par `Orchestrator::traceDoneTasks` avant que la tâche soit retirée ; `readTaskHistory` la relit pour
