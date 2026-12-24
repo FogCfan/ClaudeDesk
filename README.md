@@ -104,17 +104,25 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
 
 ### Cinq pages : Cockpit, Tableau de bord, Orchestrateur, Designer, Comptes
 - **Cockpit** (Ctrl+1) : la page principale décrite ci-dessus.
-- **Tableau de bord des conversations** (Ctrl+2) : toutes les conversations ouvertes en cartes, triées
-  par urgence (⚠ attend votre décision, en cours, prête, en veille). Chaque carte montre l'état et la durée,
-  la progression de la liste de tâches de Claude, les dernières actions, la dernière réponse (en direct),
-  les boutons **Autoriser / Toujours / Refuser** et une **réponse rapide**. À droite, un **fil d'activité**
-  commun à toutes les conversations. Filtres « actives » / « à traiter », « Tout interrompre ».
-- **Fenêtre séparée** (Ctrl+Maj+D ou ⧉) : le tableau de bord dans sa propre fenêtre Windows (second
-  contexte ImGui), à poser sur un deuxième écran. Son état est mémorisé au redémarrage.
-- **Orchestrateur** (Ctrl+3) : le chef de projet automatique et son équipe (voir plus bas). Quand une
-  orchestration existe, le tableau de bord l'affiche en tête (carte « Orchestration » + équipe).
+- **Tableau de bord** (Ctrl+2) : tout ce qui vous attend, sur une seule colonne. En haut, les nouvelles
+  « Depuis hier » (quand il y en a), les filtres « Tout / À traiter / En cours / Résultats », un filtre texte et
+  « Confier » (donner un objectif à une équipe d'agents). La première demande est ouverte et se règle sur place :
+  Alt+A (autoriser), Alt+R (refuser), « Passer » ou « Ouvrir ». Les travaux et les discussions sont des lignes à
+  déplier ; « Plus anciens » regroupe le reste. En bas, un champ « Demander | Déléguer ».
+- **Fenêtre séparée** (Ctrl+Maj+D, ou menu Affichage) : le même tableau de bord dans sa propre fenêtre, avec en plus
+  la jauge de la limite de 5 h (avec un abonnement), à poser sur un deuxième écran. Elle est rouverte au redémarrage.
+- **Orchestrateur** (Ctrl+3) : l'orchestrateur et son équipe (voir plus bas). Leurs travaux apparaissent aussi sur
+  le tableau de bord.
 - **Designer** (Ctrl+4) : conçoit un projet et son équipe d'agents à partir d'une description (voir plus bas).
 - **Comptes** (Ctrl+5) : comptes d'IA, budgets, abonnements et routage automatique (voir plus bas).
+
+### Palette de commandes et mode simplifié
+- **Palette** (Ctrl+K, Cmd+K sous macOS) : tapez quelques lettres pour retrouver une commande, un projet ou une
+  discussion. Elle propose aussi de poser la question à Claude ou de confier le travail (texte prérempli, rien
+  n'est envoyé sans vous).
+- **Mode simplifié** : un choix par écran, réponses numérotées, tout au clavier, grands caractères. Désactivé par
+  défaut ; il s'active dans Configuration › Apparence, le menu Affichage ou la palette. Pour revenir : Accueil ›
+  « Régler » › « Revenir à l'interface complète ».
 
 ### Comptes d'IA : plusieurs fournisseurs, routage automatique, économie
 Inspiré de [free-claude-code](https://github.com/alishahryar1/free-claude-code). Claude Code reste le moteur ;
@@ -283,8 +291,8 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
 - **Directives** en fin de réponse du cerveau : `@@DELEGUER <agent>` (une tâche, avec modèle et effort),
   `@@HUMAIN` (une question pour vous), `@@ATTENDRE` (attendre les agents encore au travail), `@@TERMINE` (bilan).
 - **Plusieurs orchestrations à la fois**, une par projet : le sélecteur de la page donne l'état de chacune,
-  « Arrêter » agit sur celle affichée. Places d'agents et session de 5 h sont partagées ; deux projets sur le même
-  dépôt ne travaillent pas ensemble (lancement refusé, raison affichée).
+  « Arrêter » agit sur celle affichée. Elles partagent la session de 5 h et un plafond commun d'agents simultanés ;
+  deux projets sur le même dépôt ne travaillent pas ensemble (lancement refusé, raison affichée).
 - **Au fil de l'eau** : le cerveau n'attend pas toute l'équipe. Dès qu'un agent termine alors que d'autres
   travaillent encore (et qu'une place est libre), il reçoit un **compte rendu intermédiaire** et peut relancer
   aussitôt les agents libres ; une tâche confiée à un agent occupé part après la sienne. L'équipe continue
@@ -347,9 +355,13 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
   lecture seule, peut l'ouvrir avec Read (~1,5 k jetons par image). **Agents équipés du navigateur** : cochés dans
   *Exécution*, ils reçoivent `--chrome` (outils Claude in Chrome : ouvrir une page, cliquer, console, capture),
   compatible avec les conversations allégées ; marqués « 🌐 navigateur » pour le cerveau.
-- **La page** : cartes Avancement et Budget (jauge, repère 75 %, cible, tolérance), l'équipe (statut, modèle,
-  contexte de chaque agent), réglages, journal, et la discussion du cerveau à droite, rendue en cartes
-  (tâches confiées, questions, bilan) — vous pouvez lui écrire directement. Onglet « Bilan ✓ » à la fin.
+- **Publication sur GitHub** : quand l'équipe a du travail à publier, ClaudeDesk vous demande « Publier sur
+  GitHub ? » et n'envoie qu'avec votre accord (réglage par défaut ; « sans me demander » ou « jamais » au choix).
+  C'est ClaudeDesk qui envoie, jamais les agents, et jamais en forçant.
+- **La page** : avant le départ, le choix du projet, l'objectif, le budget, l'équipe et « Démarrer ». Une fois lancée,
+  une ligne d'en-tête (état, jauge de budget, « Arrêter »), des onglets (équipe, résultats, réglages, journal…) et la
+  discussion du cerveau, rendue en cartes (tâches confiées, questions, bilan) : vous pouvez lui écrire. Onglet
+  « Bilan ✓ » à la fin.
 - **Persistance** : `<projet>/_orchestrateur.json`, rechargé au démarrage ; une orchestration interrompue par
   la fermeture reste en pause jusqu'à *Reprendre* (les tâches interrompues sont renvoyées) ; fermée avec
   « sauvegarder », elle repart seule au lancement suivant.
@@ -416,6 +428,8 @@ F1 dans l'application affiche la liste complète.
 | Ctrl+Maj+R | Générer le récap |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4 / Ctrl+5 | Cockpit / tableau de bord / orchestrateur / designer / comptes |
 | Ctrl+Maj+D | Tableau de bord dans une fenêtre séparée |
+| Ctrl+K | Palette de commandes |
+| Alt+A / Alt+T / Alt+R | Autoriser / toujours autoriser / refuser une demande |
 | Maj+F1 | Guide de démarrage |
 | Ctrl+S | Tout enregistrer |
 | Ctrl++ / Ctrl+- / Ctrl+molette | Taille du texte |
@@ -445,7 +459,9 @@ src/
                ProjectTransfer export / import d'un projet entre machines (archive .zip, util/Zip)
   app/         App (boucle SDL, actions), AppMenus, Settings
   ui/          ConversationView, PromptEditor, PermissionPanel, UsagePanel,
-               ConfigPanel, WorkspacePanel, Dashboard (page 2 + fil d'activité),
+               ConfigPanel, WorkspacePanel, FeedPage (page 2, tableau de bord), Dashboard (fonctions communes),
+               RequestBar (ligne « À vous »), DelegateForm (« Confier »), CommandPalette (Ctrl+K),
+               StepPage + StepFlows (mode simplifié), DesignerPanel, AccountsPanel,
                OrchestratorPanel (page 3 + AppOrchHost, l'adaptateur moteur ↔ conversations),
                Tutorial (bienvenue, visite, guide, projet exemple), Markdown, Theme, Anim
 tests/         doctest : protocole rejoué, arborescence, échappement, utilitaires, orchestrateur
@@ -455,7 +471,9 @@ Données : `%APPDATA%\ClaudeDesk\` (settings.json, usage.json, layout.ini, promp
 
 Options de lancement (tests, instance isolée) : `--data-dir`, `--workspace`, `--cwd`, `--send "texte"`,
 `--panel history|shortcuts|newproject|light|dashboard|detached|guide<N>|welcome|example|gfx|reminder|tour<N>|synthesis`,
-`--panel orchestrator[:reglages|:budget|:modeles|:execution|:discussion]`, `--orchestrate "objectif"` (lance
+`--panel orchestrator[:reglages|:budget|:modeles|:execution|:discussion]`,
+`--panel etape:[accueil|projet|ecrire|lecture|options|modele|aide|repondre|confier|retrouver|regler]` (mode
+simplifié, sans modifier les réglages), `--panel palette|a-vous|dashboard:deleguer`, `--orchestrate "objectif"` (lance
 l'orchestrateur sur le premier projet à thèmes), `--screenshot capture.bmp --after 3 [--nowait]` (la fenêtre
 détachée est capturée dans `capture_dash.bmp`).
 `--scenario <f.json>` joue des étapes d'orchestration sans souris ; `python3 docs/refonte/banc-multi/banc.py`

@@ -19,7 +19,7 @@ revenir sur un comportement qui paraît étrange.
   `UsageTracker`, `OneShot`, `Designer`, `Models`, `CliUpdate`, `Artifacts`.
 - `src/claude` (orchestration) — `Orchestrator` (moteur sans UI, directives `@@…`), `SuperAgents`, `Worktrees`, `StopAgents`.
 - `src/ui` — panneaux ImGui : `ConversationView`, `WorkspacePanel` (« Projets »), `OrchestratorPanel`, `DesignerPanel`,
-  `ResumePanel` (import), `TransferPanel`, `AccountsPanel`, `LoginPanel`, `Preview`, `Dictation`, `Theme`, `Icons`.
+  `FeedPage` (tableau de bord), `StepPage` (mode simplifié), `ResumePanel` (import), `TransferPanel`, `AccountsPanel`, `LoginPanel`, `Preview`, `Dictation`, `Theme`, `Icons`.
 - `src/ui/LocalModesPanel.cpp` et classes `Local*` — modes d'économie avec modèle local.
 - `src/providers` — comptes d'IA multiples, passerelle locale.
 - `src/workspace` — projets sur disque, reprise (`ProjectResume`), types (`ProjectKind`), transfert (`ProjectTransfer`).

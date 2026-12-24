@@ -360,7 +360,7 @@ de 8 ou de 3 jours) ; en bas le champ « Demander | Déléguer ».
 - ⚠ Seule une discussion dépliée est tenue à sa place à l'écran : un travail déplié laisse voir les demandes en tête.
 - ⚠ `feedCard_` replie « Précisions » dans le formulaire du chef de projet ; les autres pages ne changent pas.
 - « Démarrer » passe par `delegateStart` (brouillon partagé avec « Confier » et la page Orchestrateur). Essai : `banc.py l`.
-- Notifications (page Tableau de bord et fenêtre détachée) : bande réservée entre la liste et le champ, trois au plus, les erreurs d'abord ; celle qui annonce une demande affichée dans la page est omise (elle reste dans « Activité »). Reconnaissance par le texte du journal (`announces`, `FeedPage.cpp`) : à suivre si ces textes changent. Ailleurs : en haut à droite.
+- Notifications (page Tableau de bord et fenêtre détachée) : bande réservée entre la liste et le champ, trois au plus, les erreurs d'abord ; celle qui annonce une demande affichée dans la page est omise (elle reste dans « Activité »). Reconnaissance par le texte du journal (`announces`, `app/DashModel.cpp`, testé par `tests/test_dashboard.cpp`) : à suivre si ces textes changent. Ailleurs : en haut à droite.
 
 **Ligne « À vous »** (`ui/RequestBar.cpp`) : sous la barre de menus, hauteur fixe, sur toutes les pages sauf le tableau
 de bord. `barRequests` écarte ce qui est déjà sous les yeux (conversation affichée ; page Orchestrateur). Réponse sur la
