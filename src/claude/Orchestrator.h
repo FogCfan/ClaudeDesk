@@ -791,6 +791,7 @@ struct OrchTask {
     // Compte rendu dont vient le message de commit : celui de la tâche, pas celui d'un renvoi.
     const std::string& titleReport() const { return priorReport.empty() ? report : priorReport; }
     std::string waitReason;     // pourquoi la tâche n'est pas encore partie (affichage, non sauvegardé)
+    bool held = false;          // en file et incapable de partir, même avec une place libre (non sauvegardé)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
     bool sent = false, done = false, failed = false, notifiedHuman = false;
     bool reported = false;      // compte rendu transmis au cerveau

@@ -1593,6 +1593,78 @@ TEST_CASE("orchestrateur : pas de compte rendu intermédiaire inutile") {
     }
 }
 
+TEST_CASE("compte rendu intermédiaire : une tâche en file qui ne peut pas partir ne bloque pas") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    std::string queued;
+    SUBCASE("suite apres= d'un agent encore au travail") { queued = "@@DELEGUER 03 | apres=02\nc\n@@FIN"; }
+    SUBCASE("agent encore occupé") { queued = "@@DELEGUER 02\nb2\n@@FIN"; }
+    SUBCASE("ressource réservée") {
+        queued = "@@DELEGUER 03 | ressource=carte\nc\n@@FIN";
+    }
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02 | ressource=carte\nb\n@@FIN\n" + queued);
+    o.tick(h);
+    REQUIRE(o.tasks.size() == 3);
+    REQUIRE_FALSE(o.tasks[2].sent);
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("Fait : A.") != std::string::npos);
+    CHECK_FALSE(o.tasks[2].sent);
+    h.answer("brain", "@@ATTENDRE\n02 travaille.\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 2);  // pas d'envoi en rafale
+}
+
+TEST_CASE("compte rendu intermédiaire : l'agent d'une tâche en file n'est pas libre") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    // 01 a fini, mais sa suite attend 02 ; 03 travaille : aucun agent à qui confier quelque chose.
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN\n@@DELEGUER 03\nc\n@@FIN\n"
+                      "@@DELEGUER 01 | apres=02\na2\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 1);
+}
+
+TEST_CASE("compte rendu intermédiaire : une suite retenue ne retient pas le compte rendu préalable") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02 | ressource=carte\nb\n@@FIN\n"
+                      "@@DELEGUER 03 | apres=01 ressource=carte\nc\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("Fait : A.") != std::string::npos);
+}
+
+TEST_CASE("compte rendu intermédiaire : personne au travail, la file attend l'utilisateur") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.convs["conv:02 Build"].st.exists = true;
+    h.convs["conv:02 Build"].st.busy = true;  // l'utilisateur s'en sert
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("Fait : A.") != std::string::npos);
+}
+
 TEST_CASE("orchestrateur : l'équipe continue pendant une question, la réponse joint l'avancement") {
     FakeHost h;
     Orchestrator o;

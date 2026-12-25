@@ -297,6 +297,14 @@ Affichage (carte d'agent, « Équipe », en-tête, tableau de bord, barre d'éta
 (`backgroundStatus`, `runningJob`, `OutputTail` : fin du fichier seulement, au plus toutes les 2 s).
 Les agents sont invités à rendre une commande de plus de ~15 min dans **Reste** au lieu de l'attendre.
 
+### Comptes rendus au fil de l'eau
+
+`partialReportUseful` envoie le compte rendu d'un agent terminé dès qu'il reste une place et un agent libre. Une
+tâche en file ne le retient que si elle peut partir tout de suite : `dispatch` marque `OrchTask::held` celles qui
+attendent une dépendance (`apres=`, tâches préalables), une réservation (`fichiers=`, `ressource=`), leur agent, leur
+conversation ou une tâche de fond dans leur copie. Leur agent n'est pas compté libre. Une suite `apres=` retenue ne
+masque plus le compte rendu préalable (`chainedFollowUp`).
+
 ### Suites conditionnelles, ressources, produit propre
 
 `apres=<agent>` (suite conditionnelle, `OrchTask::afterId`, sans tour du

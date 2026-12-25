@@ -5559,8 +5559,15 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
     for (auto& t : tasks)
         if (t.sent && !t.done && !t.mission) ++active;  // un super agent coordonne : il ne prend pas de place
     // Raison d'attente de chaque tâche en file, recalculée à chaque passage (carte de l'agent).
-    for (auto& t : tasks)
+    for (auto& t : tasks) {
+        t.held = false;
         if (!t.sent && !t.done) t.waitReason.clear();
+    }
+    // Attente qu'une place libre ne lèverait pas (dépendance, réservation, agent pris).
+    auto hold = [](OrchTask& t, std::string why) {
+        t.held = true;
+        t.waitReason = std::move(why);
+    };
     auto waitAll = [&](const std::string& why) {
         for (auto& t : tasks)
             if (!t.sent && !t.done && t.waitReason.empty()) t.waitReason = why;
@@ -5599,7 +5606,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         if (t.afterId > 0) {  // suite conditionnelle : elle part si la tâche dont elle dépend a réussi
             if (const OrchTask* dep = dependency(t)) {
                 if (!dep->done) {
-                    t.waitReason = "attend la fin de la tâche de " + dep->agent + " (suite prévue)";
+                    hold(t, "attend la fin de la tâche de " + dep->agent + " (suite prévue)");
                     continue;
                 }
                 if (dep->failed || !dep->guardNote.empty() || !dep->stopNote.empty()) {
@@ -5631,7 +5638,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                 continue;
             }
             if (waiting) {
-                t.waitReason = "attend ses tâches préalables";
+                hold(t, "attend ses tâches préalables");
                 continue;
             }
         }
@@ -5655,11 +5662,11 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                 agentIntegrating = agentIntegrating || o.integrating;
             }
         if (agentBusy) {
-            t.waitReason = agentIntegrating ? "attend la fusion de sa tâche précédente" : "attend la fin de sa tâche précédente";
+            hold(t, agentIntegrating ? "attend la fusion de sa tâche précédente" : "attend la fin de sa tâche précédente");
             continue;
         }
         if (std::string c = reservationConflict(t); !c.empty()) {
-            t.waitReason = "attend " + c;
+            hold(t, "attend " + c);
             continue;
         }
         if (iso && !t.mission) {  // son worktree est recalé au départ de chaque tâche : pas sous une commande qui y tourne
@@ -5667,7 +5674,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             for (auto& j : jobs)
                 if (j.running() && j.agent == t.agent && j.dir == integ.agentWorkDir(t.agent)) jobHere = true;
             if (jobHere) {
-                t.waitReason = "attend la fin de la tâche de fond qui tourne dans sa copie de travail";
+                hold(t, "attend la fin de la tâche de fond qui tourne dans sa copie de travail");
                 continue;
             }
         }
@@ -5707,7 +5714,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         agentConv[t.agent] = id;
         ParticipantStatus st = h.status(id);
         if (st.busy) {  // l'utilisateur s'en sert : la tâche partira au prochain passage
-            t.waitReason = "sa conversation est occupée";
+            hold(t, "sa conversation est occupée");
             continue;
         }
         // Modèle / effort : demande du cerveau, sinon défauts, dans les limites autorisées.
@@ -6503,7 +6510,7 @@ const OrchTask* Orchestrator::dependency(const OrchTask& t) const {
 bool Orchestrator::chainedFollowUp(const OrchTask& d) const {
     if (d.id <= 0 || !d.done || d.failed || !d.guardNote.empty() || !d.stopNote.empty()) return false;
     for (auto& o : tasks)
-        if (o.afterId == d.id && !o.done) return true;
+        if (o.afterId == d.id && !o.done && !o.held) return true;  // retenue ailleurs : elle ne relaie rien
     return false;
 }
 
@@ -6821,8 +6828,9 @@ std::string Orchestrator::jobsSection(int64_t now, bool running) const {
     return running ? "## Tâches de fond toujours en cours\n" + r + "\n" : "## Tâches de fond terminées\n" + r;
 }
 
-// Compte rendu intermédiaire utile : quelque chose de neuf à rapporter, rien en file (une place libre serait
-// aussitôt prise), une place libre et au moins un agent libre — sinon le cerveau ne pourrait rien lancer.
+// Compte rendu intermédiaire utile : quelque chose de neuf à rapporter, rien en file qui puisse partir (la place
+// libre serait aussitôt prise), une place libre et au moins un agent libre — sinon le cerveau ne pourrait rien
+// lancer. S'appuie sur `held`, posé par le `dispatch` du même passage.
 bool Orchestrator::partialReportUseful(OrchestratorHost& h) const {
     if (!settings.rollingReports || finalRequested_ || exhausted()) return false;
     // Ultra low hors de la courbe : le cerveau (le modèle le plus cher) reçoit les comptes rendus regroupés.
@@ -6832,19 +6840,19 @@ bool Orchestrator::partialReportUseful(OrchestratorHost& h) const {
     bool fresh = jobNews();
     int running = 0;
     std::vector<std::string> busyAgents;
-    bool working = false;
+    bool waiting = false;  // du travail en cours, ou en file et retenu
     for (auto& t : tasks) {
         // Travail d'un super agent (forParent) : il en reçoit les comptes rendus, mais il occupe des places.
         // Une tâche dont la suite conditionnelle vient de partir n'appelle pas le cerveau : son compte rendu attend.
         if (t.done && !t.reported && !t.forParent && !chainedFollowUp(t)) fresh = true;
-        if (!t.done && !t.sent && !t.forParent) return false;  // en file
-        if (!t.done && t.sent) {
-            working = true;
-            if (!t.mission) ++running;  // un super agent ne prend pas de place
-            if (std::find(busyAgents.begin(), busyAgents.end(), t.agent) == busyAgents.end()) busyAgents.push_back(t.agent);
-        }
+        if (t.done) continue;
+        if (!t.sent && !t.held && !t.forParent) return false;  // en file, prête à partir
+        waiting = true;
+        if (t.sent && !t.mission) ++running;  // un super agent ne prend pas de place
+        // Un agent qui a une tâche en file n'est pas libre non plus.
+        if (std::find(busyAgents.begin(), busyAgents.end(), t.agent) == busyAgents.end()) busyAgents.push_back(t.agent);
     }
-    if (!fresh || !working || running >= std::max(1, settings.maxParallel)) return false;
+    if (!fresh || !waiting || running >= std::max(1, settings.maxParallel)) return false;
     return busyAgents.size() < h.agents().size() && h.agentSlot(false);
 }
 
