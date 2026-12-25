@@ -80,6 +80,48 @@ std::string trim(std::string_view s) {
     return std::string(s.substr(b, e - b));
 }
 
+std::string foldAccents(std::string_view s) {
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        // Accent décomposé (macOS) : U+0300..U+036F, deux octets, retirés.
+        if ((c == 0xCC || c == 0xCD) && i + 1 < s.size()) {
+            i += 2;
+            continue;
+        }
+        // Lettres latines accentuées : U+00C0..U+00FF, U+0152/U+0153, U+0178.
+        if ((c == 0xC3 || c == 0xC5) && i + 1 < s.size()) {
+            const unsigned cp = ((c & 0x1Fu) << 6) | ((unsigned char)s[i + 1] & 0x3Fu);
+            const bool upper = (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) || cp == 0x152 || cp == 0x178;
+            const unsigned lc = upper && cp != 0x152 && cp != 0x178 ? cp + 0x20 : cp;
+            std::string base;
+            if (lc >= 0xE0 && lc <= 0xE5) base = "a";
+            else if (lc == 0xE6) base = "ae";
+            else if (lc == 0xE7) base = "c";
+            else if (lc >= 0xE8 && lc <= 0xEB) base = "e";
+            else if (lc >= 0xEC && lc <= 0xEF) base = "i";
+            else if (lc == 0xF1) base = "n";
+            else if (lc >= 0xF2 && lc <= 0xF6) base = "o";
+            else if (lc == 0xF8) base = "o";
+            else if (lc >= 0xF9 && lc <= 0xFC) base = "u";
+            else if (lc == 0xFD || lc == 0xFF) base = "y";
+            else if (cp == 0x152) base = "oe";
+            else if (cp == 0x153) base = "oe";
+            else if (cp == 0x178) base = "y";
+            else if (cp == 0xDF) base = "ss";
+            if (!base.empty()) {
+                if (upper && cp != 0x153) for (char& b : base) b = (char)std::toupper((unsigned char)b);
+                out += base;
+                i += 2;
+                continue;
+            }
+        }
+        out += (char)c;
+        ++i;
+    }
+    return out;
+}
+
 std::string toLower(std::string_view s) {
     std::string out(s);
     for (char& c : out) c = (char)std::tolower((unsigned char)c);

@@ -651,6 +651,8 @@ std::string commitTitle(const std::string& report, const std::string& task);
 // tâche réussie a livré (`ref` : commit intégré, "" = inconnu), sinon le sujet lu dans la consigne.
 std::string deliveredSummary(const std::string& report, const std::string& task, const std::string& ref);
 std::string taskSummary(const std::string& task);
+// Nom de fichier dérivé d'un libellé (« 04 Écran principal » → « 04-ecran-principal ») : sert à écrire, jamais à relire.
+std::string fileSlug(const std::string& s);
 // Commandes de consultation permises au cerveau en lecture seule (règles --allowedTools).
 const std::vector<std::string>& brainReadCommands();
 // Écriture du cerveau en lecture seule : documents de coordination seulement (brainEditDocs).

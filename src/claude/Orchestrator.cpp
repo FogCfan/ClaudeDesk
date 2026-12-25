@@ -1006,25 +1006,102 @@ bool reportIsEmpty(const std::string& report) {
     return meaningful.empty() || meaningful == "(nocontent)" || meaningful == "(aucuntexterendu)";
 }
 
-bool reportHasProof(const std::string& report) {
-    std::vector<std::string> lines = util::splitLines(report);
-    for (size_t i = 0; i < lines.size(); ++i) {
-        std::string l = util::trim(lines[i]);
+namespace {
+
+// Ligne de rubrique d'un compte rendu : « **Vérifié** : x », « - **Vérifié :** », « ## Vérifié », « Preuve : x ».
+struct RubricLine {
+    bool isRubric = false;
+    bool heading = false;  // titre qui ferme la rubrique précédente (une puce ne ferme rien)
+    std::string label, rest;
+};
+
+RubricLine parseRubricLine(const std::string& raw) {
+    RubricLine r;
+    std::string s = util::trim(raw);
+    if (s.empty()) return r;
+    if (s[0] == '#') {
         size_t k = 0;
-        while (k < l.size() && (l[k] == '*' || l[k] == '#' || l[k] == '-' || l[k] == ' ' || l[k] == '_')) ++k;
-        std::string rest = l.substr(k);
-        std::string key = normKey(rest.substr(0, std::min<size_t>(rest.size(), 12)));
-        if (!util::startsWith(key, "verifi") && !util::startsWith(key, "preuve")) continue;
-        // Contenu de la rubrique : la suite de la ligne, sinon la ligne suivante.
-        size_t colon = rest.find(':');
-        std::string body = colon == std::string::npos ? std::string() : rest.substr(colon + 1);
-        for (const char* deco : {"*", "_", "`"}) util::replaceAll(body, deco, "");
-        body = util::trim(body);
-        if (body.empty() && i + 1 < lines.size()) body = util::trim(lines[i + 1]);
-        std::string b = normKey(body);
-        if (body.size() >= 8 && !util::startsWith(b, "non") && !util::startsWith(b, "rien") && !util::startsWith(b, "aucun") &&
-            !util::startsWith(b, "pas "))
-            return true;
+        while (k < s.size() && (s[k] == '#' || s[k] == ' ')) ++k;
+        r.label = util::trim(s.substr(k));
+        while (!r.label.empty() && (r.label.back() == ':' || r.label.back() == '*')) r.label.pop_back();
+        r.label = util::trim(r.label);
+        r.isRubric = r.heading = !r.label.empty();
+        return r;
+    }
+    bool bullet = false;
+    if (s.size() >= 2 && (s[0] == '-' || s[0] == '*') && s[1] == ' ') {
+        bullet = true;
+        s = util::trim(s.substr(2));
+    }
+    if (util::startsWith(s, "**")) {
+        const size_t close = s.find("**", 2);
+        if (close == std::string::npos) return r;
+        std::string inner = util::trim(s.substr(2, close - 2));
+        const std::string after = util::trim(s.substr(close + 2));
+        const bool colonInside = !inner.empty() && inner.back() == ':';
+        if (colonInside) inner = util::trim(inner.substr(0, inner.size() - 1));
+        if (inner.empty() || (!colonInside && !util::startsWith(after, ":"))) return r;
+        r.label = inner;
+        r.rest = colonInside ? after : after.substr(1);
+        r.isRubric = true;
+        r.heading = !bullet;
+        return r;
+    }
+    // Forme sans gras : « Libellé : x », libellé court, en lettres seulement.
+    const size_t colon = s.find(':');
+    if (colon == std::string::npos || colon == 0 || colon > 40) return r;
+    const std::string label = util::trim(s.substr(0, colon));
+    if (label.empty()) return r;
+    for (unsigned char ch : label)
+        if (!std::isalpha(ch) && ch < 0x80 && ch != ' ' && ch != '\'' && ch != '(' && ch != ')' && ch != '/' && ch != '-') return r;
+    r.label = label;
+    r.rest = s.substr(colon + 1);
+    r.isRubric = true;
+    r.heading = !bullet;
+    return r;
+}
+
+// Intitulés qui attendent une preuve : « Vérifié », « Preuve », « Vérification », « Commandes lancées », « Tests »…
+bool proofLabel(const std::string& label) {
+    const std::string k = util::toLower(util::foldAccents(util::trim(label)));
+    for (const char* p : {"verifi", "preuve", "commandes lanc", "resultats des test"})
+        if (util::startsWith(k, p)) return true;
+    return k == "tests" || k == "test";
+}
+
+// Le contenu d'une rubrique prouve-t-il quelque chose ? Vide, négatif, ou sans témoin concret (commande, chiffre,
+// chemin, empreinte, capture) : non. « tout est bon » n'en est pas un.
+bool bodyIsProof(const std::string& raw) {
+    std::string body = raw;
+    for (const char* deco : {"*", "_"}) util::replaceAll(body, deco, "");
+    const std::string b = util::toLower(util::foldAccents(util::trim(body)));
+    if (b.size() < 8) return false;
+    size_t w = 0;
+    while (w < b.size() && std::isalpha((unsigned char)b[w])) ++w;
+    const std::string first = b.substr(0, w);
+    if (first == "non" || first == "rien" || first == "aucun" || first == "aucune" || first == "pas") return false;
+    for (char c : b)
+        if (std::isdigit((unsigned char)c)) return true;
+    for (const char* marker : {"`", "/", "\\", "→", "=", "sha", "hash", "ctest", "cmake", "pytest", "build", "compil", "test",
+                               "capture", ".png", ".bmp"})
+        if (b.find(marker) != std::string::npos) return true;
+    return false;
+}
+
+}  // namespace
+
+bool reportHasProof(const std::string& report) {
+    const std::vector<std::string> lines = util::splitLines(report);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const RubricLine r = parseRubricLine(lines[i]);
+        if (!r.isRubric || !proofLabel(r.label)) continue;
+        // Toute la rubrique : le reste de la ligne, puis les lignes suivantes jusqu'au titre suivant (vides comprises).
+        std::string body = r.rest;
+        for (size_t j = i + 1; j < lines.size(); ++j) {
+            if (parseRubricLine(lines[j]).heading) break;
+            body += "\n" + lines[j];
+        }
+        if (bodyIsProof(body)) return true;
     }
     return false;
 }
@@ -3731,7 +3808,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
         if (!t.model.empty() || !t.effort.empty())
             r += " (" + (t.model.empty() ? std::string("modèle par défaut") : t.model) +
                  (t.effort.empty() ? "" : ", effort " + t.effort) + ")";
-        r += "\n**Tâche :** " + util::firstLine(t.task, 200) + "\n";
+        r += "\n**Tâche :** " + util::firstLine(taskSummary(t.task), 200) + "\n";
         if (!t.account.empty())
             r += "_Servie par le compte « " + t.account + "»" +
                  (t.freeAccount ? " (gratuit : son coût ci-dessous est l'équivalent Claude, hors budget)" : "") + "._\n";
@@ -3815,7 +3892,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
             int64_t mins = t.sentAt > 0 && now > t.sentAt ? (now - t.sentAt) / 60 : 0;
             running += "super agent, mission en cours depuis " + std::to_string(mins) + " min (" +
                        std::to_string(t.subTasks) + " sous-tâche(s) lancée(s), " + std::to_string(subs) +
-                       " en cours, série " + std::to_string(t.rounds) + ") : " + util::firstLine(t.task, 160) + "\n";
+                       " en cours, série " + std::to_string(t.rounds) + ") : " + util::firstLine(taskSummary(t.task), 160) + "\n";
             continue;
         }
         if (t.integrating) {
@@ -3834,7 +3911,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
         } else {
             running += "en file d'attente";
         }
-        running += " : " + util::firstLine(t.task, 160) + "\n";
+        running += " : " + util::firstLine(taskSummary(t.task), 160) + "\n";
     }
     for (auto& j : jobs) {
         if (!j.running()) continue;
@@ -5762,7 +5839,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             tag = " [" + (model.empty() ? std::string("défaut") : model) + (effort.empty() ? "" : " · " + effort) + "]";
         if (!t.account.empty()) tag += " via " + t.account;
         addLog(&h, "→ " + t.agent + (t.mission ? " (chef d'équipe, mission)" : t.parent.empty() ? "" : " (pour " + t.parent + ")") +
-                       tag + " : " + util::firstLine(t.task, 100));
+                       tag + " : " + util::firstLine(taskSummary(t.task), 100));
     }
 }
 
@@ -5885,19 +5962,58 @@ bool saysNothing(const std::string& sentence) {
 
 }  // namespace
 
+namespace {
+
+// Valeur d'un chemin (« /Users/…», « ~/… », « C:\… », « \\serveur… ») : rien d'autre ne compte comme en-tête.
+bool isPathValue(const std::string& v) {
+    if (v.empty()) return false;
+    if (v[0] == '/' || v[0] == '~' || util::startsWith(v, "\\\\")) return true;
+    return v.size() >= 3 && std::isalpha((unsigned char)v[0]) && v[1] == ':' && (v[2] == '\\' || v[2] == '/');
+}
+
+// « Dépôt : /chemin », « Dossier : … », « Répertoire : … », « Projet : … », « Contexte : … » suivi d'un chemin, ou un chemin seul.
+bool isContextLine(const std::string& l) {
+    if (isPathValue(l)) return true;
+    const size_t colon = l.find(':');
+    if (colon == std::string::npos || colon > 14) return false;
+    const std::string label = util::toLower(util::foldAccents(util::trim(l.substr(0, colon))));
+    for (const char* k : {"depot", "dossier", "repertoire", "projet", "contexte"})
+        if (label == k) return isPathValue(util::trim(l.substr(colon + 1)));
+    return false;
+}
+
+// « Objectif : » et « Tâche : » ne sont pas le sujet : on garde ce qui suit.
+std::string withoutTaskPrefix(const std::string& l) {
+    const size_t colon = l.find(':');
+    if (colon == std::string::npos || colon > 12) return l;
+    const std::string label = util::toLower(util::foldAccents(util::trim(l.substr(0, colon))));
+    if (label == "objectif" || label == "tache") return util::trim(l.substr(colon + 1));
+    return l;
+}
+
+}  // namespace
+
 std::string taskSummary(const std::string& task) {
-    std::string all, subject;
-    for (const std::string& line : util::splitLines(task)) {
-        const std::string l = bareLine(line);
+    // Phrases d'une ligne, coupées après « . ! ? » suivi d'un espace ou de la fin de ligne.
+    auto sentencesOf = [](const std::string& l) {
+        std::vector<std::string> out;
         for (size_t from = 0; from < l.size();) {
             size_t end = from;
             while (end < l.size() && !(std::strchr(".!?", l[end]) && (end + 1 == l.size() || l[end + 1] == ' '))) ++end;
             const std::string sentence = util::trim(l.substr(from, end + 1 - from));
             from = end + 1;
-            if (sentence.empty()) continue;
-            all += (all.empty() ? "" : " ") + sentence;
-            if (!subject.empty() || !saysNothing(sentence)) subject += (subject.empty() ? "" : " ") + sentence;
+            if (!sentence.empty()) out.push_back(sentence);
         }
+        return out;
+    };
+    std::string all, subject;
+    for (const std::string& line : util::splitLines(task)) {
+        const std::string raw = bareLine(line);
+        for (const std::string& sentence : sentencesOf(raw)) all += (all.empty() ? "" : " ") + sentence;
+        // En-tête de contexte (dépôt, dossier…) : jamais le sujet.
+        if (isContextLine(raw)) continue;
+        for (const std::string& sentence : sentencesOf(withoutTaskPrefix(raw)))
+            if (!subject.empty() || !saysNothing(sentence)) subject += (subject.empty() ? "" : " ") + sentence;
         if (utf8Chars(subject) > kSummaryChars) break;
     }
     return cutAtWord(subject.empty() ? all : subject, kSummaryChars);  // tout est creux : le début tel quel
@@ -6356,9 +6472,9 @@ std::string Orchestrator::reservationConflict(const OrchTask& t) const {
     return {};
 }
 
-static std::string fileSlug(const std::string& s) {
+std::string fileSlug(const std::string& s) {
     std::string out;
-    for (unsigned char c : s) {
+    for (unsigned char c : util::toLower(util::foldAccents(s))) {
         if (std::isalnum(c)) out += (char)std::tolower(c);
         else if (!out.empty() && out.back() != '-') out += '-';
     }

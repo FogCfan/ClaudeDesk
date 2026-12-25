@@ -5007,6 +5007,43 @@ TEST_CASE("orchestrateur : résumés de la liste des tâches, et ancienne liste 
     CHECK(o.toJson().at("doneLog") == nlohmann::json{old});
 }
 
+TEST_CASE("preuve : toute la rubrique compte, pas seulement la ligne qui suit") {
+    CHECK(reportHasProof("**Fait** : x\n## Vérifié\n\n- `ctest` → 42/42"));
+    CHECK(reportHasProof("**Fait** : x\n**Commandes lancées** : `ctest` → 42/42"));
+    CHECK(reportHasProof("**Fait** : x\n**Résultats des tests** :\n- 42/42 verts"));
+    CHECK(reportHasProof("**Fait** : x\n**Tests** : `pytest` → 3 passés"));
+    CHECK(reportHasProof("**Fait** : x\n**Vérification** : build sans avertissement"));
+    CHECK(reportHasProof("Preuve :\n- `ctest` → 42/42"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Vérifié** : non\n\n**Fichiers** : src/a.cpp"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Vérifié** :\n\n**Fichiers** : src/a.cpp"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Vérifié** : rien"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Vérifié** : aucun"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Vérifié** : tout est bon"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Vérifié** :\n- tout est bon"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n## Non vérifié\n- `ctest` non lancé"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Ce qui n'est pas vérifié** : la release"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Tests** :\n\n**Fichiers** : a.cpp"));
+}
+
+TEST_CASE("nom de fichier : accents français translittérés, forme composée ou décomposée") {
+    CHECK(fileSlug("04 Écran principal") == "04-ecran-principal");
+    CHECK(fileSlug("Amélioration") == "amelioration");
+    CHECK(fileSlug("ÉTÉ à Ça, Noël œuvre") == "ete-a-ca-noel-oeuvre");
+    CHECK(fileSlug("E\xcc\x81" "cran principal") == "ecran-principal");  // « É » décomposé (macOS)
+    CHECK(fileSlug("Ça\xcc\xa7" "a") == "caa");                        // c cédille décomposé
+    CHECK(fileSlug("!!") == "x");
+}
+
+TEST_CASE("titre de tâche : en-tête de contexte et préfixe sautés") {
+    CHECK(taskSummary("Dépôt : /Users/mathieurouet/Dev/ClaudeDesk\nAjouter le tri des résultats dans la page Orchestrateur.") ==
+          "Ajouter le tri des résultats dans la page Orchestrateur.");
+    CHECK(taskSummary("Dossier : /Users/x/ClaudeDesk\n\nObjectif : Corriger la fausse alerte de preuve dans le moteur.") ==
+          "Corriger la fausse alerte de preuve dans le moteur.");
+    CHECK(taskSummary("Contexte : C:/Dev/ClaudeDesk\nTâche : Corriger le moteur d'orchestration pour les rubriques.") ==
+          "Corriger le moteur d'orchestration pour les rubriques.");
+    CHECK(taskSummary("Dépôt : /Users/x/ClaudeDesk") == "Dépôt : /Users/x/ClaudeDesk");  // rien d'autre : le début tel quel
+}
+
 TEST_CASE("orchestrateur : ligne de coût « appels API · outils », ancien fichier sans le nombre d'outils") {
     CHECK(callsSummary(1, 3) == "1 appel API · 3 outils");
     CHECK(callsSummary(18, 35) == "18 appels API · 35 outils");

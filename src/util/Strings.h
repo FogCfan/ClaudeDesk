@@ -12,6 +12,8 @@ std::string narrow(std::wstring_view wide);
 
 std::string trim(std::string_view s);
 std::string toLower(std::string_view s);
+// Lettres françaises accentuées ramenées aux lettres simples (É→E, Ç→C, œ→oe, æ→ae), accents décomposés retirés.
+std::string foldAccents(std::string_view s);
 bool startsWith(std::string_view s, std::string_view prefix);
 bool endsWith(std::string_view s, std::string_view suffix);
 bool containsInsensitive(std::string_view haystack, std::string_view needle);
