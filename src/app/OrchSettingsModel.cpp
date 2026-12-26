@@ -13,6 +13,10 @@ const std::vector<Entry>& entries() {
         {"objective", Group::Goal, Sub::None, "Objectif",
          "Un objectif vérifiable donne de meilleurs résultats : « … avec les tests qui passent ».",
          ""},
+        {"standingRules", Group::Goal, Sub::None, "Consignes permanentes",
+         "Ce que l'orchestrateur doit toujours respecter, une consigne par ligne. Elles survivent au résumé de\n"
+         "sa conversation. Modifiables à tout moment ; il peut aussi noter celles que vous lui dites.",
+         ""},
         {"level", Group::Goal, Sub::None, "Niveau de budget",
          "Le budget est la contrainte principale d'une orchestration : chaque niveau règle d'un coup\n"
          "la dépense autorisée, les modèles permis, la réflexion maximale, le nombre d'agents en parallèle\n"

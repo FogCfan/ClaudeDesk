@@ -1317,6 +1317,17 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
             if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", util::truncateUtf8(sg.body, 1500).c_str());
             card.end();
+        } else if (sg.kind == claude::TextSegment::Standing) {
+            ImGui::Dummy(ImVec2(0, 2));
+            Card card(width - 8, ImVec4(pal.link.x, pal.link.y, pal.link.z, 0.06f), true, pal.link);
+            ImGui::PushFont(fontBold, 0.0f);
+            ImGui::TextColored(pal.link, "Consigne permanente notée");
+            ImGui::PopFont();
+            {
+                RightMargin rm(card.pad);
+                ui::renderMarkdown(cache.segBlocks[k], md, expandKey + 68 + (int)k);
+            }
+            card.end();
         } else if (sg.kind == claude::TextSegment::Wait) {
             ImGui::Dummy(ImVec2(0, 2));
             ImGui::TextColored(pal.dim, "⏳ Attend les comptes rendus des agents encore au travail");

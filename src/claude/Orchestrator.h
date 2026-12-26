@@ -123,6 +123,7 @@ struct Directives {
     bool push = false;                     // @@POUSSER : ClaudeDesk pousse la branche (si l'humain l'autorise)
     std::string pushNote;                  //   raison donnée par l'orchestrateur
     std::string pauseNote;                 //   état + plan de reprise (aussi : un @@HUMAIN qui n'est qu'une annonce de pause)
+    std::vector<std::string> standing;       // @@CONSIGNE : demandes durables de l'humain (ne fait rien avancer)
     bool needHuman = false;
     std::string question;                  // @@HUMAIN : texte brut complet
     std::vector<HumanQuestion> questions;  // @@HUMAIN : une entrée par bloc, options détectées
@@ -203,11 +204,14 @@ bool pathPatternsOverlap(const std::string& a, const std::string& b);
 
 // Découpe une réponse du cerveau pour l'affichage : texte libre et blocs de directives.
 struct TextSegment {
-    enum Kind { Text, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask, Job } kind = Text;
+    enum Kind { Text, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask, Job, Standing } kind = Text;
     std::string header;  // après le mot-clé (« 02 Build | modele=… »)
     std::string body;
 };
 std::vector<TextSegment> splitDirectiveSegments(const std::string& text);
+
+// « Nous sommes le samedi 26 décembre 2026, 14 h 05. » : heure locale, en français quelle que soit la langue du système.
+std::string clockLine(int64_t unixSeconds);
 
 // Vrai si la commande en enchaîne plusieurs par « ; » ou un retour à la ligne : son code de sortie n'est alors que
 // celui de la dernière. Guillemets, commentaires, « \ » en fin de ligne, « && », boucles et conditions ne comptent
@@ -542,6 +546,9 @@ struct OrchestratorSettings {
     // Dépôt git du projet quand ce n'est pas son dossier de travail (projet ouvert sur un dossier parent) : chemin
     // relatif à ce dossier, ou absolu. "" = le dossier de travail.
     std::string repoDir;
+    // Consignes durables de l'utilisateur (texte libre, une par ligne) : jointes aux messages au cerveau, jamais à ses
+    // consignes système (cache).
+    std::string standingRules;
     // Isolation des agents : un worktree git par agent, fusion vérifiée dans orch/integration, avance de la branche
     // de l'humain quand son arbre est propre (docs/worktrees/00-spec.md). Prime sur agentGit pour les agents.
     IsolationSettings isolation;
@@ -1104,6 +1111,7 @@ private:
     bool sendBrain(OrchestratorHost& h, const std::string& text);
     void handleBrainAnswer(OrchestratorHost& h, const std::string& text);
     void absorbAccess(OrchestratorHost& h, const Directives& d);      // @@ACCES
+    void noteStandingRules(OrchestratorHost& h);                      // @@CONSIGNE de la dernière réponse du cerveau
     void syncAccess(OrchestratorHost& h);  // fin d'objectif, et réglages du cerveau tenus à jour
     void applyBrainSwitch(OrchestratorHost& h, const Directives& d);  // @@CERVEAU (brainSelfModel)
     void tickThinking(OrchestratorHost& h);
@@ -1301,6 +1309,9 @@ private:
     std::string pendingBrain_;
     std::string chatRotateFrom_;             // message direct de l'humain retenu : conversation du cerveau à remplacer
     std::string brainRefresher(bool withObjective) const;      // rappel de l'objectif et de l'équipe pour un cerveau tout neuf
+    std::string rulesTold_;                  // consignes permanentes telles que le cerveau les a reçues
+    bool rulesDue_ = false;                  // démarrage ou reprise : à joindre au prochain message
+    std::string rulesSeen_;                  // réponse dont les @@CONSIGNE sont déjà notées (conversation:tour)
     bool brainRefresh_ = false;              // cerveau neuf : son prochain message commence par brainRefresher()
     bool reviveOnTick_ = false;              // rechargée avec une question en attente et des tâches en vol
     bool draining_ = false;          // finishThenPause : tâches en cours relevées pendant la pause

@@ -1233,6 +1233,8 @@ private:
         std::vector<std::string> repoCandidates;  // sous-dossiers avec .git, si le projet n'est pas dans un dépôt
         double repoCheckedAt = -10;
         bool repoEditing = false, repoMissingRepo = false;
+        std::string rulesEdit;      // « Consignes permanentes » : saisie en cours, appliquée à la sortie du champ
+        bool rulesEditing = false;
     };
     std::map<std::string, OrchUiState> orchUi_;
     OrchUiState& orchUi() { return orchUi_[orchProject_]; }  // de celle affichée

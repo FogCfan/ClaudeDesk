@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -525,7 +526,7 @@ void parseSuperHeader(const std::string& header, std::string& name, std::vector<
 
 Directives parseDirectives(const std::string& text) {
     Directives d;
-    enum class Mode { None, Access, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt, Job, Brain } mode = Mode::None;
+    enum class Mode { None, Standing, Access, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt, Job, Brain } mode = Mode::None;
     Delegation cur;
     JobRequest jobCur;
     AgentInterrupt stopCur;
@@ -580,6 +581,9 @@ Directives parseDirectives(const std::string& text) {
                 }
                 break;
             case Mode::Access: d.access.push_back(parseAccessAsk(b)); break;
+            case Mode::Standing:
+                if (!b.empty()) d.standing.push_back(b);
+                break;
             case Mode::Pause:
                 d.pause = true;
                 d.pauseNote += (d.pauseNote.empty() ? "" : "\n\n") + b;
@@ -632,6 +636,12 @@ Directives parseDirectives(const std::string& text) {
         if (util::startsWith(k, "@@")) {
             if (util::startsWith(k, "@@fin")) {
                 flush();
+                continue;
+            }
+            if (util::startsWith(k, "@@consigne")) {
+                flush();
+                mode = Mode::Standing;
+                body = afterKeyword(t) + "\n";
                 continue;
             }
             if (util::startsWith(k, "@@pousser") || util::startsWith(k, "@@push")) {
@@ -1420,6 +1430,7 @@ std::vector<TextSegment> splitDirectiveSegments(const std::string& text) {
             else if (util::startsWith(k, "@@termine")) kind = TextSegment::Done;
             else if (util::startsWith(k, "@@attendre")) kind = TextSegment::Wait;
             else if (util::startsWith(k, "@@pause")) kind = TextSegment::Pause;
+            else if (util::startsWith(k, "@@consigne")) kind = TextSegment::Standing;
             if (kind != TextSegment::Text) {
                 flush();
                 cur.kind = kind;
@@ -1431,6 +1442,23 @@ std::vector<TextSegment> splitDirectiveSegments(const std::string& text) {
     }
     flush();
     return out;
+}
+
+std::string clockLine(int64_t unixSeconds) {
+    static const char* const kDays[] = {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"};
+    static const char* const kMonths[] = {"janvier", "février", "mars",      "avril",   "mai",      "juin",
+                                          "juillet", "août",    "septembre", "octobre", "novembre", "décembre"};
+    const std::time_t t = (std::time_t)unixSeconds;
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    const std::string minutes = (tm.tm_min < 10 ? "0" : "") + std::to_string(tm.tm_min);
+    return std::string("Nous sommes le ") + kDays[tm.tm_wday] + " " + std::to_string(tm.tm_mday) +
+           (tm.tm_mday == 1 ? "er " : " ") + kMonths[tm.tm_mon] + " " + std::to_string(tm.tm_year + 1900) + ", " +
+           std::to_string(tm.tm_hour) + " h " + minutes + ".";
 }
 
 std::string orchestratorMessageTitle(const std::string& userText) {
@@ -3576,6 +3604,9 @@ Termine CHAQUE réponse à un message de ClaudeDesk par un ou plusieurs blocs de
 seul à la prochaine session de 5 h, avec ce message. N'utilise JAMAIS @@HUMAIN pour annoncer une pause : @@HUMAIN est
 réservé aux vraies questions.)
 
+## Consignes durables de l'humain
+Quand l'humain te donne une consigne qui vaut pour la suite, note-la : @@CONSIGNE, son texte sur la ligne suivante, @@FIN. Seulement ce qu'il a demandé, jamais une décision de ta part ; ce bloc seul ne fait rien avancer.
+
 ## Quand l'humain t'écrit directement
 Les messages de ClaudeDesk commencent par un titre « # … » (Objectif, Comptes rendus, Compte rendu intermédiaire,
 Réponse de l'humain, Reprise…) ou par une note en italique « _(…)_ ». Tout autre message vient de l'humain, qui discute
@@ -4588,6 +4619,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     finalRequested_ = false;
     brainRotating_ = false;
     pendingBrain_.clear();
+    rulesDue_ = true;
     subscription = resolveSubscription(settings, h.isSubscription());
     lastFiveHour_ = h.utilization("five_hour");
     if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
@@ -4662,7 +4694,8 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     pendingBrain_.clear();
     // Le premier message porte déjà l'objectif : le rappel ne le redit pas.
     const bool hasObjective = msg.find("# Objectif\n" + util::trim(settings.runObjective()) + "\n") != std::string::npos;
-    std::string text = brainRefresh_ ? brainRefresher(!hasObjective) + msg : msg;
+    const bool refreshed = brainRefresh_;
+    std::string text = refreshed ? brainRefresher(!hasObjective) + msg : msg;
     brainRefresh_ = false;
     if (!preparedNote_.empty()) {
         text = "## Consigne de l'humain, préparée pour cette session\n" + preparedNote_ + "\n\n---\n\n" + text;
@@ -4689,14 +4722,48 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     brainCostAtSend_ = st.costUsd;
     lastBrainMessage_ = text;
     brainHumanNotified_ = false;
-    if (!sendTo(h, brainConvId, text, opt)) {
+    // Joints à l'envoi seulement, hors du message gardé : renvoyé plus tard, il reçoit l'heure et les consignes du moment.
+    const std::string rules = util::trim(settings.standingRules);
+    std::string wire = text;
+    if (!rules.empty() && (rulesDue_ || refreshed || st.turns == 0 || rules != rulesTold_))
+        wire += "\n\n# Consignes permanentes de l'utilisateur\n" +
+                std::string(!rulesTold_.empty() && rules != rulesTold_ ? "Cette liste remplace la précédente.\n" : "") + rules;
+    else if (rules.empty() && !rulesTold_.empty())
+        wire += "\n\n# Consignes permanentes de l'utilisateur\nElles sont levées : ne les applique plus.";
+    wire += "\n\n" + clockLine(h.now());
+    if (!sendTo(h, brainConvId, wire, opt)) {
         pauseFrom(OrchState::Thinking, "envoi impossible à l'orchestrateur (Claude Code introuvable ?)", &h);
         return false;
     }
+    rulesTold_ = rules;
+    rulesDue_ = false;
     lastActiveAt_ = (double)h.now();
     state = OrchState::Thinking;
     changed = true;
     return true;
+}
+
+void Orchestrator::noteStandingRules(OrchestratorHost& h) {
+    // Récap en cours : sa réponse n'est pas une consigne.
+    if (state == OrchState::Idle || brainConvId.empty() || brainRotating_ || !chatRotateFrom_.empty()) return;
+    const ParticipantStatus st = h.status(brainConvId);
+    if (!st.exists || st.busy || st.turns <= 0) return;
+    // Une réponse n'est lue qu'une fois : une consigne retirée par l'utilisateur ne revient pas.
+    const std::string key = brainConvId + ":" + std::to_string(st.turns);
+    if (key == rulesSeen_) return;
+    rulesSeen_ = key;
+    changed = true;
+    for (const std::string& block : parseDirectives(st.lastText).standing)
+        for (const std::string& raw : util::splitLines(block)) {
+            const std::string line = util::trim(raw);
+            const std::vector<std::string> kept = util::splitLines(settings.standingRules);
+            if (line.empty() || std::any_of(kept.begin(), kept.end(), [&](const std::string& l) { return util::trim(l) == line; }))
+                continue;
+            std::string& all = settings.standingRules;
+            if (!all.empty() && all.back() != '\n') all += '\n';
+            all += line;
+            addLog(&h, "Consigne permanente notée : " + util::firstLine(line, 150), true);
+        }
 }
 
 std::string Orchestrator::brainModelNow() const {
@@ -4991,6 +5058,7 @@ void Orchestrator::resume(OrchestratorHost& h) {
         return;
     }
     OrchState to = resumeState_;
+    rulesDue_ = true;
     draining_ = false;
     cyclePause_ = false;
     std::string waiting = pausedDirectivesTurn_ >= 0 ? pausedDirectives_ : std::string();
@@ -5186,6 +5254,7 @@ void Orchestrator::traceDoneTasks() {
 
 void Orchestrator::tick(OrchestratorHost& h) {
     syncAccess(h);
+    noteStandingRules(h);
     // En sortie, quel que soit le chemin pris : les tâches finies pendant ce passage sont notées.
     struct Trace {
         Orchestrator& o;
@@ -7670,6 +7739,7 @@ json Orchestrator::toJson() const {
               {"createRemote", s.createRemote},
               {"remoteName", s.remoteName},
               {"repoDir", s.repoDir},
+              {"standingRules", s.standingRules},
               {"workerMode", s.workerMode},
               {"agentApprovals", s.agentApprovals},
               {"brainMode", s.brainMode},
@@ -7736,6 +7806,9 @@ json Orchestrator::toJson() const {
             {"subscription", subscription},
             {"brainConvId", brainConvId},
             {"brainRefresh", brainRefresh_},
+            {"rulesTold", rulesTold_},
+            {"rulesDue", rulesDue_},
+            {"rulesSeen", rulesSeen_},
             {"agentConv", agentConv},
             {"tasks", jt},
             {"jobs", jj},
@@ -7833,6 +7906,7 @@ void Orchestrator::fromJson(const json& j) {
     st.createRemote = s.value("createRemote", st.createRemote);
     st.remoteName = s.value("remoteName", st.remoteName);
     st.repoDir = repoDirSetting(s.value("repoDir", st.repoDir));
+    st.standingRules = s.value("standingRules", st.standingRules);
     st.workerMode = s.value("workerMode", st.workerMode);
     st.agentApprovals = s.value("agentApprovals", st.agentApprovals);
     // Version 5 : « tout accepter » par défaut. L'ancien défaut (« edits », ou rien) suit ; « ask », choix explicite,
@@ -7921,6 +7995,9 @@ void Orchestrator::fromJson(const json& j) {
     subscription = j.value("subscription", false);
     brainConvId = j.value("brainConvId", std::string());
     brainRefresh_ = j.value("brainRefresh", false);
+    rulesTold_ = j.value("rulesTold", std::string());
+    rulesDue_ = j.value("rulesDue", false);
+    rulesSeen_ = j.value("rulesSeen", std::string());
     agentConv.clear();
     if (j.contains("integrator")) integ.fromJson(j["integrator"]);
     if (j.contains("agentConv") && j["agentConv"].is_object())

@@ -160,6 +160,20 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   `gh repo create <remoteRepoName> --private --source <dir> --remote origin` ; jamais public.
 - `IsolationSettings::pushTarget` reste à part : `git push` après chaque avance, sans demande ni contrôle.
 
+### Heure et consignes permanentes (`standingRules`, 2026-12-26)
+
+- `sendBrain` est le seul point d'envoi des messages automatiques au cerveau : il y ajoute en fin de message l'heure
+  locale (`clockLine`, en français sans dépendre de la langue du système, horloge `OrchestratorHost::now`). Un message
+  écrit par l'humain dans la discussion n'est pas modifié.
+- `standingRules` (réglages « Objectif et budget », une consigne par ligne) : section « # Consignes permanentes de
+  l'utilisateur » jointe au premier message, à une conversation neuve ou résumée, au démarrage et à la reprise, puis une
+  fois quand le texte change ; vidé, le message dit qu'elles sont levées.
+- Heure et consignes ne sont pas gardées dans `lastBrainMessage_` (un renvoi reçoit celles du moment) et n'entrent
+  jamais dans `brainPrompt` ni `brainAllowRules` (cache).
+- `@@CONSIGNE … @@FIN` : ajoute les lignes au réglage, sans doublon exact (`noteStandingRules`, appelé par `tick`).
+  Absent de `Directives::empty()` et `hasDirectives` : seul, ce bloc ne fait rien avancer. ⚠ Chaque réponse n'est lue
+  qu'une fois (`rulesSeen_`), sinon une consigne retirée par l'utilisateur reviendrait.
+
 ### Dossier du dépôt (`repoDir`, 2026-12-26)
 Réglage par projet pour un dossier de travail qui n'est pas le dépôt (projet ouvert sur un dossier parent). Relatif ou
 absolu ; vide = le dossier du projet, consignes et règles inchangées.

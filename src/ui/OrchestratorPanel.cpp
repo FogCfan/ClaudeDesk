@@ -2680,6 +2680,17 @@ void App::drawOrchestratorSettings() {
                 if (edit != ObjectiveEdit::None) keepObjective(view, edit);
                 ImGui::EndDisabled();
             }
+            if (show("standingRules")) {
+                OrchUiState& edit = orchUi();
+                ImGui::TextUnformatted("Consignes permanentes");
+                help("standingRules");
+                if (!edit.rulesEditing) edit.rulesEdit = o.settings.standingRules;
+                ImGui::InputTextMultiline("##standingRules", &edit.rulesEdit,
+                                          ImVec2(-1, ImGui::GetTextLineHeight() * 4.6f), ImGuiInputTextFlags_WordWrap);
+                edit.rulesEditing = ImGui::IsItemActive();
+                if (ImGui::IsItemDeactivatedAfterEdit() && edit.rulesEdit != o.settings.standingRules)
+                    o.settings.standingRules = edit.rulesEdit, o.changed = true;
+            }
             if (show("level")) {
                                 ImGui::PushFont(fontBold, 0.0f);
                 ImGui::TextUnformatted("Niveau de budget");

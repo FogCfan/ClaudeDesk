@@ -6049,3 +6049,263 @@ TEST_CASE("dossier du dépôt : introuvable ou non versionné, l'erreur dit où 
         CHECK(o.publishRequest().message.find("Dossier du dépôt") != std::string::npos);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Heure dans les messages automatiques et consignes permanentes
+// ---------------------------------------------------------------------------
+
+static int64_t localStamp(int year, int month, int day, int hour, int minute) {
+    std::tm tm{};
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = day;
+    tm.tm_hour = hour;
+    tm.tm_min = minute;
+    tm.tm_isdst = -1;
+    return (int64_t)std::mktime(&tm);
+}
+
+static const char* kClock = "Nous sommes le samedi 26 décembre 2026, 14 h 05.";
+static const char* kRulesTitle = "# Consignes permanentes de l'utilisateur";
+
+static bool has(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+static FakeHost clockHost() {
+    FakeHost h;
+    h.t = localStamp(2026, 12, 26, 14, 5);
+    return h;
+}
+
+TEST_CASE("heure : phrase en français, indépendante de la langue du système") {
+    CHECK(clockLine(localStamp(2026, 12, 26, 14, 5)) == kClock);
+    CHECK(clockLine(localStamp(2027, 8, 1, 9, 0)) == "Nous sommes le dimanche 1er août 2027, 9 h 00.");
+}
+
+TEST_CASE("heure : dans chaque message automatique, jamais dans celui de l'humain") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    auto& got = h.convs["brain"].received;
+    CHECK(has(got.back(), kClock));  // objectif
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN\n@@DELEGUER 02 Build\nB\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    o.tick(h);
+    REQUIRE(got.size() == 2);
+    CHECK(has(got.back(), "# Compte rendu intermédiaire"));
+    CHECK(has(got.back(), kClock));
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    h.answer("conv:02 Build", "**Fait** : B");
+    o.tick(h);
+    REQUIRE(got.size() == 3);
+    CHECK(has(got.back(), "# Comptes rendus"));
+    CHECK(has(got.back(), kClock));
+    h.answer("brain", "rien");  // relance
+    o.tick(h);
+    REQUIRE(got.size() == 4);
+    CHECK(has(got.back(), kClock));
+    h.answer("brain", "@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.answerHuman(h, "Bleu"));
+    CHECK(has(got.back(), "# Réponse de l'humain"));
+    CHECK(has(got.back(), kClock));
+    h.answer("brain", "@@PAUSE\nplan\n@@FIN");
+    o.tick(h);
+    h.t = localStamp(2026, 12, 26, 19, 30);
+    o.resume(h);
+    CHECK(has(got.back(), "# Reprise après ta pause"));
+    CHECK(has(got.back(), "Nous sommes le samedi 26 décembre 2026, 19 h 30."));
+    CHECK_FALSE(has(got.back(), kClock));
+    const size_t n = got.size();
+    h.send("brain", "Bonjour", {});  // l'humain écrit dans la discussion
+    CHECK(got.size() == n + 1);
+    CHECK(got.back() == "Bonjour");
+}
+
+TEST_CASE("consignes : au départ, puis une seule fois après un changement, puis levées") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.standingRules = "Pas de calcul avant 19 h.";
+    REQUIRE(o.start(h));
+    auto& got = h.convs["brain"].received;
+    CHECK(has(got.back(), std::string(kRulesTitle)));
+    CHECK(has(got.back(), "Pas de calcul avant 19 h."));
+    auto nudge = [&] {
+        const size_t n = got.size();
+        h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "**Fait** : A");
+        o.tick(h);
+        REQUIRE(got.size() == n + 1);
+    };
+    nudge();
+    CHECK_FALSE(has(got.back(), kRulesTitle));  // inchangées
+    o.settings.standingRules = "Pas de calcul avant 20 h.";
+    nudge();
+    CHECK(has(got.back(), "Pas de calcul avant 20 h."));
+    nudge();
+    CHECK_FALSE(has(got.back(), kRulesTitle));
+    o.settings.standingRules = "";
+    nudge();
+    CHECK(has(got.back(), kRulesTitle));
+    CHECK(has(got.back(), "levées"));
+    nudge();
+    CHECK_FALSE(has(got.back(), kRulesTitle));
+}
+
+TEST_CASE("consignes : sans réglage, rien n'est ajouté") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    CHECK_FALSE(has(h.convs["brain"].received.back(), "Consignes permanentes"));
+}
+
+TEST_CASE("consignes : jointes à une conversation résumée et à la reprise après pause") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.standingRules = "Répondre en français.";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN");
+    o.tick(h);
+    o.conversationReplaced("brain", "brain#neuf");
+    h.convs["brain#neuf"].st.exists = true;
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    o.tick(h);
+    auto& got = h.convs["brain#neuf"].received;
+    REQUIRE(got.size() == 1);
+    CHECK(has(got.back(), "# Rappel de l'objectif"));
+    CHECK(has(got.back(), "Répondre en français."));
+    h.answer("brain#neuf", "@@PAUSE\nplan\n@@FIN");
+    o.tick(h);
+    o.resume(h);
+    REQUIRE(got.size() == 2);
+    CHECK(has(got.back(), "Répondre en français."));
+}
+
+TEST_CASE("consignes : @@CONSIGNE ajoute sans doublon") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.standingRules = "Répondre en français.";
+    REQUIRE(o.start(h));
+    h.answer("brain", "Noté.\n@@CONSIGNE\nPas de calcul avant 19 h.\n@@FIN\n@@DELEGUER 01 Modèle\nA\n@@FIN");
+    o.tick(h);
+    CHECK(o.settings.standingRules == "Répondre en français.\nPas de calcul avant 19 h.");
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    o.tick(h);
+    CHECK(has(h.convs["brain"].received.back(), "Pas de calcul avant 19 h."));
+    h.answer("brain", "@@CONSIGNE\nPas de calcul avant 19 h.\n@@FIN\n@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    CHECK(o.settings.standingRules == "Répondre en français.\nPas de calcul avant 19 h.");
+}
+
+TEST_CASE("consignes : @@CONSIGNE seule ne fait rien avancer") {
+    CHECK(parseDirectives("@@CONSIGNE\nA\n@@FIN").empty());
+
+    SUBCASE("réponse à ClaudeDesk : relancée comme sans directive") {
+        FakeHost h = clockHost();
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@CONSIGNE\nA\n@@FIN");
+        o.tick(h);
+        CHECK(o.settings.standingRules == "A");
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        CHECK(has(h.convs["brain"].received.back(), "Ta réponse ne contient aucune directive"));
+        CHECK(o.tasks.empty());
+    }
+    SUBCASE("discussion : une orchestration terminée le reste, et une consigne retirée ne revient pas") {
+        FakeHost h = clockHost();
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@TERMINE\nfini\n@@FIN");
+        o.tick(h);
+        h.answer("brain", "Noté.\n@@CONSIGNE\nA\n@@FIN");
+        o.tick(h);
+        CHECK(o.state == OrchState::Finished);
+        CHECK(o.settings.standingRules == "A");
+        CHECK(h.convs["brain"].received.size() == 1);
+        o.settings.standingRules = "";
+        o.tick(h);
+        CHECK(o.settings.standingRules == "");
+    }
+    SUBCASE("question en attente : elle reste posée") {
+        FakeHost h = clockHost();
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@HUMAIN\nQuelle couleur ?\n@@FIN");
+        o.tick(h);
+        h.answer("brain", "@@CONSIGNE\nA\n@@FIN");
+        o.tick(h);
+        CHECK(o.state == OrchState::WaitingHuman);
+        CHECK(o.settings.standingRules == "A");
+    }
+}
+
+TEST_CASE("consignes : affichées comme une directive") {
+    auto segs = splitDirectiveSegments("Noté.\n@@CONSIGNE\nPas avant 19 h.\n@@FIN");
+    REQUIRE(segs.size() == 2);
+    CHECK(segs[1].kind == TextSegment::Standing);
+    CHECK(segs[1].body == "Pas avant 19 h.");
+}
+
+TEST_CASE("consignes : réglage enregistré puis relu") {
+    Orchestrator o;
+    o.settings.standingRules = "Ligne 1\nLigne 2";
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.settings.standingRules == "Ligne 1\nLigne 2");
+}
+
+TEST_CASE("consignes : après relecture et reprise, jointes une fois, sans passer pour un changement") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.standingRules = "A";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nfaire\n@@FIN");
+    o.tick(h);
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    o2.resume(h);
+    auto& got = h.convs["brain"].received;
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    o2.tick(h);
+    REQUIRE(got.size() == 2);
+    CHECK(has(got.back(), kRulesTitle));
+    CHECK_FALSE(has(got.back(), "remplace"));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nencore\n@@FIN");
+    o2.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : B");
+    o2.tick(h);
+    REQUIRE(got.size() == 3);
+    CHECK_FALSE(has(got.back(), kRulesTitle));
+}
+
+TEST_CASE("consignes du cerveau : identiques quels que soient l'heure et les consignes permanentes") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.standingRules = "Consigne alpha";
+    REQUIRE(o.start(h));
+    const std::string first = h.brainPrompt;
+    const auto rules = h.brainRules;
+    CHECK(has(first, "@@CONSIGNE"));
+    CHECK_FALSE(has(first, "Consigne alpha"));
+    CHECK_FALSE(has(first, "Nous sommes le"));
+    h.t = localStamp(2027, 1, 3, 8, 0);
+    o.settings.standingRules = "Consigne bêta";
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    o.tick(h);
+    CHECK(h.brainPrompt == first);
+    CHECK(h.brainRules == rules);
+}
