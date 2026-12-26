@@ -469,6 +469,21 @@ int App::run(int argc, char** argv) {
                                  "documenter l'opérateur dans le README.";
             else
                 o.pauseReason = "mise en pause par vous (les tours en cours se terminent)";
+            if (!done) {
+                // En pause (rien ne part) : deux tâches titrées, la première finie, la suivante en file avec sa raison.
+                if (ws::Folder* pf = orchProjectFolder(); pf && pf->agents().size() > 1) {
+                    claude::OrchTask first, queued;
+                    first.agent = pf->agents()[0]->name;
+                    first.title = "Analyse de l'opérateur puissance";
+                    first.task = "Lire l'analyseur et proposer la priorité de l'opérateur puissance.";
+                    first.sent = first.done = true;
+                    queued.agent = pf->agents()[1]->name;
+                    queued.title = "Documentation de l'opérateur";
+                    queued.task = "Documenter l'opérateur puissance dans le README.";
+                    queued.waitReason = "attend la fin de la tâche de " + first.agent + " (suite prévue)";
+                    o.tasks = {first, queued};
+                }
+            }
         }
         if (orch_ && optPanel_ == "orchestrator:bloque") orch_->settings.objective.clear();
         if (optPanel_ == "orchestrator:detail") orchBudgetOpen_ = true;

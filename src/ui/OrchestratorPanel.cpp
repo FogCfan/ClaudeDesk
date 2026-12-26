@@ -2157,7 +2157,7 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     }
     if (ImGui::Button("…")) ImGui::OpenPopup("##orchmore");
     if (ImGui::BeginPopup("##orchmore")) {
-        if (ImGui::MenuItem(("Journal (" + std::to_string(o.log.size()) + ")").c_str())) orchShowJournal_ = true;
+        if (ImGui::MenuItem((o.log.empty() ? std::string("Journal") : "Journal (" + std::to_string(o.log.size()) + ")").c_str())) orchShowJournal_ = true;
         ImGui::EndPopup();
     }
     // Fenêtre étroite : le rythme et « Ne pas déranger » passent à la ligne, jamais masqués.
@@ -4395,7 +4395,7 @@ void App::drawOrchestratorPage() {
         // Orchestration lancée : le journal s'ouvre depuis le menu « … » et se referme.
         if (orchShowJournal_) orchJournalOpen_ = true;
         if (!launched || orchJournalOpen_) {
-            std::string journal = "Journal (" + std::to_string(orch_->log.size()) + ")";
+            std::string journal = orch_->log.empty() ? std::string("Journal") : "Journal (" + std::to_string(orch_->log.size()) + ")";
             if (ImGui::BeginTabItem((journal + "###journal").c_str(), launched ? &orchJournalOpen_ : nullptr,
                                     tabFlags(orchShowJournal_))) {
                 drawOrchestratorLog();
