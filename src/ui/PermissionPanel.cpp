@@ -440,6 +440,42 @@ void App::demoAuthorization() {
     selectTab_ = -1;
 }
 
+// --panel consigne : une réponse inventée qui note une consigne permanente, après un compte rendu signalant une
+// tâche trop grosse. Rien n'est lancé.
+void App::demoStandingRule() {
+    if (optScreenshot_.empty() || optDataDir_.empty() || optWorkspace_.empty()) return;
+    const auto cwd = workspace_.root().parent_path() / "depots" / "paiement";
+    std::error_code ec;
+    std::filesystem::create_directories(cwd, ec);
+    ws::Folder* project = workspace_.createProject("Boutique en ligne", util::pathToUtf8(cwd));
+    if (!project || !workspace_.createFolder(project, "Paiement") || !loadOrchestrator(project)) return;
+    OpenConversation* shown = newConversation(project->agents().front(), {}, true);
+    if (!shown) return;
+    shown->session->title = "Orchestrateur";
+    shownRun()->engaged = true;
+    orch_->brainConvId = shown->session->localId;  // la carte n'existe que dans cette discussion
+    auto push = [&](claude::EntryKind kind, const char* text) {
+        claude::Entry e;
+        e.kind = kind;
+        e.time = util::nowUnix();
+        e.text = text;
+        shown->session->entries.push_back(std::move(e));
+    };
+    push(claude::EntryKind::User,
+         "# Comptes rendus — cycle 2\n\n**Tâche :** ajouter la page de paiement\n"
+         "_Coût : ≈ 1,20 $ équiv. API · 64 appels d'outils · contexte final 162 k · 4,1 M relus en cache_\n"
+         "_⚠ tâche trop grosse : découper la suite._");
+    push(claude::EntryKind::Assistant,
+         "Je découpe la suite en tâches plus courtes.\n\n@@CONSIGNE\n"
+         "Toujours lancer les tests du paiement avant de proposer une publication, et ne jamais toucher au dossier "
+         "src/anciens_moyens_de_paiement/adaptateurs_bancaires_historiques sans accord.\n@@FIN");
+    shown->expanded.insert(1000000);  // compte rendu déplié
+    page_ = 2;
+    orchShowDiscussion_ = true;
+    selectTab_ = -1;
+    ++orchFrame_;
+}
+
 void App::drawPermissionPanel(OpenConversation& oc) {
     auto& s = *oc.session;
     if (s.permissions.empty()) return;

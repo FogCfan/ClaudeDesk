@@ -471,6 +471,7 @@ private:
     std::map<std::string, PublishCardState> publishUi_;
     void demoPublish(const std::string& cas);  // --panel publier:<cas> (captures)
     void demoAuthorization();                  // --panel autorisation (captures)
+    void demoStandingRule();                   // --panel consigne (captures)
     void dashReadSaved(bool wait = false);  // orchestrations enregistrées, relues en tâche de fond (`wait` : attendre)
     void dashFillSaved();                   // dashSaved_ d'après les valeurs connues
     void drawDashOrchestration(const DashWork& w, bool detached, bool actionsOnRow);

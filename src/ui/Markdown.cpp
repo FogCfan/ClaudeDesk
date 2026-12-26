@@ -182,10 +182,25 @@ struct Seg {
     std::string url;
 };
 
+// « _italique_ » : seulement entre des mots, pour ne pas toucher aux noms comme « mon_fichier » ou « _build ».
+bool wordByte(char c) { return std::isalnum((unsigned char)c) || (unsigned char)c >= 0x80 || c == '_'; }
+
+bool closesUnderscore(std::string_view s, size_t i) {
+    return i > 0 && !std::isspace((unsigned char)s[i - 1]) && (i + 1 >= s.size() || !wordByte(s[i + 1]));
+}
+
+bool opensUnderscore(std::string_view s, size_t i) {
+    if (i > 0 && !std::isspace((unsigned char)s[i - 1]) && s[i - 1] != '(') return false;
+    if (i + 1 >= s.size() || std::isspace((unsigned char)s[i + 1])) return false;
+    for (size_t j = s.find('_', i + 2); j != std::string_view::npos; j = s.find('_', j + 1))
+        if (closesUnderscore(s, j)) return true;
+    return false;
+}
+
 std::vector<Seg> parseInline(std::string_view s) {
     std::vector<Seg> segs;
     std::string cur;
-    bool bold = false, italic = false;
+    bool bold = false, italic = false, underscore = false;  // underscore : italique ouvert par « _ »
     auto push = [&](SegKind forced = Normal) {
         if (cur.empty()) return;
         Seg sg;
@@ -212,7 +227,12 @@ std::vector<Seg> parseInline(std::string_view s) {
             ++i;
             continue;
         }
-        if (c == '*') {
+        if (c == '_' && (underscore ? closesUnderscore(s, i) : !italic && opensUnderscore(s, i))) {
+            push();
+            underscore = italic = !underscore;
+            continue;
+        }
+        if (c == '*' && !underscore) {
             bool canOpen = !italic && i + 1 < s.size() && s[i + 1] != ' ';
             bool canClose = italic && i > 0 && s[i - 1] != ' ';
             if (canOpen || canClose) {
