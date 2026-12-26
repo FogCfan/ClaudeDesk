@@ -15,6 +15,7 @@
 #include "app/App.h"
 #include "app/DashModel.h"
 #include "app/OrchSettingsModel.h"
+#include "ui/NarrowFit.h"
 #include "ui/Dictation.h"
 #include "ui/Anim.h"
 #include "ui/Theme.h"
@@ -2452,6 +2453,7 @@ void App::drawOrchestratorRest() {
     ImGui::PopTextWrapPos();
     ImGui::SameLine();
     if (ui::chip("Modifier", &pal.link)) orchSettingsTab_ = 0;
+    drawRepoAdvice(*shownRun(), true);
 
     ImGui::Spacing();
     LaunchCheck check = rest_.check;
@@ -2638,8 +2640,7 @@ void App::drawRepoDirField(claude::OrchRun& run) {
     OrchUiState& ui = orchUi_[run.project];
     const std::string projectDir = orchProjectDir(run);
     auto apply = [](claude::Orchestrator& engine, const std::string& value) {
-        const std::string v = claude::repoDirSetting(value);
-        if (v != engine.settings.repoDir) engine.settings.repoDir = v, engine.changed = true;
+        if (page::setRepoDir(engine.settings, value)) engine.changed = true;
     };
 
     ImGui::TextUnformatted("Dossier du dépôt");
@@ -2669,28 +2670,39 @@ void App::drawRepoDirField(claude::OrchRun& run) {
             projectDir);
     }
 
+    drawRepoAdvice(run, false);
+}
+
+// Message et propositions sous le champ, et sur la carte de départ (seulement s'il y a à proposer ou à corriger).
+void App::drawRepoAdvice(claude::OrchRun& run, bool start) {
+    namespace page = app::orchpage;
+    claude::Orchestrator& o = run.engine;
+    OrchUiState& ui = orchUi_[run.project];
+    const std::string projectDir = orchProjectDir(run);
     // Disque : au plus une fois toutes les 2 s (ou quand le réglage change), jamais à chaque image.
     const std::string key = projectDir + "\n" + o.settings.repoDir;
     if (key != ui.repoCheckedFor || ImGui::GetTime() - ui.repoCheckedAt > 2.0) {
         ui.repoCheckedFor = key;
         ui.repoCheckedAt = ImGui::GetTime();
-        const std::string dir = claude::resolveRepoDir(projectDir, o.settings.repoDir, ui.repoError);
-        ui.repoMissingRepo = !dir.empty() && !claude::insideGitRepo(dir);
-        ui.repoCandidates = ui.repoMissingRepo && o.settings.repoDir.empty() ? claude::repoSubfolders(projectDir)
-                                                                             : std::vector<std::string>();
+        ui.repoAdvice = page::repoAdvice(projectDir, o.settings.repoDir);
     }
+    const page::RepoAdvice advice = ui.repoAdvice;  // copie : un clic change le réglage pendant la boucle
+    if (advice.message.empty()) return;
+    if (start && advice.choices.empty() && o.settings.repoDir.empty()) return;  // projet sans git : rien à dire ici
+    ImGui::PushID(start ? "repoStart" : "repoField");
     ImGui::PushTextWrapPos(0);
-    if (!ui.repoError.empty())
-        ImGui::TextColored(ui::palette().warn, "%s", ui.repoError.c_str());
-    else if (ui.repoMissingRepo)
-        ImGui::TextColored(ui::palette().warn, "Ce dossier n'est pas un dépôt git.");
+    if (advice.warning)
+        ImGui::TextColored(ui::palette().warn, "%s", advice.message.c_str());
+    else
+        ImGui::TextDisabled("%s", advice.message.c_str());
     ImGui::PopTextWrapPos();
-    for (const std::string& c : ui.repoCandidates) {
-        const std::string label = "Utiliser « " + c + " »##repo";
-        if (&c != &ui.repoCandidates.front()) ui::sameLineIfFits(ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
-                                                                ImGui::GetStyle().FramePadding.x * 2);
-        if (ui::chip(label.c_str())) apply(o, c);
+    for (size_t i = 0; i < advice.choices.size(); ++i) {
+        const std::string label = page::repoChoiceLabel(advice.choices[i]) + "##repo" + std::to_string(i);
+        if (i) ui::sameLineIfFits(ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
+                                  ImGui::GetStyle().FramePadding.x * 2);
+        if (ui::fitChip(label.c_str()) && page::setRepoDir(o.settings, advice.choices[i])) o.changed = true;
     }
+    ImGui::PopID();
 }
 
 void App::drawOrchestratorSettings() {

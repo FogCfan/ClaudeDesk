@@ -229,6 +229,9 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
 ### Dossier du dépôt (`repoDir`, 2026-12-26)
 Réglage par projet pour un dossier de travail qui n'est pas le dépôt (projet ouvert sur un dossier parent). Relatif ou
 absolu ; vide = le dossier du projet, consignes et règles inchangées.
+- **Indications** : `orchpage::repoAdvice` (message et propositions, gardés 2 s en mémoire) sous le champ et sur la
+  carte de départ. Dépôt parent utilisé alors qu'un sous-dossier a son propre `.git` : indication grise, réglage
+  inchangé (sous-modules et copies liées ignorés).
 - **Une seule résolution** : `resolveRepoDir`. Chemin introuvable : erreur affichée, jamais de repli sur le projet.
 - Passent par le dépôt : intégrateur, publication, consultations du cerveau (`git -C <dépôt>`, `gh … -R compte/dépôt`
   lu dans `.git/config`, aucune règle `gh` sans dépôt GitHub) et consignes des agents. `_fond/`, `.claudedesk/` et les

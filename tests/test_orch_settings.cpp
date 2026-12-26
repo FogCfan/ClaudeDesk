@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 
@@ -63,4 +65,54 @@ TEST_CASE("réglages : le résumé ne dit que les écarts") {
     CHECK(line.find("réflexion élevée au plus") != std::string::npos);
     CHECK(line.find("réflexion moyenne") != std::string::npos);
     CHECK(line.find("Élevé") == std::string::npos);
+}
+
+TEST_CASE("dépôt : indications et propositions du « Dossier du dépôt »") {
+    namespace fs = std::filesystem;
+    using app::orchpage::repoAdvice;
+    const fs::path root = fs::temp_directory_path() / "desk_repo_advice";
+    fs::remove_all(root);
+    const auto dir = [&](const char* rel) {
+        const fs::path p = root / rel;
+        fs::create_directories(p);
+        return p.generic_string();
+    };
+    const std::string plain = dir("plain");
+    dir("plain/site/.git");
+    dir("plain/notes");
+    const std::string parent = dir("parent");
+    dir("parent/.git");
+    dir("parent/application/.git");
+    dir("parent/module");
+    std::ofstream(root / "parent/module/.git") << "gitdir: ../.git/modules/module";
+
+    SUBCASE("projet sans dépôt : le sous-dossier est proposé") {
+        const auto a = repoAdvice(plain, "");
+        CHECK(a.warning);
+        CHECK(a.choices == std::vector<std::string>{"site"});
+    }
+    SUBCASE("dépôt parent pris à la place du sous-dossier : indication, réglage inchangé") {
+        const auto a = repoAdvice(parent, "");
+        CHECK_FALSE(a.warning);
+        CHECK_FALSE(a.message.empty());
+        CHECK(a.choices == std::vector<std::string>{"application"});  // pas le sous-module
+    }
+    SUBCASE("réglage absent ou hors dépôt : propositions") {
+        for (const char* wrong : {"absent", "notes"}) {
+            const auto a = repoAdvice(plain, wrong);
+            CHECK(a.warning);
+            CHECK(a.choices == std::vector<std::string>{"site"});
+        }
+        CHECK(repoAdvice(parent, "absent").choices == std::vector<std::string>{"", "application"});
+    }
+    SUBCASE("la proposition écrit le réglage, puis plus rien à signaler") {
+        claude::OrchestratorSettings s;
+        CHECK(app::orchpage::setRepoDir(s, repoAdvice(plain, "").choices[0]));
+        CHECK(s.repoDir == "site");
+        CHECK(repoAdvice(plain, s.repoDir).message.empty());
+        CHECK_FALSE(app::orchpage::setRepoDir(s, "site/"));
+        CHECK(app::orchpage::setRepoDir(s, ""));
+        CHECK(s.repoDir.empty());
+    }
+    fs::remove_all(root);
 }

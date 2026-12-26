@@ -19,6 +19,7 @@
 #include "app/Settings.h"
 #include "app/VersionSwitch.h"
 #include "app/OrchResults.h"
+#include "app/OrchSettingsModel.h"
 #include "claude/Artifacts.h"
 #include "claude/Auth.h"
 #include "claude/ChildEnv.h"
@@ -533,6 +534,7 @@ private:
     void drawCycleCounter();  // « cycle 18 / 20 », en alerte au dernier cycle
     void drawOrchestratorSettings();
     void drawRepoDirField(claude::OrchRun& run);
+    void drawRepoAdvice(claude::OrchRun& run, bool start);
     // Modes d'économie (LocalModesPanel.cpp) : choix du mode, carte « Pilotage », réglages ; bilan de l'orchestration.
     void drawLocalModesChoice(bool settingsLink = true);
     void drawPilotage();
@@ -1230,10 +1232,10 @@ private:
         double brainSwitchedAt = -1;          // moment de la dernière bascule vue (mise en évidence)
         bool showPrevRecap = false;           // récap de la conversation précédente déplié
         // Champ « Dossier du dépôt » : saisie en cours (appliquée à la sortie du champ) et état du disque en cache.
-        std::string repoEdit, repoError, repoCheckedFor;
-        std::vector<std::string> repoCandidates;  // sous-dossiers avec .git, si le projet n'est pas dans un dépôt
+        std::string repoEdit, repoCheckedFor;
+        orchpage::RepoAdvice repoAdvice;  // état du disque gardé en mémoire
         double repoCheckedAt = -10;
-        bool repoEditing = false, repoMissingRepo = false;
+        bool repoEditing = false;
         std::string rulesEdit;      // « Consignes permanentes » : saisie en cours, appliquée à la sortie du champ
         bool rulesEditing = false;
         std::string rulesBase;      // consignes au début de la saisie

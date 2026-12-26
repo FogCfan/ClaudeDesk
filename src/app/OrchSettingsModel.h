@@ -39,4 +39,15 @@ std::string summary(const claude::OrchestratorSettings& s, const claude::LocalLl
                     bool subscription = true);
 std::string summary(const claude::OrchestratorSettings& s, const claude::LocalLlmSettings& llm, Sub sub);
 
+// Ce qu'il faut dire du « Dossier du dépôt ». Lit le disque : à garder en mémoire, pas à appeler à chaque image.
+struct RepoAdvice {
+    std::string message;               // "" : rien à signaler
+    bool warning = false;              // faux : simple indication (le réglage actuel fonctionne)
+    std::vector<std::string> choices;  // valeurs proposées pour le réglage ; "" = le dossier du projet
+};
+RepoAdvice repoAdvice(const std::string& projectDir, const std::string& setting);
+std::string repoChoiceLabel(const std::string& choice);
+// Écrit le réglage (champ, « Choisir… » ou proposition). Vrai s'il a changé.
+bool setRepoDir(claude::OrchestratorSettings& s, const std::string& value);
+
 }  // namespace app::orchpage

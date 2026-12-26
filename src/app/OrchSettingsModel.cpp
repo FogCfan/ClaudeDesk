@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "claude/SessionConfig.h"
+#include "util/Paths.h"
 #include "util/Strings.h"
 
 namespace app::orchpage {
@@ -689,6 +690,50 @@ std::string summary(const claude::OrchestratorSettings& s, const claude::LocalLl
         return "agents : " + modeName(s.workerMode) + " · demandes : " + approvalName(s.agentApprovals) +
                " · orchestrateur : " + modeName(s.brainReadOnly ? "dontAsk" : s.brainMode);
     return orDefault(changes(s, llm, sub == Sub::Local || sub == Sub::Context ? Group::Economy : Group::Exec, sub));
+}
+
+RepoAdvice repoAdvice(const std::string& projectDir, const std::string& setting) {
+    RepoAdvice a;
+    if (projectDir.empty()) return a;
+    const std::string set = claude::repoDirSetting(setting);
+    std::string error;
+    const std::string dir = claude::resolveRepoDir(projectDir, set, error);
+    const bool found = error.empty();
+    if (!set.empty() && found && claude::insideGitRepo(dir)) return a;
+    const bool projectInGit = claude::insideGitRepo(projectDir);
+    for (const std::string& name : claude::repoSubfolders(projectDir)) {
+        // Projet déjà versionné : un « .git » fichier est un sous-module ou une copie liée, pas un autre code.
+        std::error_code ec;
+        const auto git = util::pathFromUtf8(projectDir) / util::pathFromUtf8(name) / ".git";
+        if (name != set && (!projectInGit || std::filesystem::is_directory(git, ec))) a.choices.push_back(name);
+    }
+    if (set.empty() && projectInGit) {
+        if (!a.choices.empty())
+            a.message = "Le dépôt utilisé est le dossier du projet. Si le code est dans un sous-dossier, choisissez-le :";
+        return a;
+    }
+    a.warning = true;
+    if (set.empty()) {
+        a.message = std::string("Le dossier du projet n'est pas un dépôt git. ") +
+                    (a.choices.empty() ? "Indiquez dans « Dossier du dépôt » celui qui contient le code."
+                                       : "Choisissez le sous-dossier qui en est un :");
+        return a;
+    }
+    if (projectInGit) a.choices.insert(a.choices.begin(), std::string());
+    a.message = "« " + set + " » " + (found ? "n'est pas un dépôt git. " : "est introuvable. ") +
+                (a.choices.empty() ? "Corrigez « Dossier du dépôt », ou videz-le." : "Choisissez un dépôt :");
+    return a;
+}
+
+std::string repoChoiceLabel(const std::string& choice) {
+    return choice.empty() ? std::string("Utiliser le dossier du projet") : "Utiliser « " + choice + " »";
+}
+
+bool setRepoDir(claude::OrchestratorSettings& s, const std::string& value) {
+    const std::string v = claude::repoDirSetting(value);
+    if (v == s.repoDir) return false;
+    s.repoDir = v;
+    return true;
 }
 
 }  // namespace app::orchpage
