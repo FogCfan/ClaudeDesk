@@ -3,7 +3,12 @@
 # Le banc (banc.py) le copie dans un dossier temporaire sous le nom « claude ».
 # Comportement lu dans `banc.json` du dossier de travail : question, delai_cerveau, delai_agent ; pour les agents :
 # fichier (écrit un vrai fichier dans son dossier), autorisation (le premier agent du dépôt en demande une),
-# limite = {"dans": s} (limite d'usage du compte, partagée par tous les processus, réinitialisée après s secondes).
+# limite = {"dans": s} (limite d'usage du compte, partagée par tous les processus, réinitialisée après s secondes),
+# delais = {repère: s} (durée d'une tâche dont la consigne porte le repère), glisse = repère (tâche pendant laquelle
+# l'outil dure jusqu'à ce qu'un message soit glissé, à 100 k jetons de contexte).
+# Pour le cerveau : tours = [[[entête, consigne], …], …], acces = chemin demandé d'abord, consigne = texte noté
+# d'abord, cerveau_charge = nombre de réponses annoncées à 120 k jetons, pousser (publie après le dernier tour) ;
+# depot = sous-dossier du dépôt quand le dossier de travail n'est pas versionné.
 import json
 import os
 import queue
@@ -44,7 +49,15 @@ def session(sid):
     return os.path.join(STATE, "session-" + sid + ".json")
 
 
-def brain_reply(memo, conf):
+def brain_reply(memo, conf, text):
+    if conf.get("acces") and not memo.get("acces"):
+        memo["acces"] = True
+        return "@@ACCES %s\nRelire la référence.\n@@FIN" % os.path.abspath(conf["acces"])
+    if conf.get("consigne") and not memo.get("consigne"):
+        memo["consigne"] = True
+        return "@@CONSIGNE\n%s\n@@FIN" % conf["consigne"]
+    if conf.get("tours") or conf.get("pousser"):
+        return rounds(memo, conf, text)
     if conf.get("question") and not memo.get("asked"):
         memo["asked"] = True
         return "@@HUMAIN\nFaut-il garder le format actuel ?\n@@FIN"
@@ -57,9 +70,30 @@ def brain_reply(memo, conf):
     return "@@ATTENDRE\n@@FIN"
 
 
+def rounds(memo, conf, text):
+    tours = conf.get("tours") or [[[a, "Écris une ligne dans le journal."] for a in AGENTS]]
+    sent = memo.get("tour", 0)
+    if count_done() - memo.get("done_before", 0) >= sum(len(t) for t in tours[:sent]):
+        if sent < len(tours):
+            memo.setdefault("done_before", count_done())
+            memo["tour"] = sent + 1
+            return "".join("@@DELEGUER %s\n%s\n@@FIN\n" % (h, body) for h, body in tours[sent])
+        if conf.get("pousser"):
+            if not memo.get("pousse"):
+                memo["pousse"] = True
+                return "@@POUSSER Essai de publication\n@@FIN\n@@ATTENDRE\n@@FIN"
+            ends = ("tests en ligne réussis", "tests en ligne en échec", "Publication en échec")
+            if not any(end in text for end in ends):
+                return "@@ATTENDRE\n@@FIN"
+        return "@@TERMINE\nLes tâches sont faites.\n@@FIN"
+    return "@@ATTENDRE\n@@FIN"
+
+
 def repo_key():
     # Dépôt du dossier de travail : les worktrees des agents (<dépôt>.agents/<agent>) comptent pour lui.
-    return os.getcwd().split(".agents" + os.sep)[0].strip("/").replace("/", "_")
+    here = os.getcwd().split(".agents" + os.sep)[0]
+    sub = read_json("banc.json", {}).get("depot")
+    return (os.path.join(here, sub) if sub else here).strip("/").replace("/", "_")
 
 
 def done_file():
@@ -96,7 +130,7 @@ def count_done():
 
 def main():
     args = sys.argv[1:]
-    log(args=args[:12])
+    log(args=args)
     if "--version" in args:
         print("9.9.9 (Claude Code)")
         return
@@ -104,6 +138,11 @@ def main():
         print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max"}))
         return
     if "-p" not in args:
+        return
+    if arg("--output-format") == "json":  # résumé demandé à part : la demande arrive en texte, la réponse en un objet
+        sys.stdin.read()
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                          "result": "Résumé : rien à signaler.", "session_id": str(uuid.uuid4())}))
         return
 
     sid = arg("--resume") or str(uuid.uuid4())
@@ -167,6 +206,8 @@ def main():
         if msg.get("type") != "user":
             continue
 
+        if msg.get("uuid"):  # comme le CLI : chaque message est annoncé ; sans cela l'application ne glisse rien
+            emit({"type": "command_lifecycle", "command_uuid": msg["uuid"], "state": "started", "session_id": sid})
         content = msg.get("message", {}).get("content", "")
         text = content if isinstance(content, str) else "".join(b.get("text", "") for b in content)
         os.makedirs(STATE, exist_ok=True)
@@ -177,9 +218,28 @@ def main():
         emit({"type": "system", "subtype": "init", "session_id": sid, "tools": []})
         emit({"type": "rate_limit_event", "rate_limit_info": rate_limit()})
         role = "cerveau" if memo["brain"] else "agent"
-        log(tour="debut", role=role, session=sid)
+        log(tour="debut", role=role, session=sid, texte=text)
         is_usage = text.strip() == "/usage"
         delay = 0 if is_usage else conf.get("delai_cerveau", 0.5) if memo["brain"] else conf.get("delai_agent", 2)
+        marker = "" if memo["brain"] else next((m for m in conf.get("delais", {}) if m in text), "")
+        if marker and not is_usage:
+            delay = conf["delais"][marker]
+        if not is_usage and role == "agent" and conf.get("glisse") and conf["glisse"] in text:
+            tool = "toolu_long_" + uuid.uuid4().hex[:8]
+            emit({"type": "assistant", "message": {"id": "msg_" + uuid.uuid4().hex[:12], "role": "assistant",
+                  "content": [{"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": "make"}}],
+                  "usage": {"input_tokens": 100500, "output_tokens": 10}}})
+            end = time.time() + 20
+            while time.time() < end and not any(m.get("type") == "user" for m in pending):
+                wait(0.1)
+            slipped = [m for m in pending if m.get("type") == "user"]
+            pending[:] = [m for m in pending if m.get("type") != "user"]
+            emit({"type": "user", "message": {"role": "user", "content": [
+                  {"type": "tool_result", "tool_use_id": tool, "content": "ok"}]}})
+            for m in slipped:  # CLI 2.1.358 : lu dans le même tour, annoncé après le résultat de l'outil
+                emit({"type": "command_lifecycle", "command_uuid": m.get("uuid", ""), "state": "started",
+                      "session_id": sid})
+                log(glisse=str(m.get("message", {}).get("content", "")), uuid=m.get("uuid", ""), session=sid)
         ok = wait(delay)
         if not ok:
             emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": sid})
@@ -226,6 +286,7 @@ def main():
             log(tour="refuse", role=role, session=sid)
             continue
         denials = []
+        usage = None
         if not is_usage and role == "agent" and conf.get("refus") and first_of_repo("refus"):
             # Un appel Bash refusé par le CLI : appel, résultat d'erreur « Permission … denied », puis permission_denials.
             rid = "toolu_refus_" + uuid.uuid4().hex[:8]
@@ -239,9 +300,21 @@ def main():
         if is_usage:
             reply = "Current session: %d%% used" % round(rate_limit()["utilization"] * 100)
         elif memo["brain"]:
-            reply = brain_reply(memo, conf)
+            # Un scénario à étapes survit à une conversation neuve : sa mémoire suit le dépôt, pas la session.
+            scripted = any(conf.get(k) for k in ("acces", "consigne", "tours", "pousser"))
+            if scripted:
+                path = os.path.join(STATE, "memo-" + repo_key())
+                shared = read_json(path, {})
+                reply = brain_reply(shared, conf, text)
+                shared["reponses"] = shared.get("reponses", 0) + 1
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(shared, f)
+                if shared["reponses"] <= conf.get("cerveau_charge", 0):
+                    usage = {"input_tokens": 120000, "output_tokens": 10}
+            else:
+                reply = brain_reply(memo, conf, text)
         else:
-            reply = "Fait : la ligne est écrite."
+            reply = "Fait : la ligne est écrite." + (" " + marker if marker else "")
             if conf.get("fichier"):
                 name = "travail-%s-%s.txt" % (os.path.basename(repo_key().split("_")[-1]), os.path.basename(os.getcwd()))
                 with open(name, "a", encoding="utf-8") as f:
@@ -251,9 +324,10 @@ def main():
         if not is_usage:
             with open(session(sid), "w", encoding="utf-8") as f:
                 json.dump(memo, f)
-        emit({"type": "assistant",
-              "message": {"id": "msg_" + uuid.uuid4().hex[:12], "role": "assistant",
-                          "content": [{"type": "text", "text": reply}]}})
+        final = {"id": "msg_" + uuid.uuid4().hex[:12], "role": "assistant", "content": [{"type": "text", "text": reply}]}
+        if usage:
+            final["usage"] = usage
+        emit({"type": "assistant", "message": final})
         emit({"type": "result", "subtype": "success", "session_id": sid, "result": reply, "total_cost_usd": 0.0,
               "duration_ms": int(delay * 1000), "usage": {"input_tokens": 10, "output_tokens": 10},
               "permission_denials": denials})

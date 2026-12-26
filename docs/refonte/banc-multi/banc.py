@@ -47,6 +47,17 @@ def write_json(path, value):
         json.dump(value, f, indent=2, ensure_ascii=False)
 
 
+FAUX_GH = """import json, os, sys
+state = os.environ.get("BANC_ETAT", "")
+with open(os.path.join(state, "gh.log"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+with open(os.path.join(state, "gh.json")) as f:
+    end = json.load(f)
+print(json.dumps([{"name": "tests", "status": "completed", "conclusion": end,
+                   "url": "https://github.com/banc/essai/actions/runs/1"}]))
+"""
+
+
 class Bench:
     def __init__(self, name, **behaviour):
         """behaviour : projet -> dict écrit dans banc.json de son dépôt."""
@@ -65,6 +76,20 @@ class Bench:
         with open(self.claude, "w", encoding="utf-8") as f:
             f.write("#!%s\n" % sys.executable + source.split("\n", 1)[1])
         os.chmod(self.claude, 0o755)
+        # Faux `gh` pour tous les scénarios : le vrai n'est jamais appelé.
+        self.gh = os.path.join(self.tmp, "bin", "gh")
+        with open(self.gh, "w", encoding="utf-8") as f:
+            f.write("#!%s\n" % sys.executable + FAUX_GH)
+        os.chmod(self.gh, 0o755)
+        # L'application met devant le PATH le premier dossier qui a cmake ET ninja (Homebrew, avec son vrai gh) :
+        # ces deux leurres font que ce dossier est celui du banc.
+        for name in ("cmake", "ninja"):
+            path = os.path.join(self.tmp, "bin", name)
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            os.chmod(path, 0o755)
+        with open(os.path.join(self.home, ".profile"), "w") as f:  # l'application reprend le PATH du shell
+            f.write("export PATH='%s':\"$PATH\"\n" % os.path.dirname(self.claude))
         with open(os.path.join(self.home, ".gitconfig"), "w") as f:
             f.write("[user]\n\tname = Banc\n\temail = banc@example.invalid\n")
         self.repos = {}
@@ -90,7 +115,9 @@ class Bench:
 
     def env(self):
         return {"HOME": self.home, "PATH": os.path.dirname(self.claude) + ":/usr/bin:/bin:/usr/sbin:/sbin",
-                "SHELL": "/bin/sh", "LANG": "fr_FR.UTF-8", "BANC_ETAT": self.state, "TMPDIR": tempfile.gettempdir()}
+                "SHELL": "/bin/sh", "LANG": "fr_FR.UTF-8", "BANC_ETAT": self.state, "TMPDIR": tempfile.gettempdir(),
+                "GIT_ALLOW_PROTOCOL": "file",  # aucun envoi ne peut sortir de la machine
+                "GH_CONFIG_DIR": os.path.join(self.home, "gh")}  # aucun compte GitHub
 
     def guard(self):
         tmproot = os.path.realpath(tempfile.gettempdir()) + os.sep
@@ -102,6 +129,9 @@ class Bench:
             check(MARK in f.read(), "le programme désigné n'est pas le faux claude : " + exe)
         check(os.access(exe, os.X_OK), "faux claude non exécutable")
         check(shutil.which("claude", path=self.env()["PATH"]) == self.claude, "un autre claude passe avant dans PATH")
+        found = subprocess.run(["/bin/sh", "-l", "-i", "-c", "command -v gh"], env=self.env(), capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL).stdout.strip().splitlines()
+        check(found[-1:] == [self.gh], "un autre gh passe avant le faux : %s" % found)
         check(os.path.isfile(APP), "application mac-debug absente : cmake --build --preset mac-debug")
 
     def start(self, steps, *options):
@@ -481,6 +511,209 @@ def scenario_k():
         e["acteur"], e["raison"], e["extrait"], states(b))
 
 
+def preset(b, project, **settings):
+    """Réglages enregistrés avant le lancement, pour ceux que « reglages » du scénario ne sait pas poser."""
+    write_json(os.path.join(b.ws, project, "_orchestrateur.json"), {"version": 5, "settings": settings})
+
+
+def turns(b, role, moment="debut"):
+    return [c for c in b.calls() if c.get("role") == role and c.get("tour") == moment]
+
+
+def commit_all(b, repo, message):
+    b.git(repo, "add", "-A")
+    b.git(repo, "commit", "-qm", message)
+
+
+def scenario_q():
+    """Dossier de travail non versionné, dépôt dans un sous-dossier (« Dossier du dépôt »)."""
+    b = Bench("q")
+    parent = os.path.join(b.tmp, "projet-parent")
+    depot = os.path.join(parent, "depot")
+    write_json(os.path.join(parent, "banc.json"), {"depot": "depot"})
+    write_json(os.path.join(depot, "banc.json"), {"delai_agent": 2, "fichier": True})
+    b.git(depot, "init", "-q")
+    commit_all(b, depot, "depart")
+    b.repos["Alpha"] = depot
+    b.project("Alpha", parent)
+    preset(b, "Alpha", repoDir="depot")
+    b.start([launch("Alpha", reglages={"isolation": True, "verification": "true"}),
+             {"attendre": "Alpha", "jusqua": "integre"}, {"fin": True}]).wait_exit()
+    saved = b.saved("Alpha")
+    check(saved.get("state") == "finished" and saved.get("settings", {}).get("repoDir") == "depot",
+          "Alpha : %s, repoDir=%r" % (saved.get("state"), saved.get("settings", {}).get("repoDir")))
+    files = [f for f in git_out(depot, "ls-tree", "-r", "--name-only", "orch/integration") if f.startswith("travail-")]
+    check(len(files) == 2, "fichiers fusionnés dans le dépôt : %s" % files)
+    count = int(git_out(depot, "rev-list", "--count", "orch/integration")[0])
+    check(count >= 3, "commits dans orch/integration : %d" % count)
+    check(not os.path.exists(os.path.join(parent, ".git")), "le dossier parent est devenu un dépôt")
+    return b, "2 tâches commitées et fusionnées dans projet-parent/depot (%d commits) ; parent sans .git" % count
+
+
+def publication(name, conclusion, refuse=False):
+    """Projet Alpha relié à un dépôt nu local sous une adresse GitHub (insteadOf), avec un commit à publier."""
+    b = Bench(name, Alpha={"pousser": True, "delai_agent": 1})
+    repo, bare, url = b.repos["Alpha"], os.path.join(b.tmp, "distant.git"), "https://github.com/banc/essai.git"
+    b.git(b.tmp, "init", "-q", "--bare", bare)
+    with open(os.path.join(b.home, ".gitconfig"), "a") as f:
+        f.write('[url "%s"]\n\tinsteadOf = %s\n' % (bare, url))
+    b.git(repo, "remote", "add", "origin", url)
+    b.git(repo, "push", "-qu", "origin", "HEAD")
+    with open(os.path.join(repo, "notes.txt"), "w") as f:
+        f.write("à publier\n")
+    commit_all(b, repo, "notes")
+    if refuse:
+        hook = os.path.join(bare, "hooks", "pre-receive")
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\necho 'BRANCHE-PROTEGEE : envoi interdit' >&2\nexit 1\n")
+        os.chmod(hook, 0o755)
+    write_json(os.path.join(b.state, "gh.json"), conclusion)
+    preset(b, "Alpha", publish="auto")
+    b.bare = bare
+    return b
+
+
+def gh_calls(b):
+    try:
+        with open(os.path.join(b.state, "gh.log")) as f:
+            return [json.loads(line) for line in f]
+    except OSError:
+        return []
+
+
+def scenario_r():
+    """Publication : envoi puis CI verte ; CI rouge signalée au cerveau ; envoi refusé, raison affichée."""
+    proofs = []
+    for name, conclusion, state, heard in (("r-verte", "success", 2, "tests en ligne réussis"),
+                                           ("r-rouge", "failure", 3, "tests en ligne en échec")):
+        b = publication(name, conclusion)
+        b.start([launch("Alpha"), finished("Alpha"), {"fin": True}]).wait_exit()
+        sha = git_out(b.repos["Alpha"], "rev-parse", "HEAD")[0]
+        check(git_out(b.bare, "rev-parse", "HEAD") == [sha], name + " : le distant n'a pas la version")
+        pub = b.saved("Alpha").get("publishRequest", {})
+        check(pub.get("sha") == sha and pub.get("ci", {}).get("state") == state, "%s : publication %s" % (name, pub))
+        calls = gh_calls(b)
+        check(calls and sha in calls[0] and "banc/essai" in calls[0], "%s : appels à gh %s" % (name, calls))
+        told = [c["texte"] for c in turns(b, "cerveau") if heard in c["texte"]]
+        check(len(told) == 1, "%s : « %s » dit %d fois au cerveau" % (name, heard, len(told)))
+        if state == 3:
+            check("actions/runs/1" in told[0], "lien de l'exécution absent : " + told[0])
+        proofs.append("%s %s : %s" % (name[2:], sha[:8], heard))
+        b.cleanup()
+
+    b = publication("r-refus", "success", refuse=True)
+    shot = os.path.join(os.environ.get("BANC_CAPTURES") or b.tmp, "r-refus.bmp")
+    b.start([launch("Alpha"), finished("Alpha"), {"cliquer": "Détails", "delai": 20}, {"pause": 1},
+             {"capture": shot}, {"pause": 1}, {"fin": True}], "--size", "1280x800", "--panel", "dashboard").wait_exit()
+    pub = b.saved("Alpha").get("publishRequest", {})
+    check(pub.get("state") == 5 and "BRANCHE-PROTEGEE" in pub.get("detail", ""), "refus : %s" % pub)
+    check(git_out(b.bare, "rev-list", "--count", "HEAD") == ["1"], "le distant a changé malgré le refus")
+    check(any("BRANCHE-PROTEGEE" in c["texte"] for c in turns(b, "cerveau")), "raison jamais dite au cerveau")
+    check(not gh_calls(b), "tests en ligne suivis après un refus")
+    return b, "%s ; refus : raison dans la carte (« Détails ») et au cerveau, distant inchangé" % " ; ".join(proofs)
+
+
+def scenario_s():
+    """Message glissé pendant un outil : avertissement à 100 k, un seul `result`, l'agent redevient libre."""
+    b = Bench("s", Alpha={"delai_agent": 1, "glisse": "GLISSE", "tours": [
+        [["01 Code", "Compiler. GLISSE"], ["02 Docs", "Écris une ligne."]], [["01 Code", "Une autre ligne."]]]})
+    preset(b, "Alpha", contextRotation=False)
+    b.start([launch("Alpha"), finished("Alpha"), {"fin": True}]).wait_exit()
+    slipped = [c for c in b.calls() if "glisse" in c]
+    check(len(slipped) == 1 and slipped[0]["uuid"] and "100 k jetons" in slipped[0]["glisse"],
+          "avertissements glissés : %s" % [c.get("glisse") for c in slipped])
+    done = [c for c in turns(b, "agent", "fin") if c["session"] == slipped[0]["session"]]
+    check(len(done) == 2, "tâches finies par l'agent averti : %d (attendu 2)" % len(done))
+    check(b.saved("Alpha").get("state") == "finished", "Alpha : %s" % b.saved("Alpha").get("state"))
+    return b, "un avertissement « 100 k jetons » avec uuid ; l'agent finit, puis prend et finit une 2e tâche"
+
+
+def scenario_t():
+    """@@ACCES : rien sans accord ; refus transmis ; accord : lecture seule de ce fichier."""
+    b = Bench("t", Alpha={"acces": "../hors-alpha/reference.txt", "delai_agent": 1},
+              Beta={"acces": "../hors-beta/reference.txt", "delai_agent": 1})
+    for p in ("alpha", "beta"):
+        path = os.path.join(b.tmp, "hors-" + p, "reference.txt")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("référence\n")
+    target = os.path.join(b.tmp, "hors-beta", "reference.txt")
+
+    def decide(project, button):
+        return [launch(project), {"voir": button, "delai": 40}, {"pause": 5}, {"cliquer": button, "delai": 10},
+                finished(project)]
+
+    b.start([*decide("Alpha", "Refuser"), *decide("Beta", "Autoriser pour cet objectif"), {"fin": True}],
+            "--size", "1280x800", "--panel", "dashboard").wait_exit()
+    opened = {"alpha": [], "beta": []}  # droits de chaque lancement du cerveau
+    for c in b.calls():
+        a = c.get("args", [])
+        if "--permission-mode" not in a or "depot-" not in c["cwd"]:
+            continue
+        grants = " ".join(a[i + 1] for i, x in enumerate(a[:-1]) if x in ("--add-dir", "--allowedTools"))
+        opened[c["cwd"].rsplit("depot-", 1)[1]].append((c["t"], a[a.index("--permission-mode") + 1], grants))
+    brain = {p: [c for c in turns(b, "cerveau") if c["cwd"].endswith("depot-" + p)] for p in opened}
+    for p in opened:
+        ends = [c for c in turns(b, "cerveau", "fin") if c["cwd"].endswith("depot-" + p)]
+        wait = brain[p][1]["t"] - ends[0]["t"]
+        check(wait >= 4, "%s : le cerveau a eu une réponse sans clic (%.1f s)" % (p, wait))
+    check(not [g for g in opened["alpha"] if "hors-alpha" in g[2]], "accès ouvert malgré le refus")
+    check("REFUSÉ" in brain["alpha"][1]["texte"], "refus non transmis : " + brain["alpha"][1]["texte"][:200])
+    check("accordé en lecture" in brain["beta"][1]["texte"], "accord non transmis")
+    early = [g for g in opened["beta"] if "hors-beta" in g[2] and g[0] < brain["beta"][0]["t"] + 4]
+    check(not early, "lecture ouverte avant le clic : %s" % early)
+    granted = [g for g in opened["beta"] if "Read(/%s)" % target in g[2]]
+    check(granted, "aucune règle de lecture après l'accord : %s" % opened["beta"])
+    for _, mode, grants in granted:
+        writes = [r for r in grants.split(",") if r.startswith(("Edit", "Write", "NotebookEdit"))]
+        check(mode == "dontAsk" and all(r.endswith("(docs/**)") for r in writes),
+              "écriture possible : mode %s, %s" % (mode, writes))
+    return b, "refus transmis, rien d'ouvert ; après accord : Read du seul fichier, mode dontAsk, écriture limitée à docs/** du projet"
+
+
+def scenario_u():
+    """@@CONSIGNE : enregistrée, rappelée aux conversations neuves, ne fait rien avancer seule."""
+    rule = "Toujours répondre en français."
+    b = Bench("u", Alpha={"consigne": rule, "cerveau_charge": 2, "delai_agent": 1})
+    b.start([launch("Alpha"), finished("Alpha"), {"fin": True}]).wait_exit()
+    saved = b.saved("Alpha").get("settings", {}).get("standingRules")
+    check(saved == rule, "réglage enregistré : %r" % saved)
+    brain = [c for c in turns(b, "cerveau") if "# Objectif" in c["texte"] or "aucune directive" in c["texte"]
+             or "Consignes permanentes" in c["texte"] or "02 Docs" in c["texte"]]
+    check("aucune directive" in brain[1]["texte"], "la consigne seule a fait avancer : " + brain[1]["texte"][:300])
+    check(turns(b, "agent")[0]["t"] > brain[1]["t"], "un agent est parti sur la consigne seule")
+    check(len({c["session"] for c in brain[:3]}) == 3, "pas de conversation neuve : %s" % [c["session"] for c in brain])
+    third = brain[2]["texte"]  # la liste n'a pas changé depuis le 2e message : c'est la conversation neuve qui la vaut
+    check("# Consignes permanentes de l'utilisateur\n" + rule in third, "consigne non rappelée : " + third[-600:])
+    return b, "réglage « %s » ; seule : relance « aucune directive » ; rappelée dans 2 conversations neuves" % rule
+
+
+def scenario_v():
+    """Compte rendu intermédiaire : remis tout de suite alors qu'une tâche `apres=` attend."""
+    b = Bench("v", Alpha={"delais": {"LENTE": 14, "COURTE": 2, "SUITE": 1}, "tours": [[
+        ["01 Code", "Tâche LENTE."], ["02 Docs", "Tâche COURTE."], ["02 Docs | apres=01", "Tâche SUITE."]]]})
+    os.makedirs(os.path.join(b.ws, "Alpha", "03 Revue"))  # un agent reste libre
+    b.start([launch("Alpha"), finished("Alpha"), {"fin": True}]).wait_exit()
+
+    def agent(mark, moment):
+        for c in turns(b, "agent"):
+            if mark in c["texte"]:
+                if moment == "debut":
+                    return c["t"]
+                return min(e["t"] for e in turns(b, "agent", "fin") if e["session"] == c["session"] and e["t"] > c["t"])
+        raise Failure("tâche %s jamais partie" % mark)
+
+    report = next((c["t"] for c in turns(b, "cerveau") if "Fait : la ligne est écrite. COURTE" in c["texte"]), None)
+    check(report is not None, "compte rendu court jamais remis")
+    short_end, long_end = agent("COURTE", "fin"), agent("LENTE", "fin")
+    check(report < long_end and report - short_end < 5,
+          "remis %.1f s après la tâche courte, la longue finit à %.1f s" % (report - short_end, long_end - short_end))
+    check(agent("SUITE", "debut") >= long_end, "la suite est partie avant la fin de la tâche attendue")
+    check(b.saved("Alpha").get("state") == "finished", "Alpha : %s" % b.saved("Alpha").get("state"))
+    return b, "remis %.1f s après la tâche courte, %.1f s avant la fin de la longue ; suite partie ensuite" % (
+        report - short_end, long_end - report)
+
+
 def capture(target):
     b = Bench("capture", Alpha={"delai_agent": 40}, Beta={"delai_agent": 40})
     bmp = os.path.join(b.tmp, "deux.bmp")
@@ -609,7 +842,8 @@ def main():
     every = {"a": scenario_a, "b": scenario_b, "c": scenario_c, "d": scenario_d, "e": scenario_e,
              "f": scenario_f, "g": scenario_g, "h": scenario_h, "i": scenario_i, "j": scenario_j,
              "k": scenario_k, "l": scenario_l,
-             "m": scenario_m, "n": scenario_n, "o": scenario_o, "p": scenario_p}
+             "m": scenario_m, "n": scenario_n, "o": scenario_o, "p": scenario_p, "q": scenario_q, "r": scenario_r,
+             "s": scenario_s, "t": scenario_t, "u": scenario_u, "v": scenario_v}
     failed = 0
     for key in args or every:
         try:

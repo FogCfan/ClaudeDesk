@@ -18,6 +18,16 @@
 | j. autorisations | réussi | une demande par projet, avec sa commande ; après accord à Alpha, Beta attend encore (4,1 s, jusqu'à son propre accord) |
 | k. refus d'outil | réussi | un seul `outil_refuse` dans le journal des frictions, outil `Bash`, secret absent du fichier ; échoue si l'on coupe le branchement dans `App.cpp` |
 
+## Résultats du 2026-12-26 (suite complète : 22 réussis, 0 échec, 5 min 46 s)
+| Scénario | Résultat | Valeur lue |
+|---|---|---|
+| q. dépôt en sous-dossier | réussi | 2 tâches commitées et fusionnées dans `projet-parent/depot` ; parent sans `.git` ; échoue sans `repoDir` |
+| r. publication | réussi | dépôt nu local : CI verte puis rouge (faux `gh`) dites une fois au cerveau ; envoi refusé, raison dans la carte |
+| s. message glissé | réussi | un avertissement « 100 k jetons », un seul `result`, l'agent reprend une tâche ; échoue sans `command_lifecycle` |
+| t. `@@ACCES` | réussi | rien avant le clic ; refus transmis ; accord : `Read` du seul fichier en `dontAsk` |
+| u. `@@CONSIGNE` | réussi | réglage enregistré, rappelé à 2 conversations neuves ; seule, elle ne fait rien avancer |
+| v. compte rendu intermédiaire | réussi | remis dès la fin de l'agent, 12 s avant celle de l'autre, suite `apres=` en attente |
+
 Aucun défaut de l'application relevé par ces scénarios.
 
 À savoir (vu avec h) : une orchestration passe `finished` dès que le cerveau le dit, même si une fusion est encore en
@@ -27,4 +37,8 @@ rejouée (essai fait à part, non rejoué par le banc).
 ## Limites
 - Le faux `claude` répond ce qu'on lui dicte : ni erreur réseau, ni limite hebdomadaire ; le message de limite imite
   celui du CLI, il n'en vient pas.
-- Non couverts : conflits de fusion, clics, infobulles, menu « Arrêter », Windows en exécution.
+- Non couverts : conflits de fusion, infobulles, menu « Arrêter », Windows en exécution.
+- `gh` et `git` sont enfermés : faux `gh`, `GIT_ALLOW_PROTOCOL=file`, configuration `gh` vide. L'application place devant
+  le PATH le premier dossier qui contient `cmake` et `ninja` : le banc y met deux leurres, sinon le vrai `gh` passe.
+- t vérifie les droits passés au CLI, pas leur application par le vrai `claude`. Un dossier accordé (`--add-dir`),
+  « toujours pour ce projet », « Publier » au clic et les consignes modifiées ou levées ne sont pas joués.
