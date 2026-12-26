@@ -1268,7 +1268,7 @@ private:
                   const std::string& logExtra);
     // Crée les tâches d'un nouveau cycle et les envoie ; `reportFailures` : si aucune n'est valable et que personne ne
     // travaille, le compte rendu des échecs part aussitôt (sinon au prochain message au cerveau).
-    void delegate(OrchestratorHost& h, const std::vector<Delegation>& dels, bool reportFailures);
+    bool delegate(OrchestratorHost& h, const std::vector<Delegation>& dels);  // faux : aucune tâche recevable
     // Super agents : lecture du tour d'un super agent (directives à sa sous-équipe, fin de mission), envoi des comptes
     // rendus de sous-équipe, fin de mission (sous-tâches restantes rendues au cerveau).
     void collectMission(OrchestratorHost& h, OrchTask& m, const ParticipantStatus& st);
@@ -1344,6 +1344,7 @@ private:
     double brainCostAtSend_ = 0;
     std::string lastBrainMessage_;
     int nudges_ = 0;
+    bool accessDecided_ = false;  // l'utilisateur a tranché une demande : sa réponse part sans attendre
     bool brainHumanNotified_ = false;
     bool finalRequested_ = false;
     double lastFiveHour_ = -1;

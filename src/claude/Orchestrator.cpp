@@ -1113,14 +1113,30 @@ bool bodyIsProof(const std::string& raw) {
     if (b.size() < 8) return false;
     size_t w = 0;
     while (w < b.size() && std::isalpha((unsigned char)b[w])) ++w;
+    const auto digit = [](const std::string& s) {
+        return std::any_of(s.begin(), s.end(), [](char c) { return std::isdigit((unsigned char)c) != 0; });
+    };
+    const auto holds = [](const std::string& s, std::initializer_list<const char*> markers) {
+        return std::any_of(markers.begin(), markers.end(), [&](const char* m) { return s.find(m) != std::string::npos; });
+    };
+    // Un premier mot négatif (« aucun échec, ctest 502/502 ») n'annule rien si un chiffre ou une commande suit.
     const std::string first = b.substr(0, w);
-    if (first == "non" || first == "rien" || first == "aucun" || first == "aucune" || first == "pas") return false;
-    for (char c : b)
-        if (std::isdigit((unsigned char)c)) return true;
-    for (const char* marker : {"`", "/", "\\", "→", "=", "sha", "hash", "ctest", "cmake", "pytest", "build", "compil", "test",
-                               "capture", ".png", ".bmp"})
-        if (b.find(marker) != std::string::npos) return true;
-    return false;
+    if ((first == "non" || first == "rien" || first == "aucun" || first == "aucune" || first == "pas") && !digit(b) &&
+        !holds(b, {"`", "ctest", "cmake", "pytest", ".py"}))
+        return false;
+    // Les propositions « non lancé » sans chiffre à la suite ne prouvent rien ; le reste de la rubrique est jugé seul.
+    std::string clauses = b;
+    for (const char* sep : {". ", " ; ", "; "}) util::replaceAll(clauses, sep, "\n");
+    std::string kept;
+    for (const std::string& clause : util::splitLines(clauses)) {
+        size_t at = std::string::npos;
+        for (const char* neg : {"non lance", "non relance", "non execute", "pas lance", "pas ete lance", "pas ete relance",
+                                "pas ete execute"})
+            at = std::min(at, clause.find(neg));
+        if (at == std::string::npos || digit(clause.substr(at))) kept += clause + "\n";
+    }
+    return digit(kept) || holds(kept, {"`", "/", "\\", "→", "=", "sha", "hash", "ctest", "cmake", "pytest", "build", "compil",
+                                       "test", "capture", ".png", ".bmp"});
 }
 
 }  // namespace
@@ -3920,7 +3936,7 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
   référence copié dans un dossier stable (ex. `bench/reference/`). Sinon il faudra la reconstruire pour comparer.
 - Contexte des agents : ClaudeDesk fait repartir un agent d'une conversation neuve (récap + fiche) quand son contexte
   dépasse le seuil réglé, avant sa tâche suivante ; ce qui grossit, c'est le contexte AU COURS d'une tâche. Une tâche
-  qui finit au-delà de ~100 k jetons était trop large : redécoupe plutôt que de la relancer telle quelle.
+  qui finit au-delà de 150 k jetons était trop large : redécoupe plutôt que de la relancer telle quelle.
 - Ne lance pas une longue passe de tests pendant qu'un autre agent modifie le code qu'elle couvre. ClaudeDesk signale
   sous un compte rendu les fichiers que la tâche a lus, modifiés ou réservés et qu'un autre agent a modifiés pendant
   ce temps : ses résultats peuvent alors être périmés.
@@ -4918,6 +4934,7 @@ std::string Orchestrator::liveNotes(int64_t now, const std::string& told, bool d
 
 bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     std::string msg = access.takeReplies();
+    accessDecided_ = false;
     msg += (msg.empty() || body.empty() ? "" : "\n") + body;
     if (pauseIfNoQualityModel(h)) {  // le message est gardé : resume() le renverra
         lastBrainMessage_ = msg;
@@ -5868,6 +5885,7 @@ bool Orchestrator::decideAccess(OrchestratorHost& h, int id, AccessState choice)
     for (const AccessEntry& e : access.entries)
         if (e.id == id) path = e.path;
     const bool ok = access.decide(id, choice);
+    if (ok) accessDecided_ = true;
     changed = true;
     if (!path.empty())
         addLog(&h, (!ok ? "Accès non accordé (demande dépassée) : "
@@ -5922,6 +5940,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     changed = true;
     applyBrainSwitch(h, d);
     if (d.push) startPush(h, d.pushNote);
+    const int inFlightBefore = tasksInFlight();
     applyInterrupts(h, d);
     for (auto& jr : d.jobs) startJob(h, jr);
     absorbLocalTasks(h, d);
@@ -5939,7 +5958,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         // Rien d'autre à trancher : les tâches confiées aux agents existants partent, l'humain décide pendant ce temps.
         if (d.finished && !util::trim(d.summary).empty()) finalSummary = d.summary;
         nudges_ = 0;
-        if (!d.delegations.empty()) delegate(h, d.delegations, false);
+        if (!d.delegations.empty()) delegate(h, d.delegations);
         askHuman(h, "", agentQs, "");
         return;
     }
@@ -5978,7 +5997,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         // croit lancées (« en parallèle, je vous demande… »). Avant, elles étaient jetées et le cerveau attendait des
         // comptes rendus qui ne venaient jamais (vu sur Harvest : « 01 est en train d'écrire les contrats », aucun agent).
         nudges_ = 0;
-        if (!d.delegations.empty()) delegate(h, d.delegations, false);
+        if (!d.delegations.empty()) delegate(h, d.delegations);
         askHuman(h, d.question, d.questions, d.delegations.empty() ? "" : " (ses délégations partent pendant ce temps)");
         return;
     }
@@ -5987,22 +6006,36 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         brainPause(h, d.pauseNote);
         return;
     }
-    if (d.delegations.empty() && accessOpen) {
+    // Directives restées sans effet, répétées : l'utilisateur tranche au lieu d'une boucle.
+    const auto repeated = [&](const char* what) {
+        if (++nudges_ <= 2) return false;
+        HumanQuestion q;
+        q.title = q.text = std::string("L'orchestrateur ") + what + ". Que doit-il faire ?";
+        askHuman(h, q.text, {q}, "");
+        return true;
+    };
+    // Rien à attendre : le motif part aussitôt, sauf budget ou étapes épuisés (tickWorking s'en charge alors).
+    const auto reportNow = [&] {
+        if (tasksInFlight() == 0 && !exhausted() && (settings.maxCycles <= 0 || cycle < settings.maxCycles) && usageOk(h))
+            sendReport(h, false);
+    };
+    // Propositions toutes écartées d'office (plafond, nom pris…), interruption sans rien à interrompre, publication qui
+    // n'attend pas l'utilisateur : le motif part avec un compte rendu.
+    // Un envoi en cours d'examen alors que l'équipe travaille avance : il n'est pas compté.
+    const bool pushAdvances = publish_.state == PublishState::Pending || publish_.state == PublishState::Sending ||
+                              (publish_.state == PublishState::Checking && (tasksInFlight() > 0 || jobsRunning() > 0));
+    if (d.delegations.empty() && (!d.newAgents.empty() || (!d.interrupts.empty() && inFlightBefore == 0 && jobsRunning() == 0) ||
+                                  (d.push && !pushAdvances))) {
         state = OrchState::Working;
-        // Réponses toutes données d'office, sans rien d'autre : pas de boucle sans fin.
-        if (access.hasPending() || tasksInFlight() > 0 || jobsRunning() > 0) nudges_ = 0;
-        else if (++nudges_ > 2) {
-            HumanQuestion q;
-            q.title = q.text = "L'orchestrateur redemande des accès impossibles. Que doit-il faire ?";
-            askHuman(h, q.text, {q}, "");
-        }
+        if (!repeated("répète des directives sans effet") && !d.newAgents.empty()) reportNow();
         return;
     }
-    if (d.delegations.empty() && !d.newAgents.empty()) {
-        // Propositions toutes écartées d'office (plafond, nom pris…) : le motif part au prochain compte rendu.
-        nudges_ = 0;
+    if (d.delegations.empty() && (accessOpen || access.hasPending())) {
         state = OrchState::Working;
-        if (tasksInFlight() == 0) sendReport(h, false);
+        // Seule une demande qui attend l'utilisateur justifie d'oublier les relances. Des réponses toutes données
+        // d'office attendent l'équipe si elle travaille ; sinon elles repartent, deux fois au plus.
+        if (access.hasPending()) nudges_ = 0;
+        else if (tasksInFlight() == 0 && jobsRunning() == 0) repeated("redemande des accès impossibles");
         return;
     }
     if (d.delegations.empty() && !d.interrupts.empty() && tasksInFlight() == 0 && jobsRunning() == 0) {
@@ -6026,7 +6059,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         return;
     }
     if (d.delegations.empty() && d.push) {
-        // @@POUSSER seul : le compte rendu suivant (avec le sort de la demande) part dès qu'elle est prête.
+        // La demande attend l'utilisateur : le compte rendu suivant (avec son sort) part dès qu'elle est prête.
         nudges_ = 0;
         state = OrchState::Working;
         return;
@@ -6046,8 +6079,9 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
                          "(voir le protocole).");
         return;
     }
-    nudges_ = 0;
-    delegate(h, d.delegations, true);
+    // Aucune tâche recevable (agent inconnu, tâche refusée) : compté comme une réponse sans effet.
+    if (delegate(h, d.delegations)) nudges_ = 0;
+    else if (!repeated("ne confie que des tâches impossibles")) reportNow();
 }
 
 double Orchestrator::cloudSecondsFor(const std::string& type) const {
@@ -6403,7 +6437,7 @@ void Orchestrator::absorbLocalTasks(OrchestratorHost& h, Directives& d) {
     d.localTaskErrors.clear();
 }
 
-void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& dels, bool reportFailures) {
+bool Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& dels) {
     std::vector<AgentInfo> ag = h.agents();
     pruneSuperAgents(ag);
     std::vector<std::string> names;
@@ -6481,12 +6515,10 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         tasks.push_back(std::move(t));
     }
     state = OrchState::Working;
-    if (valid == 0) {  // échecs immédiats : rapportés tout de suite si personne ne travaille, sinon au prochain compte rendu
-        if (reportFailures && tasksInFlight() == 0) sendReport(h, false);
-        return;
-    }
+    if (valid == 0) return false;  // échecs immédiats : le compte rendu les porte, sous le budget et la limite d'étapes
     addLog(&h, "Étape " + std::to_string(cycle) + " : " + std::to_string(valid) + " tâche(s) confiée(s).", true);
     dispatch(h);
+    return true;
 }
 
 // Suite conditionnelle : la dernière tâche de l'agent nommé (en cours, en file, ou finie mais pas encore rapportée),
@@ -6642,12 +6674,12 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             if (const AgentLane* l = integ.findLane(t.agent);
                 integ.repoSetting != repoDirSetting(settings.repoDir) &&
                 !(l && (l->stage == AgentStage::Preparing || l->stage == AgentStage::Ready))) {
-                t.waitReason = "attend la fin des agents pour changer de dossier du dépôt";
+                hold(t, "attend la fin des agents pour changer de dossier du dépôt");
                 continue;
             }
             if (!integ.ready()) {
-                t.waitReason = integ.repo == Integrator::Repo::Error ? "isolation impossible : " + integ.repoError
-                                                                       : "vérifie le dépôt git (isolation)";
+                if (integ.repo == Integrator::Repo::Error) hold(t, "isolation impossible : " + integ.repoError);
+                else t.waitReason = "vérifie le dépôt git (isolation)";
                 continue;
             }
             if (!integ.prepare(t.agent, t.branch)) {
@@ -7866,10 +7898,18 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
     if (state != OrchState::Working) return;
     if (h.status(brainConvId).busy) return;  // l'utilisateur discute avec l'orchestrateur
     if (brainChatReply(h)) return;
-    // Toutes les demandes d'accès sont tranchées : la réponse part sans attendre les agents.
-    if (!access.replies.empty() && !access.hasPending() && usageOk(h)) {
-        sendBrain(h, "");
-        return;
+    // Demandes d'accès tranchées par l'utilisateur : la réponse part sans attendre les agents. Une réponse d'office
+    // (chemin introuvable, déjà lisible…) part avec le prochain compte rendu tant qu'il en reste un à venir.
+    if (!access.replies.empty() && !access.hasPending() && !exhausted() &&
+        (settings.maxCycles <= 0 || cycle < settings.maxCycles)) {
+        const bool reportDue = tasksInFlight() > 0 || jobsRunning() > 0 || jobNews() || pubJob_ ||
+                               std::any_of(tasks.begin(), tasks.end(), [](const OrchTask& t) {
+                                   return t.done && !t.reported && !t.forParent;
+                               });
+        if ((accessDecided_ || !reportDue) && usageOk(h)) {
+            sendBrain(h, "");
+            return;
+        }
     }
     if (tasksInFlight() > 0) {
         // Au fil de l'eau : un agent a fini, d'autres travaillent encore — le cerveau peut relancer les agents libres.

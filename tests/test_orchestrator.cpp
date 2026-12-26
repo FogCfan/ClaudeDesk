@@ -2076,6 +2076,15 @@ TEST_CASE("taille de tâche : signalée au cerveau au-delà de 150 k, en cours e
     }
 }
 
+TEST_CASE("taille de tâche : les consignes du cerveau ne donnent qu'un seuil de redécoupage") {
+    Orchestrator o;
+    o.settings.objective = "x";
+    const std::string p = o.brainPrompt({});
+    CHECK(p.find("au-delà de 150 k, elle est trop grosse") != std::string::npos);
+    CHECK(p.find("au-delà de ~100 k") == std::string::npos);
+    CHECK(p.find("au-delà de 100 k") == std::string::npos);
+}
+
 TEST_CASE("taille de tâche : le repère du cerveau est en jetons et ne varie pas") {
     Orchestrator o;
     o.settings.objective = "x";
@@ -6080,6 +6089,37 @@ TEST_CASE("orchestrateur : résumés de la liste des tâches, et ancienne liste 
     CHECK(o.toJson().at("doneLog") == nlohmann::json{old});
 }
 
+TEST_CASE("preuve : un premier mot négatif ne suffit pas, un « non lancé » sans chiffre n'en est pas une") {
+    for (const char* body : {
+             "aucun échec, ctest 502/502.",
+             "non-régression passée, 45/45 cas.",
+             "rien de cassé, `ctest` : 502 cas, 0 échec.",
+             "aucun conflit ; `verif_windows.py` au vert",
+             "`versions.py verifier` code 0, 0 avertissement ; `verif_windows.py` non lancé.",
+             "balayage de 160 cas, aucun figé ni arrêt. `verif_windows.py` non lancé.",
+             "`desk_tests` 503 réussis, 0 échec, 5 ignorés (7867 assertions)",
+             "`git diff orch/integration -- CLAUDE.md docs` vide",
+             "pas de régression : `python3 banc.py` → 0 scénario échoué",
+             "captures examinées : `_captures/refonte/objectif-termine.png`.",
+         }) {
+        CAPTURE(body);
+        CHECK(reportHasProof(std::string("**Fait** : x\n**Vérifié** : ") + body));
+    }
+    for (const char* body : {
+             "tests non lancés, faute de temps.",
+             "le build n'a pas été lancé.",
+             "`ctest` non exécuté.",
+             "`verif_windows.py` non relancé.",
+             "build et tests pas lancés",
+             "rien n'a été lancé",
+             "aucun test (lecture seule)",
+             "non, pas de compilation possible ici",
+         }) {
+        CAPTURE(body);
+        CHECK_FALSE(reportHasProof(std::string("**Fait** : x\n**Vérifié** : ") + body));
+    }
+}
+
 TEST_CASE("preuve : toute la rubrique compte, pas seulement la ligne qui suit") {
     CHECK(reportHasProof("**Fait** : x\n## Vérifié\n\n- `ctest` → 42/42"));
     CHECK(reportHasProof("**Fait** : x\n**Commandes lancées** : `ctest` → 42/42"));
@@ -6393,6 +6433,113 @@ TEST_CASE("accès en lecture : demande seule, l'orchestration attend puis repren
     CHECK(o.state == OrchState::WaitingHuman);
 }
 
+TEST_CASE("accès en lecture : demande impossible redite pendant qu'un agent travaille, réponse gardée") {
+    AccessDirs f;
+    FakeHost h;
+    h.projDir = f.str(f.project);
+    Orchestrator o;
+    o.settings.objective = "Bilan";
+    o.settings.maxCycles = 3;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02\nInstalle.\n@@FIN");
+    o.tick(h);
+    auto& got = h.convs["brain"].received;
+    h.answer("brain", ask("relatif.md"));
+    for (int i = 0; i < 25; ++i) {
+        o.tick(h);
+        o.tick(h);
+        if (h.convs["brain"].st.busy) h.answer("brain", ask("relatif.md"));
+    }
+    CHECK(got.size() == 1);
+    h.answer("conv:02 Build", "**Fait** : installé. **Vérifié** : 3/3.");
+    o.tick(h);
+    REQUIRE(got.size() == 2);
+    CHECK(got.back().find("chemin relatif") != std::string::npos);  // la réponse part avec le compte rendu
+}
+
+TEST_CASE("accès en lecture : réponse d'office non envoyée quand il ne reste plus d'étape") {
+    AccessDirs f;
+    FakeHost h;
+    h.projDir = f.str(f.project);
+    Orchestrator o;
+    o.settings.objective = "Bilan";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02\nInstalle.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:02 Build", "**Fait** : installé. **Vérifié** : 3/3.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    o.settings.maxCycles = 1;  // l'étape en cours était la dernière
+    h.answer("brain", ask("relatif.md"));
+    for (int i = 0; i < 5; ++i) o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 2);
+    CHECK(o.state == OrchState::Paused);
+}
+
+TEST_CASE("accès en lecture : @@ATTENDRE admis tant qu'une demande attend l'utilisateur") {
+    AccessDirs f;
+    FakeHost h;
+    h.projDir = f.str(f.project);
+    Orchestrator o;
+    o.settings.objective = "Bilan";
+    REQUIRE(o.start(h));
+    h.answer("brain", ask(f.str(f.outside / "rapport.md")) + "@@DELEGUER 02\nInstalle.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:02 Build", "**Fait** : installé. **Vérifié** : 3/3.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    REQUIRE(o.access.hasPending());
+    for (int i = 0; i < 4 && h.convs["brain"].st.busy; ++i) {
+        h.answer("brain", "J'attends votre accord de lecture.\n@@ATTENDRE\n@@FIN");
+        o.tick(h);
+        o.tick(h);
+    }
+    CHECK(h.convs["brain"].received.size() == 2);
+    CHECK(o.state == OrchState::Working);
+}
+
+// Répond toujours la même chose tant qu'un message arrive, sans jamais faire finir d'agent.
+static int repeatAnswer(Orchestrator& o, FakeHost& h, const std::string& reply) {
+    for (int i = 0; i < 25; ++i) {
+        if (h.convs["brain"].st.busy) h.answer("brain", reply);
+        o.tick(h);
+        o.tick(h);
+    }
+    return h.convs["brain"].st.turns;
+}
+
+TEST_CASE("directives sans effet répétées : l'utilisateur est consulté au lieu d'une boucle") {
+    std::string reply;
+    bool busy = false;
+    SUBCASE("agent inconnu") { reply = "@@DELEGUER 09 Absent\nA\n@@FIN"; }
+    SUBCASE("agent inconnu, un autre au travail") { reply = "@@DELEGUER 09 Absent\nA\n@@FIN", busy = true; }
+    SUBCASE("tâche locale mal formée") { reply = "@@TACHE_LOCALE\nn'importe quoi\n@@FIN"; }
+    SUBCASE("interruption d'un agent inconnu") { reply = "@@INTERROMPRE 09 Absent"; }
+    SUBCASE("publication non autorisée") { reply = "@@POUSSER\nLe travail\n@@FIN"; }
+    SUBCASE("nouvel agent refusé d'office") { reply = "@@NOUVEL_AGENT 02 Build\nPourquoi : x.\n@@FIN"; }
+    SUBCASE("consigne seule") { reply = "@@CONSIGNE Réponds court.\n@@FIN"; }
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.publish = kPublishNever;
+    o.settings.maxCycles = 0;
+    REQUIRE(o.start(h));
+    if (busy) {
+        h.answer("brain", "@@DELEGUER 01\nA\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "**Fait** : A. **Vérifié** : 3/3.");
+        o.tick(h);
+        h.answer("brain", "@@DELEGUER 02\nB\n@@FIN");
+        o.tick(h);
+        o.tick(h);
+        REQUIRE(o.tasksInFlight() == 1);
+        h.convs["brain"].st.busy = true;
+    }
+    const int start = h.convs["brain"].st.turns;
+    CHECK(repeatAnswer(o, h, reply) - start <= 4);
+    CHECK(o.state == OrchState::WaitingHuman);
+}
+
 TEST_CASE("accès en lecture : chemin remplacé par un lien, l'accord est retiré et signalé") {
 #ifndef _WIN32
     namespace fs = std::filesystem;
@@ -6503,6 +6650,29 @@ TEST_CASE("accès en lecture : orchestration terminée et rechargée, la convers
 // ---------------------------------------------------------------------------
 // Dossier du dépôt réglé : projet ouvert sur un dossier parent non versionné
 // ---------------------------------------------------------------------------
+
+TEST_CASE("compte rendu intermédiaire : une tâche qui attend le changement de dépôt ne le retient pas") {
+    PubRepo repo("change");
+    FakeHost h;
+    h.git = &repo.runner;
+    h.projDir = repo.root.generic_string();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.repoDir = "projet";
+    o.settings.maxParallel = 3;
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN\n@@DELEGUER 03 | apres=01\nc\n@@FIN");
+    REQUIRE(spin(o, h, [&] {
+        return h.convs["conv:01 Modèle"].received.size() == 1 && h.convs["conv:02 Build"].received.size() == 1;
+    }));
+    o.settings.repoDir = "autre";
+    h.answer("conv:01 Modèle", "**Fait** : A. **Vérifié** : 3/3.");
+    REQUIRE(spin(o, h, [&] { return o.tasks[0].done; }));
+    for (int i = 0; i < 100; ++i) h.t += 1, o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 2);
+}
 
 TEST_CASE("dossier du dépôt : résolution, chemin introuvable, enregistrement") {
     PubRepo repo("resolution", false);

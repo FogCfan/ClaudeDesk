@@ -366,6 +366,11 @@ d'accord automatique. Carte commune `ui/AccessCard.cpp` (page Orchestrateur, tab
   interdit empêchent d'écrire dans ce qui est ouvert.
 - Les agents au travail et les délégations continuent. Les réponses partent groupées, en tête du prochain message
   (`sendBrain`), dès que plus aucune demande n'attend ; rien d'autre à faire : « Attend votre accord de lecture ».
+  ⚠ Une réponse **d'office** (chemin introuvable, déjà lisible ou refusé) ne réveille pas le cerveau tant qu'un compte
+  rendu est à venir (`accessDecided_` distingue la décision de l'utilisateur), et respecte budget et étapes.
+- ⚠ **Réponses sans effet** (`handleBrainAnswer`) : aucune tâche recevable, `@@INTERROMPRE` sans objet, `@@POUSSER` sans
+  effet, proposition d'agent écartée, accès impossibles sans équipe au travail comptent dans `nudges_` ; à la troisième
+  de suite, question à l'utilisateur. Ne remettre ce compteur à zéro que si quelque chose est réellement attendu.
 - ⚠ Le prompt système (`accessPrompt`) est un texte fixe : un accord n'y figure jamais (cache).
 - `--panel orchestrator:acces|dashboard:acces` : deux demandes inventées.
 
