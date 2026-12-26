@@ -21,7 +21,9 @@ struct DashRequest {
     bool question = false;
     std::string orch;
     int questionSeq = -1;
-    bool publish = false;  // publication à valider (convId vide, `orch` désigne le projet)
+    bool publish = false;  // publication (convId vide, `orch` désigne le projet)
+    claude::PublishState publishState = claude::PublishState::Pending;
+    bool publishUnconfirmed = false;  // envoyée, en ligne non relue
     int access = 0;        // lecture hors du projet à trancher : son numéro (convId vide)
 };
 
@@ -73,10 +75,15 @@ struct PendingSource {  // les demandes d'une conversation
 // Publication d'un projet à montrer dans la liste (`what` : publishListText).
 struct PendingPublish {
     std::string orch, who, what;
+    claude::PublishState state = claude::PublishState::Pending;
+    bool unconfirmed = false;
 };
 std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversations,
                                       const std::vector<PendingChef>& chefs,
                                       const std::vector<PendingPublish>& publications = {});
+
+// Titre court d'une demande, à droite de sa ligne (« Publication échouée », « Question »…).
+std::string requestTitle(const DashRequest& r);
 
 // La notification (texte affiché) annonce-t-elle déjà cette demande ? Elle n'est alors pas répétée dans la page.
 bool announces(const std::string& text, const DashRequest& r);

@@ -82,6 +82,14 @@ un nouvel agent n'est JAMAIS créé sans l'accord de l'humain : `pendingAgents` 
 
 super agents (`src/claude/SuperAgents.cpp`, `OrchestratorSettings::superAgents` = `SuperAgentDef{name, team}`) : une délégation à un super agent devient une MISSION (`OrchTask::mission`, pas de place dans maxParallel, pas de worktree, outils du cerveau via `SendOptions::coordinator`) ; son tour est lu par `collectMission` (ses @@DELEGUER → sous-tâches `parent`/`forParent`, ajoutées après le parcours via `spawned_` ; @@TERMINE ou @@HUMAIN = fin de mission), `pumpMissions` lui envoie les comptes rendus de sa sous-équipe (au fil de l'eau seulement si un membre n'a aucune tâche, ni en cours ni en file) (exclus de ceux du cerveau : `markReported`/`progressSection` sautent `forParent`), `releaseEndedMissions` rend au cerveau les sous-tâches d'une mission finie ou interrompue ; plafond `superMaxRounds`. Proposés par `@@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b` (même accord que les agents : `NewAgent::super`), définis aussi par le Designer (`DesignAgent::leads` → `applyDesign`) ou dans Exécution › Super agents.
 
+- `apres=` (`linkAfter`, commun avec `delegate`) : dans les délégations d'un chef d'équipe, il ne vise que les
+  sous-tâches de la même mission ; la suite part si la tâche attendue réussit, sinon elle est annulée. Un simple relais
+  ne réveille pas le chef d'équipe (`chainedFollowUp`). `ressource=`, `fichiers=` et `tests=` suivent la sous-tâche.
+- Messages automatiques au chef d'équipe : même fin que ceux du cerveau (`liveNotes` : consignes permanentes au départ,
+  à la reprise, sur une conversation neuve et après un changement, heure, « ne pas déranger »), jointe à l'envoi et
+  hors de `superMsg` ; `OrchTask::rulesTold` retient les consignes reçues. Les consignes fixes (`superProtocol`) n'en
+  contiennent rien (cache). Sa question remonte toujours à l'orchestrateur.
+
 ### Journal des frictions
 
 `src/claude/Friction.{h,cpp}` (2026-12-23) : ce qui gêne l'orchestration, sans appel à un modèle. Une ligne JSON par
@@ -145,7 +153,7 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   « Voir » de « À vous » et le tableau de bord. Règles pures et testées dans `app/DashModel` (`publishChoices`,
   `publishAllowed`, `publishListed`). Un accord porte sur l'empreinte affichée (`publishStamp`) : si elle change, les
   boutons restent inertes un instant et la carte le dit. Aucun accord depuis la ligne « À vous » elle-même ; avec une
-  alerte, « Publier quand même » demande une seconde confirmation. `--panel publier:<cas>` : demandes inventées (`ci` : tests en ligne en échec ; `nonconfirme` : relecture impossible).
+  alerte, « Publier quand même » demande une seconde confirmation. `--panel publier:<cas>` : demandes inventées (`ci` : tests en ligne en échec ; `nonconfirme` : relecture impossible ; `tableau-echec` : envoi refusé, au tableau de bord). Titre d'une ligne : `requestTitle`, selon l'état. Carte `@@ACCES` dans la discussion : `--panel acces-discussion`.
 - Après « distant en avance » ou « la branche a changé », l'accord est retiré : « Réessayer » refait la demande.
 - Dépôt réglé : le « compte/dépôt » cité dans les consignes et les règles du cerveau est figé au démarrage (et relu si le
   réglage change) pour ne pas réécrire le cache ; il suit aussi un worktree (`gitdir:` puis `commondir`).

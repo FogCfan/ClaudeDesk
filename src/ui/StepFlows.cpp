@@ -76,7 +76,7 @@ void App::drawStepAnswer(std::string& keys) {
                 if (q.requestId == r.requestId) oc = o.get(), p = &q;
 
     if (r.publish) {
-        step::title(fontBold, "Publication à valider");
+        step::title(fontBold, requestTitle(r).c_str());
         step::paragraph(r.what);
         const int n = step::drawChoices({{1, "Ouvrir la page"}, {2, "Plus tard"}}, st.focus);
         if (armed && n == 1) leaveStepPage(2), orchShow(r.orch, false);

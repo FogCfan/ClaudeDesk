@@ -230,7 +230,8 @@ std::vector<DashRequest> App::dashRequests() {
     std::vector<PendingPublish> publications;
     for (auto& s : orchList())
         if (const claude::Orchestrator* e = orchEngine(s.id); e && publishListedFor(s.id, *e))
-            publications.push_back({s.id, s.name, publishListText(e->publishRequest())});
+            publications.push_back({s.id, s.name, publishListText(e->publishRequest()), e->publishRequest().state,
+                                    e->publishRequest().unconfirmed});
     std::vector<DashRequest> list = listRequests(sources, chefs, publications);
     for (auto& s : orchList())
         if (const claude::Orchestrator* e = orchEngine(s.id))

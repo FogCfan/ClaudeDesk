@@ -1328,6 +1328,21 @@ bool App::drawBrainEntry(OpenConversation& oc, int i, float width) {
                 ui::renderMarkdown(cache.segBlocks[k], md, expandKey + 68 + (int)k);
             }
             card.end();
+        } else if (sg.kind == claude::TextSegment::Access) {
+            const claude::AccessAsk ask = claude::parseAccessAsk(sg.header + "\n" + sg.body);
+            ImGui::Dummy(ImVec2(0, 2));
+            Card card(width - 8, ImVec4(pal.link.x, pal.link.y, pal.link.z, 0.06f), true, pal.link);
+            ImGui::PushFont(fontBold, 0.0f);
+            ImGui::TextColored(pal.link, "Accès en lecture demandé");
+            ImGui::PopFont();
+            {
+                RightMargin rm(card.pad);
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextUnformatted(ask.path.c_str());
+                if (!ask.reason.empty()) ImGui::TextColored(pal.dim, "%s", ask.reason.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            card.end();
         } else if (sg.kind == claude::TextSegment::Wait) {
             ImGui::Dummy(ImVec2(0, 2));
             ImGui::TextColored(pal.dim, "⏳ Attend les comptes rendus des agents encore au travail");

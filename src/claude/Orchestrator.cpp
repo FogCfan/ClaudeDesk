@@ -1450,6 +1450,7 @@ std::vector<TextSegment> splitDirectiveSegments(const std::string& text) {
             else if (util::startsWith(k, "@@attendre")) kind = TextSegment::Wait;
             else if (util::startsWith(k, "@@pause")) kind = TextSegment::Pause;
             else if (util::startsWith(k, "@@consigne")) kind = TextSegment::Standing;
+            else if (util::startsWith(k, "@@acces")) kind = TextSegment::Access;
             if (kind != TextSegment::Text) {
                 flush();
                 cur.kind = kind;
@@ -4834,6 +4835,23 @@ bool Orchestrator::start(OrchestratorHost& h) {
     return sendBrain(h, first);
 }
 
+// `told` : consignes déjà reçues par ce destinataire ; `due` : à redire (départ, reprise, conversation neuve).
+std::string Orchestrator::liveNotes(int64_t now, const std::string& told, bool due) const {
+    const std::string rules = util::trim(settings.standingRules);
+    std::string out;
+    if (!rules.empty() && (due || rules != told))
+        out += "\n\n# Consignes permanentes de l'utilisateur\n" +
+               std::string(!told.empty() && rules != told ? "Cette liste remplace la précédente.\n" : "") + rules;
+    else if (rules.empty() && !told.empty())
+        out += "\n\n# Consignes permanentes de l'utilisateur\nElles sont levées : ne les applique plus.";
+    out += "\n\n" + clockLine(now);
+    if (quiet(now))
+        out += "\n\nL'utilisateur ne veut pas être dérangé jusqu'à " + hourLabel(settings.quietUntil) +
+               " : ne pose pas de question, tranche avec l'option prudente et réversible et note ton choix pour le "
+               "bilan ; ce qui est irréversible ou externe attend.";
+    return out;
+}
+
 bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     std::string msg = access.takeReplies();
     msg += (msg.empty() || body.empty() ? "" : "\n") + body;
@@ -4917,17 +4935,7 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     brainHumanNotified_ = false;
     // Joints à l'envoi seulement, hors du message gardé : renvoyé plus tard, il reçoit l'heure et les consignes du moment.
     const std::string rules = util::trim(settings.standingRules);
-    std::string wire = text;
-    if (!rules.empty() && (rulesDue_ || refreshed || st.turns == 0 || rules != rulesTold_))
-        wire += "\n\n# Consignes permanentes de l'utilisateur\n" +
-                std::string(!rulesTold_.empty() && rules != rulesTold_ ? "Cette liste remplace la précédente.\n" : "") + rules;
-    else if (rules.empty() && !rulesTold_.empty())
-        wire += "\n\n# Consignes permanentes de l'utilisateur\nElles sont levées : ne les applique plus.";
-    wire += "\n\n" + clockLine(h.now());
-    if (quiet(h.now()))
-        wire += "\n\nL'utilisateur ne veut pas être dérangé jusqu'à " + hourLabel(settings.quietUntil) +
-                " : ne pose pas de question, tranche avec l'option prudente et réversible et note ton choix pour le "
-                "bilan ; ce qui est irréversible ou externe attend.";
+    const std::string wire = text + liveNotes(h.now(), rulesTold_, rulesDue_ || refreshed || st.turns == 0);
     if (!sendTo(h, brainConvId, wire, opt)) {
         pauseFrom(OrchState::Thinking, "envoi impossible à l'orchestrateur (Claude Code introuvable ?)", &h);
         return false;
@@ -6356,25 +6364,10 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         OrchTask t = taskFrom(del, cycle);
         t.id = ++taskSeq_;
         int idx = matchAgent(del.agent, names);
-        // Suite conditionnelle : la dernière tâche de l'agent nommé (en cours, en file, ou finie mais pas encore
-        // rapportée). Rien de tel : la tâche part normalement.
-        if (!del.after.empty()) {
-            int a = matchAgent(del.after, names);
-            const OrchTask* dep = nullptr;
-            if (a >= 0)
-                for (auto& o : tasks)
-                    if (o.agent == names[a] && !(o.done && o.reported) && (!dep || o.id > dep->id)) dep = &o;
-            if (a < 0)
-                refuseDirective(h, "apres=", "agent inconnu",
-                                "`apres=" + del.after + "` : agent inconnu, la tâche de " +
-                                    (idx >= 0 ? names[idx] : del.agent) + " part sans attendre.");
-            else if (!dep)
-                refuseDirective(h, "apres=", "aucune tâche à attendre",
-                                "`apres=" + del.after + "` : " + names[a] +
-                                    " n'avait aucune tâche en cours, la suite part sans attendre.");
-            else
-                t.afterId = dep->id;
-        }
+        if (!del.after.empty())
+            linkAfter(t, del.after, names, idx >= 0 ? names[idx] : del.agent,
+                      [](const OrchTask&) { return true; },
+                      [&](const char* why, const std::string& note) { refuseDirective(h, "apres=", why, note); });
         if (!del.branch.empty() && (!validTaskBranch(del.branch) || del.branch == integ.target)) {
             t.agent = idx >= 0 ? names[idx] : del.agent;
             t.done = t.failed = true;
@@ -6424,6 +6417,24 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
     }
     addLog(&h, "Étape " + std::to_string(cycle) + " : " + std::to_string(valid) + " tâche(s) confiée(s).", true);
     dispatch(h);
+}
+
+// Suite conditionnelle : la dernière tâche de l'agent nommé (en cours, en file, ou finie mais pas encore rapportée),
+// parmi celles que `eligible` retient. Rien de tel : la tâche part normalement.
+void Orchestrator::linkAfter(OrchTask& t, const std::string& after, const std::vector<std::string>& names,
+                             const std::string& who, const std::function<bool(const OrchTask&)>& eligible,
+                             const std::function<void(const char*, const std::string&)>& refuse) const {
+    const int a = matchAgent(after, names);
+    if (a < 0)
+        return refuse("agent inconnu", "`apres=" + after + "` : agent inconnu, la tâche de " + who + " part sans attendre.");
+    const OrchTask* dep = nullptr;
+    for (const std::vector<OrchTask>* list : {&tasks, &spawned_})
+        for (const OrchTask& o : *list)
+            if (o.agent == names[a] && !(o.done && o.reported) && eligible(o) && (!dep || o.id > dep->id)) dep = &o;
+    if (!dep)
+        return refuse("aucune tâche à attendre",
+                      "`apres=" + after + "` : " + names[a] + " n'avait aucune tâche en cours, la suite part sans attendre.");
+    t.afterId = dep->id;
 }
 
 void Orchestrator::dispatch(OrchestratorHost& h) {
@@ -6704,12 +6715,14 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             t.effort = effort;
             opt = superSendOptions(t, h.projectDir());
         }
-        if (!sendTo(h, id, msg, opt)) {
+        const std::string notes = t.mission ? liveNotes(h.now(), t.rulesTold, true) : std::string();
+        if (!sendTo(h, id, msg + notes, opt)) {
             t.done = t.failed = true;
             t.report = "Envoi impossible (Claude Code introuvable ?).";
             addLog(&h, t.agent + " : envoi impossible.", true);
             continue;
         }
+        if (t.mission) t.rulesTold = util::trim(settings.standingRules);
         t.sent = true;
         t.isolated = !cwd.empty();
         t.sentAt = h.now();
@@ -7949,6 +7962,7 @@ json Orchestrator::toJson() const {
                       {"reserve", t.reserve}, {"reportFile", t.reportFile}, {"id", t.id}});
         if (!t.resources.empty()) jt.back()["resources"] = t.resources;
         if (t.afterId) jt.back().update({{"after", t.after}, {"afterId", t.afterId}});
+        if (!t.rulesTold.empty()) jt.back()["rulesTold"] = t.rulesTold;
         if (t.retries) jt.back()["retries"] = t.retries;
         if (t.traceFix) jt.back()["traceFix"] = true;
         if (t.retouching) jt.back()["retouching"] = true;
@@ -8359,6 +8373,7 @@ void Orchestrator::fromJson(const json& j) {
             if (r.is_string()) t.resources.push_back(r.get<std::string>());
         t.after = jt.value("after", "");
         t.afterId = jt.value("afterId", 0);
+        t.rulesTold = jt.value("rulesTold", std::string());
         t.retries = jt.value("retries", 0);
         t.traceFix = jt.value("traceFix", false);
         t.retouching = jt.value("retouching", false);

@@ -526,6 +526,32 @@ TEST_CASE("curseurs : la place de la valeur ne dépend pas des chiffres, la larg
     CHECK_FALSE(ui::sliderValueFits(60.0f, 80.0f, 6.0f, 30.0f));  // la valeur passe alors sous la barre
 }
 
+TEST_CASE("tableau de bord : le titre d'une publication suit son état") {
+    using S = claude::PublishState;
+    app::DashRequest r;
+    r.publish = true;
+    CHECK(app::requestTitle(r) == "Publication à valider");
+    r.publishState = S::Failed;
+    CHECK(app::requestTitle(r) == "Publication échouée");
+    r.publishState = S::Published;
+    CHECK(app::requestTitle(r) == "Publication faite");
+    r.publishState = S::Published;
+    r.publishUnconfirmed = true;
+    CHECK(app::requestTitle(r) == "Publication non confirmée");
+    const auto sent = app::listRequests({}, {}, {{"/b", "Boutique", "publié", S::Published, true}});
+    CHECK(app::requestTitle(sent.at(0)) == "Publication non confirmée");
+    claude::PublishRequest p;
+    p.state = S::Published;
+    p.unconfirmed = true;
+    CHECK(app::publishListText(p) == "envoyée, non confirmée");
+    r.publishUnconfirmed = false;
+    r.publishState = S::Sending;
+    CHECK(app::requestTitle(r) == "Publication en cours");
+    const auto list = app::listRequests({}, {}, {{"/b", "Boutique", "publication en échec", S::Failed}});
+    REQUIRE(list.size() == 1);
+    CHECK(app::requestTitle(list[0]) == "Publication échouée");
+}
+
 TEST_CASE("notification : reconnaît la demande déjà affichée dans la page") {
     using app::DashRequest;
     DashRequest agent;  // autorisation d'un agent du projet

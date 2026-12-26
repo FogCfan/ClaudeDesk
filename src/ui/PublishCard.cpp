@@ -306,7 +306,7 @@ void App::demoPublish(const std::string& cas) {
         if (!loadOrchestrator(project)) return;
         claude::OrchRun& run = *shownRun();
         run.engaged = true;
-        const bool secret = cas == "secret", failed = cas == "connexion", ci = cas == "ci",
+        const bool secret = cas == "secret", failed = cas == "connexion" || cas == "tableau-echec", ci = cas == "ci",
                    unread = cas == "nonconfirme", done = cas == "publie" || ci || unread;
         json request = {
             {"state", (int)(failed ? claude::PublishState::Failed : done ? claude::PublishState::Published
@@ -333,8 +333,8 @@ void App::demoPublish(const std::string& cas) {
             {"failure", (int)(failed ? claude::PublishFailure::Auth : claude::PublishFailure::None)},
             {"unconfirmed", unread},
             {"message", unread ? "Envoyée, non confirmée : la version en ligne sera relue dans un moment."
-                        : cas == "connexion" ? claude::publishFailureText(claude::PublishFailure::Auth) : ""},
-            {"detail", cas == "connexion" ? "fatal: could not read Username for 'https://github.com'" : ""},
+                        : failed ? claude::publishFailureText(claude::PublishFailure::Auth) : ""},
+            {"detail", failed ? "fatal: could not read Username for 'https://github.com'" : ""},
             {"at", util::nowUnix()}};
         if (ci)
             request["ci"] = {{"state", (int)claude::CiState::Failure}, {"sha", request["sha"]}, {"repo", "exemple/boutique"},
@@ -348,7 +348,7 @@ void App::demoPublish(const std::string& cas) {
         if (i == 0) shown = run.project;
     }
     showOrchestrator(shown);
-    page_ = cas == "tableau" ? 1 : cas == "a-vous" ? 0 : 2;
+    page_ = cas == "tableau" || cas == "tableau-echec" ? 1 : cas == "a-vous" ? 0 : 2;
     orchListFrame_ = 0;  // la synthèse de cette image date d'avant ces projets
     if (cas == "a-vous")
         if (const auto all = barRequests(); !all.empty()) barKey_ = barDrawer_ = all.front().key;

@@ -115,6 +115,24 @@ int App::run(int argc, char** argv) {
                      "| Exigence | Cible | Valeur |\n|---|---|---|\n| REQ-003 | ≤ 1 000 ms | 320 ms |\n| REQ-006 | ≥ 1 img/s | 5,4 img/s |";
             s.entries.push_back(a);
         }
+    if (optPanel_ == "acces-discussion") {  // demande de lecture écrite dans la discussion de l'orchestrateur
+        ws::Folder* project = workspace_.createProject("Boutique en ligne", optCwd_);
+        if (OpenConversation* oc = project && loadOrchestrator(project) ? newConversation(nullptr, optCwd_) : nullptr) {
+            orch_->brainConvId = oc->session->localId;
+            orch_->state = claude::OrchState::WaitingHuman;  // attend l'utilisateur : rien n'est envoyé à claude
+            orch_->humanQuestion = "Puis-je lire ce rapport ?";
+            orch_->cycle = 2;
+            shownRun()->engaged = true;
+            oc->session->title = "Orchestrateur";
+            claude::Entry a;
+            a.kind = claude::EntryKind::Assistant;
+            a.time = util::nowUnix();
+            a.text = "Il me manque le rapport d'audit pour découper la suite.\n\n"
+                     "@@ACCES /Users/exemple/Documents/rapports/audit.md\nLire les points relevés sur le paiement.\n@@FIN";
+            oc->session->entries.push_back(a);
+            openOrchestratorPage(true);
+        }
+    }
     if (optPanel_.rfind("artefacts", 0) == 0) setupArtifactTest();
     if (optPanel_.rfind("dictee", 0) == 0) {  // --panel dictee[:accueil|:designer] : dictée simulée, micro jamais ouvert
         ui::simulateDictation("Ceci est un texte dicté, avec des accents : été, où, ça.", optPanel_ != "dictee");

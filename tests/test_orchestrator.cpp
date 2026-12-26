@@ -5013,6 +5013,64 @@ TEST_CASE("super agents : une mission ne prend pas de place, sa sous-équipe si"
     CHECK(h.convs["conv:01 Modèle"].received.size() == 1);
 }
 
+// Mission lancée, le chef d'équipe répond `reply`.
+static void pilotAnswers(FakeHost& h, Orchestrator& o, const std::string& reply) {
+    withPilot(h, o);
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:10 Pilote", reply);
+    o.tick(h);
+    o.tick(h);
+}
+
+TEST_CASE("super agents : apres= enchaîne la sous-équipe sans réveiller le chef d'équipe") {
+    FakeHost h;
+    Orchestrator o;
+    pilotAnswers(h, o, "@@DELEGUER 01\nPrépare.\n@@FIN\n@@DELEGUER 02 | apres=01\nMesure.\n@@FIN");
+    CHECK(h.convs.count("conv:02 Build") == 0);  // attend la fin de 01
+    h.answer("conv:01 Modèle", "**Fait** : préparé\n**Vérifié** : `make` → 0 erreur");
+    o.tick(h);
+    o.tick(h);
+    CHECK(h.convs["conv:02 Build"].received.size() == 1);
+    CHECK(h.convs["conv:10 Pilote"].received.size() == 1);  // simple relais
+    h.answer("conv:02 Build", "**Fait** : mesuré\n**Vérifié** : 12 tests verts");
+    o.tick(h);
+    REQUIRE(h.convs["conv:10 Pilote"].received.size() == 2);
+    const std::string rep = h.convs["conv:10 Pilote"].received[1];
+    CHECK(rep.find("## 01 Modèle") != std::string::npos);
+    CHECK(rep.find("## 02 Build") != std::string::npos);
+}
+
+TEST_CASE("super agents : apres= annulé si la tâche attendue échoue ou est interrompue") {
+    FakeHost h;
+    Orchestrator o;
+    pilotAnswers(h, o, "@@DELEGUER 01\nPrépare.\n@@FIN\n@@DELEGUER 02 | apres=01\nMesure.\n@@FIN");
+    SUBCASE("échec") { h.convs["conv:01 Modèle"].st.busy = false; }  // processus arrêté sans finir son tour
+    SUBCASE("interruption") { REQUIRE(o.interruptAgent(h, "01 Modèle", "inutile", false).empty()); }
+    for (int i = 0; i < 4; ++i) o.tick(h);
+    if (h.convs["conv:01 Modèle"].st.busy) h.answer("conv:01 Modèle", "**Fait** : arrêté.");
+    o.tick(h);
+    o.tick(h);
+    CHECK(h.convs.count("conv:02 Build") == 0);
+    REQUIRE(h.convs["conv:10 Pilote"].received.size() >= 2);
+    CHECK(h.convs["conv:10 Pilote"].received.back().find("Non lancée") != std::string::npos);
+    CHECK(h.convs["brain"].received.size() == 1);
+}
+
+TEST_CASE("super agents : ressource=, fichiers= et tests= suivent la sous-tâche") {
+    FakeHost h;
+    Orchestrator o;
+    pilotAnswers(h, o, "@@DELEGUER 01 | ressource=carte fichiers=src/a/** tests=make\na\n@@FIN\n"
+                       "@@DELEGUER 02 | ressource=carte\nb\n@@FIN");
+    CHECK(h.convs.count("conv:02 Build") == 0);
+    REQUIRE(o.tasks.size() == 3);
+    CHECK(o.tasks[1].resources == std::vector<std::string>{"carte"});
+    CHECK(o.tasks[1].reserve == std::vector<std::string>{"src/a/**"});
+    CHECK(o.tasks[1].tests == "make");
+    CHECK(o.tasks[2].waitReason.find("carte") != std::string::npos);
+}
+
 TEST_CASE("super agents : rechargement en pleine mission") {
     FakeHost h;
     Orchestrator o;
@@ -5146,6 +5204,15 @@ TEST_CASE("super agents : désactivés par l'humain, et nettoyés quand un thèm
 }
 
 // --- Retours de l'audit d'AIDGE (176 cycles) ----------------------------------------------------------------------
+
+TEST_CASE("@@ACCES a son propre segment d'affichage, sans directive brute") {
+    const auto segs = splitDirectiveSegments("Bonjour.\n@@ACCES /tmp/x\nRaison.\n@@FIN\nSuite.");
+    REQUIRE(segs.size() == 3);
+    CHECK(segs[1].kind == TextSegment::Access);
+    CHECK(segs[1].header == "/tmp/x");
+    CHECK(segs[1].body == "Raison.");
+    for (auto& s : segs) CHECK(s.body.find("@@") == std::string::npos);
+}
 
 TEST_CASE("audit : apres=, ressource= et @@CERVEAU sont lus") {
     Directives d = parseDirectives(
@@ -6834,6 +6901,61 @@ TEST_CASE("ne pas déranger : prochaine occurrence de l'heure choisie") {
     CHECK(nextTimeOfDay(now, 23, 45) == localStamp(2026, 12, 26, 23, 45));
     CHECK(nextTimeOfDay(now, 23, 30) == localStamp(2026, 12, 27, 23, 30));
     CHECK(hourLabel(localStamp(2026, 12, 27, 8, 0)) == "08 h 00");
+}
+
+TEST_CASE("chef d'équipe : heure et consignes au départ, une fois après un changement, sur une conversation neuve") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    h.agentList.push_back({"10 Pilote", "coordonne"});
+    o.settings.objective = "x";
+    o.settings.superAgents = {{"10 Pilote", {"01 Modèle", "02 Build"}}};
+    o.settings.standingRules = "Pas de calcul avant 19 h.";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    auto& got = h.convs["conv:10 Pilote"].received;
+    REQUIRE(got.size() == 1);
+    CHECK(has(got[0], clockLine(h.now())));
+    CHECK(has(got[0], std::string(kRulesTitle)));
+    CHECK(has(got[0], "Pas de calcul avant 19 h."));
+    auto round = [&] {
+        const size_t n = got.size();
+        h.answer("conv:10 Pilote", "@@DELEGUER 01\nA\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "**Fait** : A");
+        o.tick(h);
+        REQUIRE(got.size() == n + 1);
+        CHECK(has(got.back(), clockLine(h.now())));
+    };
+    round();
+    CHECK_FALSE(has(got.back(), std::string(kRulesTitle)));
+    o.settings.standingRules = "Pas de calcul avant 20 h.";
+    round();
+    CHECK(has(got.back(), "Pas de calcul avant 20 h."));
+    round();
+    CHECK_FALSE(has(got.back(), std::string(kRulesTitle)));
+    // La mission survit au rechargement : les consignes déjà données sont connues.
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.toJson()["tasks"] == o.toJson()["tasks"]);
+}
+
+TEST_CASE("chef d'équipe : « ne pas déranger » rappelé, sa question va toujours à l'orchestrateur") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    h.agentList.push_back({"10 Pilote", "coordonne"});
+    o.settings.superAgents = {{"10 Pilote", {"01 Modèle", "02 Build"}}};
+    startQuiet(h, o);
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    auto& got = h.convs["conv:10 Pilote"].received;
+    REQUIRE(got.size() == 1);
+    CHECK(has(got[0], "ne veut pas être dérangé jusqu'à 08 h 00"));
+    h.answer("conv:10 Pilote", "@@HUMAIN\nQuel format ?\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    CHECK(o.humanQuestion.empty());
+    CHECK(has(h.convs["brain"].received.back(), "Quel format ?"));
 }
 
 TEST_CASE("ne pas déranger : réglage enregistré puis relu, vide par défaut") {

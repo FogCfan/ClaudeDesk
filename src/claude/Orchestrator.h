@@ -205,7 +205,7 @@ bool pathPatternsOverlap(const std::string& a, const std::string& b);
 
 // Découpe une réponse du cerveau pour l'affichage : texte libre et blocs de directives.
 struct TextSegment {
-    enum Kind { Text, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask, Job, Standing } kind = Text;
+    enum Kind { Text, Delegate, Human, Done, Wait, Pause, NewAgent, LocalTask, Job, Standing, Access } kind = Text;
     std::string header;  // après le mot-clé (« 02 Build | modele=… »)
     std::string body;
 };
@@ -829,6 +829,7 @@ struct OrchTask {
     int id = 0;                 // numéro unique dans l'orchestration (suites conditionnelles)
     std::string after;          // `apres=<agent>` tel qu'écrit par le cerveau
     int afterId = 0;            // tâche dont elle dépend (0 = aucune, ou déjà résolue)
+    std::string rulesTold;      // mission : consignes permanentes telles que le chef d'équipe les a reçues
     int retries = 0;            // relances automatiques pour compte rendu vide
     bool traceFix = false;      // renvoyée une fois à l'agent pour retirer des traces de pilotage
     std::vector<std::string> traces;  // traces de pilotage trouvées dans ce qu'elle a ajouté (produit propre)
@@ -1134,6 +1135,11 @@ public:
 
 private:
     bool sendBrain(OrchestratorHost& h, const std::string& text);
+    // Fin de tout message automatique (cerveau, chef d'équipe) : consignes permanentes, heure, « ne pas déranger ».
+    std::string liveNotes(int64_t now, const std::string& told, bool due) const;
+    void linkAfter(OrchTask& t, const std::string& after, const std::vector<std::string>& names, const std::string& who,
+                   const std::function<bool(const OrchTask&)>& eligible,
+                   const std::function<void(const char*, const std::string&)>& refuse) const;  // `apres=`
     void handleBrainAnswer(OrchestratorHost& h, const std::string& text);
     void absorbAccess(OrchestratorHost& h, const Directives& d);      // @@ACCES
     void tickQuiet(OrchestratorHost& h);                              // fin de « ne pas déranger »

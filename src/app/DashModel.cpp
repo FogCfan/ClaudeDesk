@@ -239,9 +239,23 @@ std::vector<DashRequest> listRequests(const std::vector<PendingSource>& conversa
         r.what = p.what;
         r.orch = p.orch;
         r.publish = true;
+        r.publishState = p.state;
+        r.publishUnconfirmed = p.unconfirmed;
         out.push_back(std::move(r));
     }
     return out;
+}
+
+std::string requestTitle(const DashRequest& r) {
+    using S = claude::PublishState;
+    if (!r.publish) return r.access ? "Accès en lecture" : r.question ? "Question" : "Autorisation";
+    switch (r.publishState) {
+        case S::Failed: return "Publication échouée";
+        case S::Published: return r.publishUnconfirmed ? "Publication non confirmée" : "Publication faite";
+        case S::Checking:
+        case S::Sending: return "Publication en cours";
+        default: return "Publication à valider";
+    }
 }
 
 std::vector<PublishChoice> publishChoices(const claude::PublishRequest& p, bool ghFound) {
@@ -300,7 +314,7 @@ std::string publishListText(const claude::PublishRequest& p) {
     switch (p.state) {
         case S::Checking: return "publication : contrôle en cours";
         case S::Sending: return "publication : envoi en cours";
-        case S::Published: return "publié";
+        case S::Published: return p.unconfirmed ? "envoyée, non confirmée" : "publié";
         case S::Failed: return "publication en échec";
         case S::Pending:
             if (!p.blocked.empty()) return "publication en attente de votre branche";

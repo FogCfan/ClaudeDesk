@@ -176,6 +176,7 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
     }
     if (st.busy) return false;
     std::string msg = text;
+    bool fresh = false;
     // Conversation trop chargée ou froide : il repart d'une conversation neuve, qui doit réapprendre sa mission.
     if (std::string why = rotationReasonFor(st, m.convId, h.now(), effectiveModel(m.model), m.effort); !why.empty()) {
         std::string nid = h.rotate(m.agent, m.convId);
@@ -183,6 +184,7 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
         addLog(&h, "↻ " + m.agent + " (chef d'équipe) : contexte allégé (résumé + nouvelle conversation) — " + why + ".");
         agentConv[m.agent] = m.convId = nid;
         st = h.status(nid);
+        fresh = true;
         msg = "_(Contexte allégé : ta conversation précédente a été résumée ; son récap figure dans ton contexte. Ta "
               "mission continue.)_\n\n" + missionMessage(h, m) + "\n\n---\n\n" + text;
     }
@@ -190,13 +192,15 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
         msg += "\n\n**Remarques de ClaudeDesk**\n" + m.superNote;
         m.superNote.clear();
     }
-    if (!sendTo(h, m.convId, msg, superSendOptions(m, h.projectDir()))) {
+    const std::string notes = liveNotes(h.now(), m.rulesTold, fresh);
+    if (!sendTo(h, m.convId, msg + notes, superSendOptions(m, h.projectDir()))) {
         endMission(h, m, "Envoi impossible au super agent (Claude Code introuvable ?).", true);
         return true;
     }
     m.turnsAtSend = st.turns;
     m.interruptsAtSend = h.status(m.convId).interrupts;
     m.superMsg = msg;
+    m.rulesTold = util::trim(settings.standingRules);
     m.awaiting = false;
     lastActiveAt_ = (double)h.now();
     changed = true;
@@ -270,6 +274,7 @@ void Orchestrator::collectMission(OrchestratorHost& h, OrchTask& m, const Partic
     int created = 0;
     for (auto& del : d.delegations) {
         OrchTask t = taskFrom(del, cycle);
+        t.id = ++taskSeq_;
         t.parent = m.agent;
         t.forParent = true;
         int idx = matchAgent(del.agent, team);
@@ -293,6 +298,14 @@ void Orchestrator::collectMission(OrchestratorHost& h, OrchTask& m, const Partic
             t.agent = team[idx];
             ++m.subTasks;
         }
+        // `apres=` ne vise que les sous-tâches de cette mission.
+        if (!t.done && !del.after.empty())
+            linkAfter(t, del.after, team, t.agent,
+                      [&](const OrchTask& o) { return o.forParent && o.parent == m.agent; },
+                      [&](const char* why, const std::string& note) {
+                          friction(h, "directive", m.agent, "apres=", why, note);
+                          m.superNote += "- " + note + "\n";
+                      });
         if (!t.done) addLog(&h, "↳ " + m.agent + " → " + t.agent + " : " + util::firstLine(taskSummary(t.task), 100));
         spawned_.push_back(std::move(t));
         ++created;
@@ -395,7 +408,7 @@ void Orchestrator::pumpMissions(OrchestratorHost& h) {
         for (auto& t : tasks) {
             if (t.forParent && t.parent == m.agent) {
                 if (!t.done) inflight = true;
-                else if (!t.reported) fresh = true;
+                else if (!t.reported && !chainedFollowUp(t)) fresh = true;  // un simple relais ne le réveille pas
             }
             if (t.done || t.mission) continue;
             busy.push_back(t.agent);

@@ -99,9 +99,7 @@ void App::drawDashboard(bool detached) {
             it.project = i >= 0 ? projectOf(folderOf(*open_[i])) : r.orch;
             it.title = r.who;
             it.detail = firstLine(r.what);
-            it.side = std::string(r.publish ? "Publication à valider" : r.access ? "Accès en lecture" : r.question ? "Question"
-                                                                                       : "Autorisation") +
-                      " · " + waited(dashQueue_.since(r.key));
+            it.side = requestTitle(r) + " · " + waited(dashQueue_.since(r.key));
             it.icon = r.question ? "?" : "⚠";
             it.tone = 2;
             pending.push_back(std::move(it));
