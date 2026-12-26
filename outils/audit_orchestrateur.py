@@ -45,7 +45,8 @@ def find():
 MESURE = re.compile(r"^<!-- mesure (\{.*\}) -->\s*$", re.M)
 TETE = 5  # la mesure suit le titre ; plus bas, ce n'est qu'une citation dans le texte
 TITRE = re.compile(r"^# (.+?) — cycle (\d+)", re.M)
-NOM = re.compile(r"^c(\d+)-\d+-.+-(\d+)\.md$")  # c<cycle>-<rang>-<rôle>-<date Unix>.md
+# [o<départ>-]c<cycle>-<rang>-<rôle>-<date Unix>.md
+NOM = re.compile(r"^(?:o\d+-)?c(\d+)-\d+-.+-(\d+)\.md$")
 
 
 def comptes(dossier):

@@ -770,14 +770,17 @@ void Integrator::runCollect(Op& op, const CommandResult* r) {
                 op.step = 2, r = nullptr;
                 continue;
             case 2: {
-                if (!r) return startGit(op, l.dir, {"diff", "--cached", "--name-only"});
+                if (!r) return startGit(op, l.dir, {"diff", "--cached", "--name-only", "-z"});  // noms bruts, accents compris
                 size_t n = 0;
                 std::vector<std::string> names;
-                for (auto& line : util::splitLines(r->output))
-                    if (!util::trim(line).empty()) {
+                for (size_t at = 0, end; at < r->output.size(); at = end + 1) {
+                    end = std::min(r->output.find('\0', at), r->output.size());
+                    const std::string name = r->output.substr(at, end - at);
+                    if (!util::trim(name).empty()) {
                         ++n;
-                        names.push_back(util::trim(line));
+                        names.push_back(name);
                     }
+                }
                 // Chemins rapportés au dossier du projet (sous-dossier du dépôt compris), comme les fichiers réservés.
                 std::string sub = relativeIn(projectDir, repoDir);
                 std::replace(sub.begin(), sub.end(), '\\', '/');

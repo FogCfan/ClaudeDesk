@@ -138,7 +138,7 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   Une conclusion n'est dite qu'une fois (`PublishRequest::told`, `PublishCi::told`). Un nouveau démarrage garde ce qui
   n'est pas conclu ou pas dit ; un changement de « Dossier du dépôt » l'abandonne.
 - **Contrôle après l'envoi** : `git ls-remote` relit la branche ; une autre version en ligne = échec. Relecture
-  impossible alors que l'envoi a réussi : « envoyée, non confirmée », relue toutes les 60 s, 5 fois au plus (`tickConfirm`).
+  impossible alors que l'envoi a réussi : « envoyée, non confirmée », relue toutes les 60 s, 5 fois au plus (`tickConfirm`) ; une commande git qui ne démarre pas compte comme un essai.
   Si la branche a avancé, `fetch` (objets seuls, aucune référence déplacée) puis `merge-base --is-ancestor` : la
   version envoyée y est = publiée ; sinon elle reste « non confirmée », jamais « échec » (2026-12-26).
 - **Distant** : celui de la branche courante, sinon `origin`, sinon le premier ; le dépôt cité au cerveau
@@ -202,7 +202,8 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   quelques pour cent ; les moyennes ne portaient que sur la liste des tâches, purgée à chaque délégation.
 - Coûts par « modèle/effort » : `costHistory` (tâches sorties de la liste, 200 par sorte) plus la liste. Fourchette à
   partir de 4 tâches (trois cinquièmes du milieu) et, pour la sorte la plus fréquente, nombre de tâches encore
-  possibles avant la pause automatique.
+  possibles avant la pause automatique. Cette pause, et « Marge faible », suivent le plafond réel (`pauseLimit` :
+  réglage, plafond commun, mode ultra low).
 
 ### Rythme (`pace`, 2026-12-26)
 
@@ -377,10 +378,12 @@ d'accord automatique. Carte commune `ui/AccessCard.cpp` (page Orchestrateur, tab
 - Les agents au travail et les délégations continuent. Les réponses partent groupées, en tête du prochain message
   (`sendBrain`), dès que plus aucune demande n'attend ; rien d'autre à faire : « Attend votre accord de lecture ».
   ⚠ Une réponse **d'office** (chemin introuvable, déjà lisible ou refusé) ne réveille pas le cerveau tant qu'un compte
-  rendu est à venir (`accessDecided_` distingue la décision de l'utilisateur), et respecte budget et étapes.
+  rendu est à venir (`accessDecided_`, enregistré, distingue la décision de l'utilisateur), et respecte budget et étapes.
 - ⚠ **Réponses sans effet** (`handleBrainAnswer`) : aucune tâche recevable, `@@INTERROMPRE` sans objet, `@@POUSSER` sans
   effet, proposition d'agent écartée, accès impossibles sans équipe au travail comptent dans `nudges_` ; à la troisième
   de suite, question à l'utilisateur. Ne remettre ce compteur à zéro que si quelque chose est réellement attendu.
+  Un `@@POUSSER` en cours d'examen ne compte pas ; il compte s'il échoue ou n'a rien à envoyer. Le compte repart de
+  zéro quand la demande attend l'utilisateur, quand l'envoi réussit, et quand l'utilisateur répond ou tranche.
 - ⚠ Le prompt système (`accessPrompt`) est un texte fixe : un accord n'y figure jamais (cache).
 - `--panel orchestrator:acces|dashboard:acces` : deux demandes inventées.
 
@@ -414,7 +417,8 @@ Réservations : `fichiers=a,b/**` dans `@@DELEGUER` (`Delegation::reserve`, `Orc
 motif recoupe celui d'une tâche en cours attend (`reservationConflict`, `pathPatternsOverlap`) ; l'agent est prévenu.
 Écart signalé sous le compte rendu, sans blocage (`outsideReserveNote`) : fichiers modifiés par les outils et, en
 isolation, ceux du commit de l'agent (`committed`), hors `_captures/` et `.claudedesk/`. Arbre partagé : une écriture
-faite par une commande (Bash) n'est pas vue.
+faite par une commande (Bash) n'est pas vue. Un fichier du commit peut aussi être réservé avec le dossier du dépôt
+réglé en tête ; les noms accentués sont lus tels quels (`diff -z`).
 Alerte de concurrence (`concurrentEditsNote`), arbre partagé : seulement les fichiers que la tâche a lus
 (`readsSince` → `fileReadsSince`), modifiés ou réservés ; code modifié ailleurs en une ligne à part ; documents non lus
 tus. Tâche en worktree (`OrchTask::isolated`) : seul un fichier modifié des deux côtés est signalé, comme risque de

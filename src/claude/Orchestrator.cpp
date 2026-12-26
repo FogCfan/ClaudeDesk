@@ -2661,6 +2661,7 @@ void Orchestrator::tickPush(OrchestratorHost& h) {
 
 void Orchestrator::publishFail(OrchestratorHost& h, PublishFailure f, const std::string& detail, const std::string& message) {
     publish_.state = PublishState::Failed;
+    if (publishAsked_) ++nudges_;  // demande du cerveau restée sans effet
     publish_.failure = f;
     publish_.message = message.empty() ? std::string(publishFailureText(f)) : message;
     publish_.detail = maskSecrets(util::truncateUtf8(util::trim(detail), 400));
@@ -2857,6 +2858,7 @@ void Orchestrator::publishReady(OrchestratorHost& h, PublishRequest d) {
     if (d.commitCount == 0 && d.blocked.empty() && !d.createRepo) {
         d.state = PublishState::Published;
         d.message = "Rien de nouveau à publier : le dépôt en ligne est à jour.";
+        if (asked) ++nudges_;
         publish_ = d;
         publishNote_ = d.message;
         publishHold_ = false;
@@ -2878,6 +2880,7 @@ void Orchestrator::publishReady(OrchestratorHost& h, PublishRequest d) {
         return;
     }
     if (same && !asked) return;  // réexamen sans changement
+    if (asked) nudges_ = 0;      // demande valable, devant l'utilisateur
     std::string what = std::to_string(d.commitCount) + " commit(s), branche « " + d.branch + " », " + shortSha;
     if (!d.blocked.empty()) {
         publishNote_ = "La publication (" + what + ") ne peut pas partir encore. " + d.blocked;
@@ -2996,6 +2999,7 @@ void Orchestrator::publishSend(OrchestratorHost& h, PublishRun& run) {
     ciAnnounced_ = false;
 
     p.state = PublishState::Published;
+    nudges_ = 0;
     p.failure = PublishFailure::None;
     p.detail.clear();
     p.unconfirmed = unread;
@@ -3024,6 +3028,7 @@ bool Orchestrator::publishAccept(OrchestratorHost& h) {
 bool Orchestrator::publishAcceptDespiteWarnings(OrchestratorHost& h) {
     if (settings.publish == kPublishNever || !publish_.sendable() || !h.gitRunner()) return false;
     publishCancel(h);
+    nudges_ = 0;  // l'utilisateur a tranché
     publish_.approved = true;
     publish_.overridden = !publish_.warnings.empty();
     publish_.state = PublishState::Sending;
@@ -3040,6 +3045,7 @@ bool Orchestrator::publishRefuse(OrchestratorHost& h) {
     if (publish_.state != PublishState::Pending && publish_.state != PublishState::Failed) return false;
     publishCancel(h);
     publish_.state = PublishState::Refused;
+    nudges_ = 0;
     publish_.approved = false;
     publish_.at = h.now();
     publishNote_ = "L'humain a refusé la publication : ne la redemande pas, sauf après un nouveau travail.";
@@ -3100,40 +3106,46 @@ void Orchestrator::tickConfirm(OrchestratorHost& h) {
     }
     if (!due) return;
     // Trois commandes au plus : relire la branche, puis, si elle a changé, la rapatrier et y chercher la version envoyée.
+    // false : la commande n'a pas démarré, l'essai est perdu (délai et nombre d'essais comme les autres).
     auto run = [&](ConfirmStep step, const std::vector<std::string>& args) {
         std::string error;
         const std::string dir = gitDir(h.projectDir(), error);
-        if (!error.empty()) return;
         confirmStep_ = step;
-        confirmOp_ = r->startWithEnv("git", args, dir, 90, quietGitEnv(false));
+        confirmOp_ = error.empty() ? r->startWithEnv("git", args, dir, 90, quietGitEnv(false)) : -1;
+        return confirmOp_ >= 0;
     };
+    CommandResult res;
+    bool unstarted = false;
     if (confirmOp_ < 0) {
         if (h.now() < confirmNext_ || h.projectDir().empty()) return;
         confirmSha_ = p.sha;
-        run(ConfirmStep::Read, {"ls-remote", "--heads", p.remote, "refs/heads/" + p.remoteBranch});
-        return;
+        if (run(ConfirmStep::Read, {"ls-remote", "--heads", p.remote, "refs/heads/" + p.remoteBranch})) return;
+        unstarted = true;
+    } else {
+        if (!r->poll(confirmOp_, res)) return;
+        confirmOp_ = -1;
     }
-    CommandResult res;
-    if (!r->poll(confirmOp_, res)) return;
-    confirmOp_ = -1;
-    if (confirmStep_ == ConfirmStep::Read && res.ok()) {
+    if (!unstarted && confirmStep_ == ConfirmStep::Read && res.ok()) {
         const std::string online = onlineHead(res.output, p.remoteBranch, p.sha.size());
         if (!online.empty() && online != p.sha) {
             confirmOnline_ = online;
             // Objets seuls : ni branche, ni référence de suivi, ni fichier touché.
-            run(ConfirmStep::Fetch, {"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
-                                     "--refmap=", p.remote, "refs/heads/" + p.remoteBranch});
-            return;
+            if (run(ConfirmStep::Fetch, {"fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                                         "--no-recurse-submodules", "--refmap=", p.remote, "refs/heads/" + p.remoteBranch}))
+                return;
+            unstarted = true;
         }
-    } else if (confirmStep_ == ConfirmStep::Fetch && res.ok()) {
-        run(ConfirmStep::Ancestor, {"merge-base", "--is-ancestor", p.sha, confirmOnline_});
-        return;
+    } else if (!unstarted && confirmStep_ == ConfirmStep::Fetch && res.ok()) {
+        if (run(ConfirmStep::Ancestor, {"merge-base", "--is-ancestor", p.sha, confirmOnline_})) return;
+        unstarted = true;
     }
     confirmNext_ = h.now() + kConfirmSeconds;
     changed = true;
     --p.rechecks;
     bool online = false, absent = false;  // ni l'un ni l'autre : relecture impossible
-    if (confirmStep_ == ConfirmStep::Read && res.ok()) {
+    if (unstarted) {
+        // relecture impossible
+    } else if (confirmStep_ == ConfirmStep::Read && res.ok()) {
         online = onlineHead(res.output, p.remoteBranch, p.sha.size()) == p.sha;
         absent = !online;
     } else if (confirmStep_ == ConfirmStep::Ancestor) {
@@ -3431,8 +3443,9 @@ std::string Orchestrator::observedCostsNote() const {
         if (wpu > 0) n += " (" + range(pct(lo * wpu), pct(hi * wpu)) + ")";
         n += " sur " + count;
         // La sorte la plus fréquente sert d'unité pour ce qui tient encore avant la pause.
-        if (left.empty() && wpu > 0 && settings.usagePause > 0 && quota5h_ >= 0 && lo > 0) {
-            const double room = std::max(0.0, settings.usagePause - quota5h_);
+        const double limit = pauseLimit("five_hour");  // plafond commun et mode ultra low compris
+        if (left.empty() && wpu > 0 && limit > 0 && quota5h_ >= 0 && lo > 0) {
+            const double room = std::max(0.0, limit - quota5h_);
             const int few = (int)(room / (hi * wpu)), many = (int)(room / (lo * wpu));
             left = " Encore environ " + (few == many ? std::to_string(many) : std::to_string(few) + " à " + std::to_string(many)) +
                    " tâches " + key + " avant la pause automatique.";
@@ -3460,15 +3473,16 @@ std::string Orchestrator::budgetNotes(bool brief) const {
         if (!brief && !fast) n += " Un modèle plus puissant ou un effort plus élevé consomme le quota plus vite.";
         if (quota5h_ >= 0) {
             n += "\nQuota du compte : fenêtre de 5 h à " + pct(quota5h_);
-            if (settings.usagePause > 0) n += " (pause automatique à " + pct(settings.usagePause) + ")";
+            const double limit = pauseLimit("five_hour");
+            if (limit > 0) n += " (pause automatique à " + pct(limit) + ")";
             if (reset5h_ > snapNow_ && snapNow_ > 0) n += ", réinitialisée dans " + util::humanDuration(reset5h_ - snapNow_);
             if (quota7d_ >= 0) {
                 n += " ; semaine à " + pct(quota7d_);
                 if (settings.weeklyPause > 0) n += " (pause à " + pct(settings.weeklyPause) + ")";
             }
             n += ".";
-            if (!fast && settings.usagePause > 0 && settings.usagePause - quota5h_ < 0.10)
-                n += "\n**Marge faible** : il reste " + pct(std::max(0.0, settings.usagePause - quota5h_)) +
+            if (!fast && limit > 0 && limit - quota5h_ < 0.10)
+                n += "\n**Marge faible** : il reste " + pct(std::max(0.0, limit - quota5h_)) +
                      " avant la pause automatique. Préfère des tâches courtes" + std::string(settings.excellence() ? "" : " et des modèles économiques") + " ; "
                      "l'orchestration reprendra seule après la réinitialisation de la fenêtre. Si rien d'utile ne tient "
                      "dans cette marge, réponds @@PAUSE (état + plan de reprise) plutôt qu'@@HUMAIN.";
@@ -5302,6 +5316,7 @@ bool Orchestrator::answerHuman(OrchestratorHost& h, const std::string& answer) {
     std::string decisions = resolveAgentProposals(h, answer);  // avant d'effacer la question (précisions : à qui ?)
     questions.clear();
     humanQuestion.clear();
+    nudges_ = 0;
     std::string msg = "# Réponse de l'humain\n\n" + answer + "\n\n" + decisions;
     // Pendant la question, l'équipe a continué : on joint ce qui a avancé.
     bool news = tasksInFlight() > 0 || !teamNotes_.empty();
@@ -6177,9 +6192,11 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     };
     // Propositions toutes écartées d'office (plafond, nom pris…), interruption sans rien à interrompre, publication qui
     // n'attend pas l'utilisateur : le motif part avec un compte rendu.
-    // Un envoi en cours d'examen alors que l'équipe travaille avance : il n'est pas compté.
+    // Un envoi en cours d'examen avance : il n'est pas compté. S'il échoue à l'examen ou n'a rien à envoyer, c'est alors
+    // qu'il compte (publishFail, publishReady) ; après trois demandes perdues ainsi, équipe au repos, la suivante compte.
     const bool pushAdvances = publish_.state == PublishState::Pending || publish_.state == PublishState::Sending ||
-                              (publish_.state == PublishState::Checking && (tasksInFlight() > 0 || jobsRunning() > 0));
+                              (publish_.state == PublishState::Checking &&
+                               (nudges_ <= 2 || tasksInFlight() > 0 || jobsRunning() > 0));
     if (d.delegations.empty() && (!d.newAgents.empty() || (!d.interrupts.empty() && inFlightBefore == 0 && jobsRunning() == 0) ||
                                   (d.push && !pushAdvances))) {
         state = OrchState::Working;
@@ -6215,8 +6232,8 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         return;
     }
     if (d.delegations.empty() && d.push) {
-        // La demande attend l'utilisateur : le compte rendu suivant (avec son sort) part dès qu'elle est prête.
-        nudges_ = 0;
+        // Demande à l'examen : le compte rendu suivant (avec son sort) part dès qu'il est connu. Le compte n'est remis à
+        // zéro que par ce sort : une demande sans suite, redite sans fin, finit ainsi devant l'utilisateur.
         state = OrchState::Working;
         return;
     }
@@ -6731,7 +6748,8 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         if (!canDispatch()) return;
         if (t.sent || t.done) continue;
         // Plafond du compte atteint : pause jusqu'à la prochaine session (et non « budget épuisé »).
-        if (!finalRequested_ && !usageOk(h)) {
+        // Question ouverte : au quota, les tâches restent en file sans changer d'état, elle accepte toujours une réponse.
+        if (!finalRequested_ && ((state == OrchState::WaitingHuman && saturatedWindow(h)) || !usageOk(h))) {
             waitAll("attend le quota du compte");
             return;
         }
@@ -7638,7 +7656,12 @@ std::string Orchestrator::outsideReserveNote(const OrchTask& t) const {
     if (!root.empty() && root.back() != '/') root += '/';
     std::vector<std::string> paths = t.committed, seen, out;
     for (auto& f : t.files) paths.push_back(f.path);
-    for (const std::string& raw : paths) {
+    // Les fichiers d'un commit sont nommés depuis le dépôt : la réserve peut les nommer depuis le projet.
+    std::string repo = slashes(repoDirSetting(settings.repoDir));
+    if (!repo.empty() && repo.back() != '/') repo += '/';
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const std::string& raw = paths[i];
+        const bool committed = i < t.committed.size();
         std::string p = slashes(raw);
         if (!root.empty() && util::startsWith(util::toLower(p), root)) p = p.substr(root.size());
         const std::string k = util::toLower(p);
@@ -7647,7 +7670,9 @@ std::string Orchestrator::outsideReserveNote(const OrchTask& t) const {
             continue;
         if (std::find(seen.begin(), seen.end(), k) != seen.end()) continue;
         seen.push_back(k);
-        if (std::none_of(t.reserve.begin(), t.reserve.end(), [&](const std::string& r) { return pathMatchesPattern(r, p); }))
+        if (std::none_of(t.reserve.begin(), t.reserve.end(), [&](const std::string& r) {
+                return pathMatchesPattern(r, p) || (committed && !repo.empty() && pathMatchesPattern(r, repo + p));
+            }))
             out.push_back(p);
     }
     if (out.empty()) return {};
@@ -8470,6 +8495,7 @@ json Orchestrator::toJson() const {
     if (s.nextSuggest) set["nextSuggest"] = *s.nextSuggest;
     if (s.nextObjective) set["nextObjective"] = *s.nextObjective;
     if (s.nextFocus) set["nextFocus"] = *s.nextFocus;
+    if (accessDecided_) out["accessDecided"] = true;  // la réponse part sans attendre, même après relecture
     return out;
 }
 
@@ -8841,6 +8867,7 @@ void Orchestrator::fromJson(const json& j) {
     excellenceBrainModel = j.value("excellenceBrainModel", std::string());
     excellenceBrainEffort = j.value("excellenceBrainEffort", std::string());
     nudges_ = j.value("nudges", 0);
+    accessDecided_ = j.value("accessDecided", false);
     finalRequested_ = j.value("finalRequested", false);
     usageWindow_ = j.value("usageWindow", std::string());
     pauseNote = j.value("pauseNote", std::string());

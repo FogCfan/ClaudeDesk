@@ -7963,3 +7963,258 @@ TEST_CASE("super agents : un membre qui a une tâche en file n'est pas libre") {
     REQUIRE(h.convs["conv:02 Build"].received.empty());
     CHECK(pilot.received.size() == 1);
 }
+
+TEST_CASE("publication : un envoi seul mais valable ne compte pas comme une directive sans effet") {
+    PubRepo repo("relance");
+    repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    h.git = &repo.runner;
+    h.projDir = repo.work.string();
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    for (int i = 0; i < 2; ++i) {
+        h.answer("brain", "@@DELEGUER 09 Absent\nA\n@@FIN");
+        o.tick(h);
+        o.tick(h);
+    }
+    h.answer("brain", "@@POUSSER\nLa page d'accueil\n@@FIN");
+    o.tick(h);
+    REQUIRE(settle(o, h));
+    REQUIRE(o.publishRequest().state == PublishState::Pending);
+    CHECK(o.humanQuestion == "");
+    CHECK(o.state != OrchState::WaitingHuman);
+    REQUIRE(o.publishAccept(h));
+    REQUIRE(tickUntil(o, h, [&] { return !o.publishBusy() && o.publishRequest().state == PublishState::Published; }));
+    h.answer("brain", "@@ATTENDRE\n@@FIN");  // réponse au compte rendu qui annonçait l'envoi en attente
+    CHECK(tickUntil(o, h, [&] { return h.convs["brain"].received.back().find("Publication faite") != std::string::npos; }));
+    CHECK(o.humanQuestion == "");
+}
+
+TEST_CASE("prévision : tâches encore possibles comptées jusqu'au plafond commun") {
+    struct CeilingHost : FakeHost {
+        double commonCeiling(const std::string& w) override { return w == "five_hour" ? 0.60 : 0; }
+    } h;
+    h.sub = true;
+    h.usage = 0.59;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.usagePause = 0.95;
+    REQUIRE(o.start(h));
+    for (int i = 0; i < 4; ++i) o.ratioSamples.push_back({0.07, 2.0});
+    o.costHistory["sonnet/medium"] = kCosts;
+    h.answer("brain", "@@DELEGUER 01 Modèle | modele=opus effort=high\nfaire\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    o.tick(h);
+    const std::string m = h.convs["brain"].received.back();
+    const size_t at = m.find("Encore environ");
+    REQUIRE(at != std::string::npos);
+    CHECK(m.substr(at, 60).find("Encore environ 0 tâches") == 0);  // reste 1 %, une tâche en prend 2 à 5
+}
+
+TEST_CASE("directives sans effet : le compte repart de zéro après la réponse de l'utilisateur") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxCycles = 0;
+    REQUIRE(o.start(h));
+    repeatAnswer(o, h, "@@DELEGUER 09 Absent\nA\n@@FIN");
+    REQUIRE(o.state == OrchState::WaitingHuman);
+    REQUIRE(o.answerHuman(h, "Utilise l'agent 02."));
+    h.answer("brain", "@@DELEGUER 08 Absent\nA\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    CHECK(o.state == OrchState::Thinking);
+}
+
+TEST_CASE("quota atteint avec une tâche en file : la question ouverte accepte toujours une réponse") {
+    QuotaHost h;
+    h.reset = 90000;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 1;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN\n@@DELEGUER 02 Build\nB\n@@FIN\n@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::WaitingHuman);
+    h.usage = 0.99;
+    o.tick(h);
+    CHECK(o.state == OrchState::WaitingHuman);
+    CHECK(o.answerHuman(h, "Bleu"));
+}
+
+TEST_CASE("accès en lecture : décision prise avant un rechargement, transmise sans attendre l'équipe") {
+    AccessDirs f;
+    FakeHost h;
+    h.projDir = f.str(f.project);
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02\nInstalle.\n@@FIN\n" + ask(f.str(f.outside / "rapport.md")));
+    o.tick(h);
+    REQUIRE(o.access.hasPending());
+    REQUIRE(o.decideAccess(h, 1, AccessState::Refused));
+    Orchestrator back;
+    back.fromJson(o.toJson());
+    back.resume(h);
+    for (int i = 0; i < 5; ++i) back.tick(h);
+    CHECK(h.convs["brain"].received.back().find("rapport.md") != std::string::npos);
+}
+
+TEST_CASE("isolation : un fichier accentué réservé n'est pas annoncé hors des fichiers réservés") {
+    IsoRepo repo;
+    FakeHost h;
+    h.projDir = util::pathToUtf8(repo.dir);
+    h.git = &repo.runner;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle | fichiers=docs/**\nfaire A\n@@FIN");
+    REQUIRE(spin(o, h, [&] { return h.convs["conv:01 Modèle"].received.size() == 1; }));
+    const auto dir = util::pathFromUtf8(h.lastAgentCwd) / "docs";
+    std::filesystem::create_directories(dir);
+    util::writeFileAtomic(dir / util::pathFromUtf8("résumé.md"), "a\n");
+    h.answer("conv:01 Modèle", "**Fait** : résumé");
+    REQUIRE(spin(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    const std::string rep = h.convs["brain"].received[1];
+    const size_t at = rep.find("Hors des fichiers réservés");
+    CHECK((at == std::string::npos ? std::string() : rep.substr(at, rep.find('\n', at) - at)) == "");
+}
+
+TEST_CASE("dossier du dépôt : fichier réservé par son chemin depuis le projet, aucun écart annoncé") {
+    PubRepo repo("reserve");
+    FakeHost h;
+    h.git = &repo.runner;
+    h.projDir = repo.root.generic_string();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.repoDir = "projet";
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle | fichiers=projet/zones.txt\nfaire A\n@@FIN");
+    REQUIRE(spin(o, h, [&] { return h.convs["conv:01 Modèle"].received.size() == 1; }));
+    util::writeFileAtomic(util::pathFromUtf8(h.lastAgentCwd) / "zones.txt", "zones\n");
+    h.answer("conv:01 Modèle", "**Fait** : zones");
+    REQUIRE(spin(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    CHECK(h.convs["brain"].received[1].find("Hors des fichiers réservés") == std::string::npos);
+}
+
+TEST_CASE("publication : trois envois refusés par l'utilisateur ne comptent pas comme des directives sans effet") {
+    PubRepo repo("refus_repetes");
+    repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    h.git = &repo.runner;
+    h.projDir = repo.work.string();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxCycles = 0;
+    REQUIRE(o.start(h));
+    for (int i = 0; i < 3; ++i) {
+        CAPTURE(i);
+        h.answer("brain", "@@POUSSER\nLa page d'accueil\n@@FIN");
+        o.tick(h);
+        REQUIRE(settle(o, h));
+        REQUIRE(o.publishRequest().state == PublishState::Pending);
+        CHECK(o.humanQuestion == "");
+        REQUIRE(o.publishRefuse(h));
+        REQUIRE(tickUntil(o, h, [&] { return h.convs["brain"].st.busy; }));
+    }
+}
+
+TEST_CASE("publication : redemandée sans rien à envoyer, l'utilisateur est consulté au lieu d'une boucle") {
+    PubRepo repo("rien_a_envoyer");
+    FakeHost h;
+    h.git = &repo.runner;
+    h.projDir = repo.work.string();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxCycles = 0;
+    REQUIRE(o.start(h));
+    int asked = 0;
+    for (; asked < 8 && o.state != OrchState::WaitingHuman; ++asked) {
+        h.answer("brain", "@@POUSSER\nLe travail\n@@FIN");
+        o.tick(h);
+        REQUIRE(settle(o, h));
+        tickUntil(o, h, [&] { return h.convs["brain"].st.busy || o.state == OrchState::WaitingHuman; });
+    }
+    CHECK(o.state == OrchState::WaitingHuman);
+    CHECK(asked <= 4);
+}
+
+TEST_CASE("prévision : mode ultra low, tâches et marge comptées jusqu'à son plafond") {
+    FakeHost h;
+    h.sub = true;
+    h.usage = 0.30;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.usagePause = 0.95;
+    o.settings.localModes.mode = EconomyMode::UltraLow;
+    o.settings.localModes.ultraLow.pacing.targetUsagePct = 70;
+    o.settings.localModes.ultraLow.pacing.safetyMarginPct = 5;
+    REQUIRE(o.start(h));
+    for (int i = 0; i < 4; ++i) o.ratioSamples.push_back({0.07, 2.0});
+    o.costHistory["sonnet/medium"] = kCosts;
+    h.answer("brain", "@@DELEGUER 01 Modèle | modele=opus effort=high\nfaire\n@@FIN");
+    o.tick(h);
+    REQUIRE(h.convs["conv:01 Modèle"].received.size() == 1);
+    h.usage = 0.64;  // consommé par la tâche
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    o.tick(h);
+    const std::string m = h.convs["brain"].received.back();
+    CHECK(m.find("Encore environ 0 tâches") != std::string::npos);
+    CHECK(m.find("(pause automatique à 65") != std::string::npos);
+    CHECK(m.find("**Marge faible** : il reste 1") != std::string::npos);
+}
+
+TEST_CASE("accès en lecture : enregistrement sans décision en attente, relu sans erreur") {
+    Orchestrator o;
+    auto j = o.toJson();
+    CHECK_FALSE(j.contains("accessDecided"));
+    Orchestrator back;
+    back.fromJson(j);
+    CHECK_FALSE(back.toJson().contains("accessDecided"));
+}
+
+// `git fetch` ne démarre pas (plus de processus disponible, exécutable retiré).
+struct NoFetch : CutAfterPush {
+    int fetches = 0;
+    int startWithEnv(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd, int timeout,
+                     const std::vector<EnvOverride>& env) override {
+        if (!args.empty() && args.front() == "fetch") {
+            ++fetches;
+            return -1;
+        }
+        return CutAfterPush::startWithEnv(exe, args, cwd, timeout, env);
+    }
+};
+
+TEST_CASE("publication : relecture impossible à lancer, essais espacés et en nombre limité") {
+    PubRepo repo("fetch_muet");
+    asGitHub(repo);
+    const std::string before = repo.remoteHead();
+    repo.commit("a.txt", "a\n", "a");
+    NoFetch gh;
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    repo.git({"update-ref", "refs/heads/main", before}, repo.bare);
+    gh.back = true;
+    h.t += kConfirmSeconds;
+    for (int i = 0; i < 100; ++i) {  // le temps n'avance pas : un seul essai
+        o.tick(h);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    CHECK(gh.fetches == 1);
+    for (int i = 0; i < 300; ++i) {
+        h.t += 30;
+        o.tick(h);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    CHECK(gh.fetches == kConfirmTries);
+    CHECK(o.publishRequest().unconfirmed);
+    CHECK(o.publishRequest().message.find("n'a pas pu être relue") != std::string::npos);
+}
