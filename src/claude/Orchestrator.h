@@ -253,6 +253,7 @@ struct ParticipantStatus {
     bool deferredResult = false;  // tour fini sur un résultat promis pour plus tard (turnDeferredResult)
     // Économie : ce qui détermine le coût du prochain envoi (cache de prompt, taille relue à chaque appel)
     int64_t contextTokens = 0;  // jetons du contexte au dernier appel API (0 = inconnu)
+    bool toolRunning = false;   // un outil du tour tourne : un message envoyé maintenant sera lu dans ce tour
     int64_t lastTurnAt = 0;     // fin du dernier tour (secondes Unix ; 0 = jamais) : au-delà du TTL, le cache est perdu
     std::string model;          // modèle actuel de la conversation (alias ou identifiant ; "" = inconnu)
     std::string account;        // compte d'IA qui sert la conversation ("" = Claude par défaut)
@@ -369,6 +370,8 @@ public:
         error = "création d'agents non prise en charge";
         return {};
     }
+    // Message glissé dans le tour en cours, sans en ouvrir un autre. false = impossible à cet instant, rien n'est parti.
+    virtual bool steer(const std::string& /*convId*/, const std::string& /*text*/) { return false; }
     // Dossier racine du projet (dépôt) : tests figés, voie locale. "" = inconnu.
     virtual std::string projectDir() { return {}; }
     // Voie locale (modèle local + vérification + relecture), nullptr si indisponible : les modes d'économie routent
@@ -831,6 +834,7 @@ struct OrchTask {
     std::string waitReason;     // pourquoi la tâche n'est pas encore partie (affichage, non sauvegardé)
     bool held = false;          // en file et incapable de partir, même avec une place libre (non sauvegardé)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
+    int warned = 0;             // seuils de contexte déjà signalés à l'agent
     bool sent = false, done = false, failed = false, notifiedHuman = false;
     bool reported = false;      // compte rendu transmis au cerveau
     std::string report;
@@ -1260,6 +1264,7 @@ private:
     bool retryEmptyReport(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st);
     // Suites conditionnelles : la tâche dont dépend `t` (nullptr = aucune ou résolue).
     const OrchTask* dependency(const OrchTask& t) const;
+    void warnContext(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st);
     bool chainedFollowUp(const OrchTask& done) const;  // une suite conditionnelle part grâce à cette tâche
     void addLog(OrchestratorHost* h, const std::string& text, bool important = false);
     // Point d'écriture des frictions du moteur (les refus d'outils passent par noteRefusals).

@@ -1710,6 +1710,13 @@ std::vector<std::string> withoutBrainRules(const std::vector<std::string>& rules
 }
 
 // Conversation remplacée parce que trop chargée (et non froide ou changeant de modèle) : une friction.
+// Taille d'une tâche, en jetons de contexte : l'agent est averti à chaque seuil, le cerveau au-delà du second.
+constexpr int64_t kContextWarn = 100000;
+constexpr int64_t kContextStop = 150000;
+constexpr const char* kTooBig = "tâche trop grosse : découper la suite";
+
+static int contextLevel(int64_t tokens) { return tokens > kContextStop ? 2 : tokens > kContextWarn ? 1 : 0; }
+
 static bool overloaded(const OrchestratorSettings& s, const ParticipantStatus& st) {
     return s.rotateAtTokens > 0 && st.contextTokens >= s.rotateAtTokens;
 }
@@ -3622,7 +3629,7 @@ le contexte consommés : compare-les pour ajuster tes choix de modèle et de dé
 - Chaque agent qui travaille consomme en parallèle des autres : plusieurs agents lancés ensemble vident la session bien
   plus vite. Ne lance en même temps que les tâches réellement indépendantes et utiles maintenant.
 - Des tâches ciblées : donne les chemins de fichiers et le critère de fin, pour que l'agent n'explore pas tout le @@FOLDER@@.
-  Une tâche qui dépasse ~60 appels est trop grosse : redécoupe la suite.
+  Vise moins de 100 k jetons de contexte final par tâche ; au-delà de 150 k, elle est trop grosse : redécoupe la suite.
 - Garde le même modèle pour un agent quand c'est possible : changer le modèle (ou l'effort) d'une conversation déjà
   chargée oblige ClaudeDesk à repartir d'une conversation neuve (récap), le cache étant propre au modèle. Regroupe les
   petites tâches mécaniques sur un agent déjà réglé sur haiku plutôt que de basculer un agent sonnet très chargé.
@@ -4227,6 +4234,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
                       ? " · repartira d'une conversation neuve (récap) à sa prochaine tâche"
                       : "") +
                  "_\n";
+        if (t.calls > 0 && t.contextEnd > kContextStop) r += std::string("_⚠ ") + kTooBig + "._\n";
         if (!t.guardNote.empty())
             r += "**⚠ Interrompue par ClaudeDesk : " + t.guardNote +
                  ".** Le travail est partiel : vérifie l'état, puis confie la suite en tâches plus petites et plus ciblées.\n";
@@ -4315,6 +4323,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
             if (t.calls > 0)
                 running += " (" + callsSummary(t.calls, t.tools) + ", contexte " + kTokens(t.contextEnd) +
                            (t.cost > 0 ? ", ≈ " + util::formatUsd(t.cost) + " jusqu'ici" : std::string()) + ")";
+            if (t.contextEnd > kContextStop) running += std::string(" — ⚠ ") + kTooBig;
         } else {
             running += "en file d'attente";
         }
@@ -6310,6 +6319,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             t.usageAtSend = h.utilization("five_hour");
         }
         t.callsAtSend = st.apiCalls;
+        t.warned = contextLevel(st.contextTokens);
         t.toolsAtSend = st.toolCalls;
         t.readAtSend = st.cacheReadTokens;
         t.writeAtSend = st.cacheWriteTokens;
@@ -6752,6 +6762,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
                     changed = true;
                 }
             }
+            if (t.guardNote.empty()) warnContext(h, t, st);
             continue;
         }
         // Tour coupé par l'humain depuis la conversation de l'agent (Échap, bouton Arrêter) : une interruption, pas
@@ -7039,6 +7050,21 @@ const OrchTask* Orchestrator::dependency(const OrchTask& t) const {
     for (auto& o : tasks)
         if (o.id == t.afterId && &o != &t) return &o;
     return nullptr;
+}
+
+void Orchestrator::warnContext(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st) {
+    const int level = contextLevel(st.contextTokens);
+    if (level <= t.warned || t.mission || !t.stopNote.empty() || !st.toolRunning) return;
+    const std::string msg =
+        "[Message automatique — taille de la tâche]\n\nTon contexte dépasse " +
+        kTokens(level == 2 ? kContextStop : kContextWarn) + " jetons. " +
+        (level == 2 ? "Arrête-toi à un état qui compile et rends ton compte rendu, avec ce qui reste à faire."
+                    : "Termine l'essentiel, n'ouvre pas de nouveau sujet.") +
+        " Si ton compte rendu est déjà écrit, redis-le en entier.";
+    if (!h.steer(t.convId, msg)) return;  // prochain passage
+    t.warned = level;
+    changed = true;
+    addLog(&h, t.agent + " : averti, contexte à " + kTokens(st.contextTokens) + ".");
 }
 
 bool Orchestrator::chainedFollowUp(const OrchTask& d) const {
@@ -7572,7 +7598,7 @@ json Orchestrator::toJson() const {
                       {"callsAtSend", t.callsAtSend}, {"toolsAtSend", t.toolsAtSend}, {"readAtSend", t.readAtSend}, {"writeAtSend", t.writeAtSend},
                       {"outAtSend", t.outAtSend}, {"calls", t.calls}, {"tools", t.tools}, {"cacheRead", t.cacheRead},
                       {"cacheWrite", t.cacheWrite}, {"output", t.output}, {"contextEnd", t.contextEnd}, {"cost", t.cost},
-                      {"guardNote", t.guardNote}, {"followedUp", t.followedUp},
+                      {"guardNote", t.guardNote}, {"followedUp", t.followedUp}, {"warned", t.warned},
                       {"stopNote", t.stopNote}, {"stopBy", t.stopBy}, {"stopAt", t.stopAt}, {"forced", t.forced},
                       {"localId", t.localId}, {"localType", t.localType},
                       {"localDeps", t.localDeps}, {"localSpec", t.localSpec}, {"viaLocal", t.viaLocal},
@@ -7954,6 +7980,7 @@ void Orchestrator::fromJson(const json& j) {
         t.usageAtSend = jt.value("usageAtSend", -1.0);
         t.lastFailure = jt.value("lastFailure", std::string());
         t.followedUp = jt.value("followedUp", false);
+        t.warned = jt.value("warned", 0);
         t.integrating = jt.value("integrating", false);
         t.isolated = jt.value("isolated", false);
         t.fixRounds = jt.value("fixRounds", 0);

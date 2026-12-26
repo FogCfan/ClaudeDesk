@@ -352,6 +352,18 @@ attendent une dépendance (`apres=`, tâches préalables), une réservation (`fi
 conversation ou une tâche de fond dans leur copie. Leur agent n'est pas compté libre. Une suite `apres=` retenue ne
 masque plus le compte rendu préalable (`chainedFollowUp`).
 
+### Taille des tâches et messages pendant un tour
+
+La taille d'une tâche se juge en jetons de contexte (`kContextWarn` = 100 k, `kContextStop` = 150 k) : repère fixe dans
+`brainPrompt`, « tâche trop grosse » sous le coût et sur la tâche en cours au-delà de 150 k. L'agent est averti une fois
+par seuil (`warnContext`, `OrchTask::warned` ; pas les missions, ni les seuils déjà passés au départ).
+
+⚠ Mesuré avec Claude Code 2.1.358 (2026-12-26) : un message écrit pendant qu'un outil tourne est lu dans le MÊME tour
+(un seul `result`) ; écrit après le dernier outil, il ouvre un second tour. `ClaudeSession` suit chaque message par son
+`uuid` et les événements `command_lifecycle` (`midTurn_`) : ne pas compter un `result` par message envoyé.
+`steer` n'écrit que si un outil tourne, et `interrupt` annule le rappel non lu (`cancel_async_message`), qui relancerait
+sinon un tour.
+
 ### Suites conditionnelles, ressources, produit propre
 
 `apres=<agent>` (suite conditionnelle, `OrchTask::afterId`, sans tour du

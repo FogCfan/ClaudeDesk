@@ -336,6 +336,7 @@ public:
         st.cacheWriteTokens = s.stats.cacheWriteTokens;
         st.outputTokens = s.stats.outputTokens;
         st.interrupts = s.interruptCount;
+        st.toolRunning = st.busy && s.toolRunning();
         st.account = app.orchAccountOf(s, &st.freeAccount, &st.accountId);
         if (!st.busy) {
             st.lastText = claude::lastTurnText(s.entries);
@@ -343,6 +344,11 @@ public:
             st.deferredResult = claude::turnDeferredResult(s.entries);
         }
         return st;
+    }
+
+    bool steer(const std::string& id, const std::string& text) override {
+        OpenConversation* oc = find(id);
+        return oc && oc->session->steer(text);
     }
 
     std::vector<claude::FileEdit> editsSince(const std::string& id, int64_t since) override {

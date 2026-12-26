@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "claude/Friction.h"
+#include "claude/ClaudeSession.h"
 #include "claude/Orchestrator.h"
 #include "util/Paths.h"
 #include "util/Strings.h"
@@ -240,6 +241,12 @@ struct FakeHost : OrchestratorHost {
     CommandRunner* git = nullptr;
     CommandRunner* gitRunner() override { return git; }
     void interrupt(const std::string& id) override { interrupted.push_back(id); }
+    std::vector<std::pair<std::string, std::string>> steered;  // conversation, message
+    bool steer(const std::string& id, const std::string& text) override {
+        if (!convs[id].st.toolRunning) return false;
+        steered.push_back({id, text});
+        return true;
+    }
     std::vector<std::string> forced;
     void forceStop(const std::string& id) override {
         forced.push_back(id);
@@ -1663,6 +1670,171 @@ TEST_CASE("compte rendu intermédiaire : personne au travail, la file attend l'u
     o.tick(h);
     REQUIRE(h.convs["brain"].received.size() == 2);
     CHECK(h.convs["brain"].received[1].find("Fait : A.") != std::string::npos);
+}
+
+namespace {
+
+// Contexte d'un agent au travail, puis passage du moteur.
+void grow(FakeHost& h, Orchestrator& o, const std::string& conv, int64_t context, bool tool = true) {
+    auto& st = h.convs[conv].st;
+    st.contextTokens = context;
+    st.toolRunning = tool;
+    st.apiCalls += 1;
+    o.tick(h);
+}
+
+}  // namespace
+
+TEST_CASE("taille de tâche : un seul avertissement par seuil, lu pendant le tour") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.tick(h);
+    const std::string conv = "conv:01 Modèle";
+    grow(h, o, conv, 90000);
+    CHECK(h.steered.empty());
+    grow(h, o, conv, 110000, false);  // aucun outil en cours : le message ouvrirait un tour, il attend
+    CHECK(h.steered.empty());
+    grow(h, o, conv, 112000);
+    grow(h, o, conv, 130000);
+    REQUIRE(h.steered.size() == 1);
+    CHECK(h.steered[0].first == conv);
+    CHECK(h.steered[0].second.find("Termine l'essentiel") != std::string::npos);
+    grow(h, o, conv, 155000);
+    grow(h, o, conv, 180000);
+    REQUIRE(h.steered.size() == 2);
+    CHECK(h.steered[1].second.find("qui compile") != std::string::npos);
+    CHECK(h.convs[conv].received.size() == 1);  // aucun envoi ordinaire, donc aucun tour de plus
+
+    // Sauvegarde / rechargement : les seuils déjà signalés ne le sont pas deux fois.
+    Orchestrator r;
+    r.fromJson(o.toJson());
+    REQUIRE(r.tasks.size() == 1);
+    CHECK(r.tasks[0].warned == 2);
+}
+
+TEST_CASE("taille de tâche : ni mission, ni tâche finie") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN");
+    o.tick(h);
+    SUBCASE("mission") {
+        o.tasks[0].mission = true;
+        grow(h, o, "conv:01 Modèle", 160000);
+        CHECK(h.steered.empty());
+    }
+    SUBCASE("tâche finie") {
+        h.answer("conv:01 Modèle", "Fait : a.");
+        grow(h, o, "conv:01 Modèle", 160000);
+        CHECK(o.tasks[0].done);
+        CHECK(h.steered.empty());
+    }
+}
+
+TEST_CASE("taille de tâche : un contexte déjà chargé au départ n'avertit pas au premier appel") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.contextRotation = false;
+    REQUIRE(o.start(h));
+    const std::string conv = "conv:01 Modèle";
+    h.convs[conv].st.contextTokens = 120000;
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.tick(h);
+    grow(h, o, conv, 125000);
+    CHECK(h.steered.empty());
+    grow(h, o, conv, 151000);
+    CHECK(h.steered.size() == 1);
+}
+
+TEST_CASE("taille de tâche : signalée au cerveau au-delà de 150 k, en cours et au compte rendu") {
+    const std::string flag = "tâche trop grosse : découper la suite";
+    for (const int64_t context : {int64_t(90000), int64_t(160000)}) {
+        CAPTURE(context);
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.maxParallel = 3;
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN");
+        o.tick(h);
+        grow(h, o, "conv:02 Build", context);
+        h.convs["conv:01 Modèle"].st.contextTokens = context;
+        h.convs["conv:01 Modèle"].st.apiCalls = 9;
+        h.answer("conv:01 Modèle", "Fait : A.");
+        o.tick(h);
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        const std::string rep = h.convs["brain"].received[1];
+        const size_t running = rep.find("au travail depuis");
+        REQUIRE(running != std::string::npos);
+        const size_t first = rep.find(flag);
+        if (context < 150000) {
+            CHECK(first == std::string::npos);
+        } else {
+            CHECK(first < running);                                  // sous le coût de la tâche finie
+            CHECK(rep.find(flag, running) != std::string::npos);     // et sur la tâche en cours
+        }
+    }
+}
+
+TEST_CASE("taille de tâche : le repère du cerveau est en jetons et ne varie pas") {
+    Orchestrator o;
+    o.settings.objective = "x";
+    FakeHost h;
+    REQUIRE(o.start(h));
+    const std::string first = h.brainPrompt;
+    CHECK(first.find("100 k jetons") != std::string::npos);
+    CHECK(first.find("150 k") != std::string::npos);
+    CHECK(first.find("60 appels") == std::string::npos);
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.tick(h);
+    grow(h, o, "conv:01 Modèle", 160000);
+    CHECK(o.brainPrompt(h.projectDir()) == first);
+}
+
+TEST_CASE("session : un message glissé dans le tour ne laisse pas la conversation occupée") {
+    ClaudeSession s;
+    s.state = SessionState::Busy;
+    CHECK_FALSE(s.steer("rappel"));  // la CLI n'a pas encore montré qu'elle suit les messages
+    s.handleLine(R"({"type":"command_lifecycle","command_uuid":"premier","state":"started"})");
+    CHECK_FALSE(s.steer("rappel"));  // aucun outil en cours : il ouvrirait un tour
+    const std::string tool = R"({"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 4"}}]},"parent_tool_use_id":null})";
+    const std::string toolEnd = R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"parent_tool_use_id":null})";
+    const std::string result = R"({"type":"result","subtype":"success","is_error":false,"session_id":"sid","usage":{}})";
+    auto lifecycle = [&](const std::string& id, const char* state) {
+        s.handleLine(R"({"type":"command_lifecycle","command_uuid":")" + id + R"(","state":")" + state + R"("})");
+    };
+    s.handleLine(tool);
+    REQUIRE(s.steer("rappel"));
+    REQUIRE(s.pendingMessages().size() == 1);
+    CHECK(s.queuedMessages == 1);
+    const std::string id = s.pendingMessages()[0];
+    SUBCASE("lu au retour de l'outil : un seul résultat") {
+        s.handleLine(toolEnd);
+        lifecycle(id, "started");
+        CHECK(s.queuedMessages == 0);
+        s.handleLine(result);
+        CHECK(s.state == SessionState::Idle);
+    }
+    SUBCASE("arrivé trop tard : il ouvre un second tour") {
+        s.handleLine(toolEnd);
+        s.handleLine(result);
+        CHECK(s.state == SessionState::Busy);
+        lifecycle(id, "started");
+        s.handleLine(result);
+        CHECK(s.state == SessionState::Idle);
+    }
+    SUBCASE("annulé") {
+        lifecycle(id, "cancelled");
+        CHECK(s.queuedMessages == 0);
+        CHECK(s.pendingMessages().empty());
+    }
+    // Le rappel n'est pas un début de tour : le compte rendu garde le texte écrit avant lui.
+    for (auto& e : s.entries) CHECK(e.kind != EntryKind::User);
 }
 
 TEST_CASE("orchestrateur : l'équipe continue pendant une question, la réponse joint l'avancement") {

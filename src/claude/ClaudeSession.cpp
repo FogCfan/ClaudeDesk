@@ -160,16 +160,58 @@ void ClaudeSession::send(const std::string& text, const std::vector<ImageAttachm
     if (!processRunning()) {
         if (!startProcess()) return;
     }
-    if (state == SessionState::Busy) ++queuedMessages;
-    writeJson(msg);
+    msg["uuid"] = util::newUuid();  // la CLI émet alors les command_lifecycle de ce message
+    if (state == SessionState::Busy) writeMidTurn(std::move(msg), false);
+    else writeJson(msg);
     if (state != SessionState::Busy) turnStartTime = lastNow_;
     state = SessionState::Busy;
     statusText = "Envoi…";
     thinkingTokens = 0;
 }
 
+void ClaudeSession::writeMidTurn(json msg, bool automatic) {
+    if (!msg.contains("uuid")) msg["uuid"] = util::newUuid();
+    midTurn_.push_back({msg["uuid"].get<std::string>(), automatic});
+    ++queuedMessages;
+    writeJson(msg);
+}
+
+// Lu dans le tour en cours (ou annulé) : il n'aura pas de résultat à lui.
+void ClaudeSession::messageTaken(const std::string& uuid) {
+    auto it = std::find_if(midTurn_.begin(), midTurn_.end(), [&](const MidTurn& m) { return m.uuid == uuid; });
+    if (it == midTurn_.end()) return;
+    midTurn_.erase(it);
+    if (queuedMessages > 0) --queuedMessages;
+}
+
+bool ClaudeSession::steer(const std::string& text) {
+    // Seul un outil en cours garantit un appel de plus dans ce tour ; sinon le message en ouvrirait un autre.
+    if (state != SessionState::Busy || !lifecycleSeen_ || !toolRunning()) return false;
+    writeMidTurn(userMessage(text, {}), true);
+    addSystemNote("Message automatique envoyé pendant le tour : " + text);
+    return true;
+}
+
+bool ClaudeSession::toolRunning() const {
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        if (!it->parentToolUseId.empty()) continue;
+        if (it->kind == EntryKind::User) break;
+        if (it->kind == EntryKind::ToolUse && !it->toolDone) return true;
+    }
+    return false;
+}
+
+std::vector<std::string> ClaudeSession::pendingMessages() const {
+    std::vector<std::string> ids;
+    for (auto& m : midTurn_) ids.push_back(m.uuid);
+    return ids;
+}
+
 void ClaudeSession::interrupt() {
     if (!processRunning() || state != SessionState::Busy) return;
+    // Un rappel pas encore lu relancerait un tour après l'interruption.
+    for (auto& m : midTurn_)
+        if (m.automatic) sendControl("cancel_async_message", {{"message_uuid", m.uuid}});
     sendControl("interrupt");
     ++interruptCount;
     permissions.clear();
@@ -260,6 +302,8 @@ void ClaudeSession::stop(bool wait) {
     for (auto& e : entries) e.streaming = false;
     permissions.clear();
     queuedMessages = 0;
+    midTurn_.clear();
+    lifecycleSeen_ = false;
     state = SessionState::Stopped;
     statusText.clear();
 }
@@ -382,6 +426,10 @@ void ClaudeSession::handleLine(const std::string& line, double now) {
         handleStreamEvent(j.value("event", json::object()), parent);
     } else if (type == "rate_limit_event") {
         if (onRateLimit) onRateLimit(j.value("rate_limit_info", json::object()));
+    } else if (type == "command_lifecycle") {
+        lifecycleSeen_ = true;
+        if (std::string st = jstr(j, "state"); st == "started" || st == "cancelled")
+            messageTaken(jstr(j, "command_uuid"));
     } else if (type == "result") {
         handleResult(j, now);
     } else if (type == "control_request") {
@@ -724,8 +772,9 @@ void ClaudeSession::handleResult(const json& j, double now) {
     std::string sid = jstr(j, "session_id");
     if (!sid.empty() && sid != claudeSessionId) claudeSessionId = sid;
 
-    if (queuedMessages > 0) {
+    if (queuedMessages > 0) {  // un message pas encore lu ouvre le tour suivant
         --queuedMessages;
+        if (!midTurn_.empty()) midTurn_.erase(midTurn_.begin());
         turnStartTime = now;
     } else {
         state = SessionState::Idle;

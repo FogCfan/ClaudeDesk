@@ -122,6 +122,10 @@ public:
 
     // --- Actions ---
     void send(const std::string& text, const std::vector<ImageAttachment>& images = {});
+    // Message automatique lu DANS le tour en cours (au retour de l'outil qui tourne). false = rien n'est parti.
+    bool steer(const std::string& text);
+    bool toolRunning() const;
+    std::vector<std::string> pendingMessages() const;  // identifiants des messages pas encore lus
     void interrupt();
     // Interruptions envoyées depuis l'ouverture de la session (l'orchestrateur y reconnaît une tâche coupée à la main).
     int interruptCount = 0;
@@ -164,6 +168,9 @@ private:
     std::set<std::string> refusedIds_;
     bool startProcess();
     void writeJson(const nlohmann::json& j);
+    // Message écrit pendant un tour : gardé jusqu'à ce que la CLI le dise lu (command_lifecycle).
+    void writeMidTurn(nlohmann::json msg, bool automatic);
+    void messageTaken(const std::string& uuid);
     void sendControl(const std::string& subtype, nlohmann::json extra = nlohmann::json::object());
     void flushPendingSends();
     static nlohmann::json userMessage(const std::string& text, const std::vector<ImageAttachment>& images);
@@ -187,6 +194,12 @@ private:
     bool sawInit_ = false;
     bool triedResume_ = false;
     std::string lastUserText_;     // pour relancer sans --resume si la session est introuvable
+    struct MidTurn {
+        std::string uuid;
+        bool automatic;  // rappel de steer : annulé par une interruption
+    };
+    std::vector<MidTurn> midTurn_;
+    bool lifecycleSeen_ = false;  // la CLI suit les messages : sans cela, pas de steer
     std::vector<ImageAttachment> lastUserImages_;
     int streamingEntry_ = -1;      // index de l'entrée en cours de streaming
     double lastNow_ = 0;
