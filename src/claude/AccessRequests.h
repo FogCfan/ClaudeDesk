@@ -36,6 +36,7 @@ struct AccessBook {
     std::vector<AccessEntry> entries;
     std::vector<std::string> replies;  // réponses pas encore transmises à l'orchestrateur
     std::vector<std::string> issued;   // dossiers et règles déjà donnés au CLI : à retirer quand l'accord tombe
+    std::vector<std::string> notices;  // retraits décidés par recheck(), à inscrire au journal
     int nextId = 1;
     bool dirty = false;  // les réglages de la conversation de l'orchestrateur sont à remettre à jour
 
@@ -45,10 +46,12 @@ struct AccessBook {
     // `state` : Objective, Always ou Refused. Faux si la demande n'attend plus, ou si la cible a changé depuis.
     bool decide(int id, AccessState state);
     bool revoke(int id);  // retire un accord
+    void recheck();       // avant de transmettre : retire les accords dont la cible a été remplacée
     void endObjective();  // seuls les accords « toujours » restent
 
     bool hasPending() const;
     std::vector<AccessEntry> pending() const;
+    // dirs() et readRules() relisent le disque : une cible absente ou remplacée n'est pas donnée.
     std::vector<std::string> dirs() const;       // dossiers accordés
     std::vector<std::string> readRules() const;  // un fichier accordé = une règle
     std::vector<std::string> denyEditRules() const;  // si l'orchestrateur peut écrire : jamais dans ce qui est accordé

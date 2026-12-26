@@ -65,6 +65,10 @@ void ClaudeSession::addSystemNote(const std::string& text, bool error) {
 }
 
 bool ClaudeSession::startProcess() {
+    // Un processus précédent mort sans avoir été relevé par update() ne laisse rien derrière lui, même si la relance
+    // échoue.
+    forgetProcessTurn();
+    state = SessionState::Stopped;
     if (claudeExe.empty()) {
         addSystemNote("Exécutable Claude Code introuvable. Indiquez son chemin dans Configuration > Application.", true);
         return false;
@@ -299,13 +303,18 @@ void ClaudeSession::stop(bool wait) {
             if (l.isStderr) stderrLog.push_back(l.text);
         process_.reset();
     }
+    forgetProcessTurn();
+    state = SessionState::Stopped;
+    statusText.clear();
+}
+
+// Ce qui attendait le processus disparu n'aura jamais de résultat. Les messages de l'utilisateur restent au fil.
+void ClaudeSession::forgetProcessTurn() {
     for (auto& e : entries) e.streaming = false;
     permissions.clear();
     queuedMessages = 0;
     midTurn_.clear();
     lifecycleSeen_ = false;
-    state = SessionState::Stopped;
-    statusText.clear();
 }
 
 void ClaudeSession::restart() {
@@ -339,8 +348,7 @@ void ClaudeSession::update(double now) {
         process_.reset();
         state = SessionState::Stopped;
         statusText.clear();
-        permissions.clear();
-        for (auto& e : entries) e.streaming = false;
+        forgetProcessTurn();
 
         bool notFound = util::containsInsensitive(errTail, "no conversation found") ||
                         util::containsInsensitive(errTail, "not found");

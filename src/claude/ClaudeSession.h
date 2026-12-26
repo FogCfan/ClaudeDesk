@@ -167,6 +167,7 @@ private:
     std::vector<ToolRefusal> refusals_;
     std::set<std::string> refusedIds_;
     bool startProcess();
+    void forgetProcessTurn();
     void writeJson(const nlohmann::json& j);
     // Message écrit pendant un tour : gardé jusqu'à ce que la CLI le dise lu (command_lifecycle).
     void writeMidTurn(nlohmann::json msg, bool automatic);

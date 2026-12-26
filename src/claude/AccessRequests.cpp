@@ -41,6 +41,19 @@ bool isDirectory(const std::string& p) {
     return fs::is_directory(util::pathFromUtf8(p), ec);
 }
 
+bool granted(const AccessEntry& e) { return e.state == AccessState::Objective || e.state == AccessState::Always; }
+
+// La cible accordée est-elle toujours là, sous son chemin réel et du même type ? Lit le disque : à n'appeler qu'au
+// moment de transmettre.
+bool intact(const AccessEntry& e) { return realPath(e.path) == e.path && isDirectory(e.path) == e.dir; }
+
+// Autre chose a pris sa place. Une cible simplement absente (volume débranché) n'est pas « remplacée ».
+bool replaced(const AccessEntry& e) {
+    std::error_code ec;
+    if (fs::is_symlink(util::pathFromUtf8(e.path), ec)) return true;
+    return !realPath(e.path).empty() && !intact(e);
+}
+
 const char* stateKey(AccessState s) {
     switch (s) {
         case AccessState::Objective: return "objective";
@@ -202,6 +215,17 @@ bool AccessBook::revoke(int id) {
     return true;
 }
 
+void AccessBook::recheck() {
+    std::erase_if(entries, [&](const AccessEntry& e) {
+        if (!granted(e) || !replaced(e)) return false;
+        const std::string what = std::string(e.dir ? "dossier" : "fichier") + " `" + e.path + "`";
+        replies.push_back(what + " : il a changé depuis l'accord (lien ou autre type), l'accord est retiré.");
+        notices.push_back("Lecture : l'accord est retiré, la cible a changé : " + e.path);
+        dirty = true;
+        return true;
+    });
+}
+
 void AccessBook::endObjective() {
     replies.clear();
     const size_t n = entries.size();
@@ -223,21 +247,21 @@ std::vector<AccessEntry> AccessBook::pending() const {
 std::vector<std::string> AccessBook::dirs() const {
     std::vector<std::string> v;
     for (const AccessEntry& e : entries)
-        if (e.dir && (e.state == AccessState::Objective || e.state == AccessState::Always)) v.push_back(e.path);
+        if (e.dir && granted(e) && intact(e)) v.push_back(e.path);
     return v;
 }
 
 std::vector<std::string> AccessBook::readRules() const {
     std::vector<std::string> v;
     for (const AccessEntry& e : entries)
-        if (!e.dir && (e.state == AccessState::Objective || e.state == AccessState::Always)) v.push_back(readRule(e.path));
+        if (!e.dir && granted(e) && intact(e)) v.push_back(readRule(e.path));
     return v;
 }
 
 std::vector<std::string> AccessBook::denyEditRules() const {
     std::vector<std::string> v;
     for (const AccessEntry& e : entries) {
-        if (e.state != AccessState::Objective && e.state != AccessState::Always) continue;
+        if (!granted(e)) continue;
         std::string r = "Edit" + readRule(e.path).substr(4);
         if (e.dir) r.insert(r.size() - 1, r[r.size() - 2] == '/' ? "**" : "/**");
         v.push_back(std::move(r));
@@ -255,6 +279,7 @@ void AccessBook::noteIssued(const std::vector<std::string>& values) {
 }
 
 std::string AccessBook::takeReplies() {
+    recheck();
     if (replies.empty()) return {};
     std::string s = "# Accès en lecture demandés\n";
     for (const std::string& r : replies) s += "- " + r + "\n";
@@ -269,7 +294,7 @@ json AccessBook::toJson() const {
     for (const AccessEntry& e : entries)
         list.push_back({{"id", e.id}, {"path", e.path}, {"dir", e.dir}, {"reason", e.reason}, {"warning", e.warning},
                         {"state", stateKey(e.state)}});
-    return {{"entries", list}, {"replies", replies}, {"issued", issued}, {"nextId", nextId}};
+    return {{"entries", list}, {"replies", replies}, {"issued", issued}, {"nextId", nextId}, {"dirty", dirty}};
 }
 
 void AccessBook::fromJson(const json& j) {
@@ -293,7 +318,8 @@ void AccessBook::fromJson(const json& j) {
     replies = j.value("replies", std::vector<std::string>{});
     issued = j.value("issued", std::vector<std::string>{});
     nextId = j.value("nextId", 1);
-    dirty = true;
+    // Ancien enregistrement, sans l'indicateur : seuls des accords justifient de remettre les réglages à jour.
+    dirty = j.value("dirty", std::any_of(entries.begin(), entries.end(), granted));
 }
 
 }  // namespace claude

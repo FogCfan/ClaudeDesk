@@ -1841,6 +1841,67 @@ TEST_CASE("session : un message glissé dans le tour ne laisse pas la conversati
     for (auto& e : s.entries) CHECK(e.kind != EntryKind::User);
 }
 
+TEST_CASE("session : processus arrêté avec un message en file, la conversation redevient libre") {
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("desk_file_" + util::newUuid());
+    fs::create_directories(dir);
+    const fs::path cli = dir / "claude";
+    util::writeFileAtomic(cli, R"SH(#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"sid"}'
+echo '{"type":"command_lifecycle","command_uuid":"premier","state":"started"}'
+echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 9"}}]},"parent_tool_use_id":null}'
+while [ ! -f "$0.stop" ]; do sleep 0.05; done
+exit 1
+)SH");
+    fs::permissions(cli, fs::perms::owner_all);
+    ClaudeSession s;
+    s.claudeExe = cli.string();
+    s.cwd = dir.string();
+    s.promptDir = dir.string();
+    s.send("travaille");
+    auto wait = [&](auto done) {
+        for (int i = 0; i < 400 && !done(); ++i) {
+            s.update(i * 0.01);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return done();
+    };
+    REQUIRE(wait([&] { return s.toolRunning(); }));
+    s.send("et aussi ceci");  // écrit par l'utilisateur, pas encore lu
+    REQUIRE(s.queuedMessages == 1);
+    auto kept = [&] {
+        return std::any_of(s.entries.begin(), s.entries.end(),
+                           [](const auto& e) { return e.kind == EntryKind::User && e.text == "et aussi ceci"; });
+    };
+    SUBCASE("le processus meurt") {
+        util::writeFileAtomic(dir / "claude.stop", "x");
+        REQUIRE(wait([&] { return s.state == SessionState::Stopped; }));
+        CHECK(s.queuedMessages == 0);  // l'hôte dit « occupée » tant qu'il en reste
+        CHECK(s.pendingMessages().empty());
+        CHECK(kept());
+    }
+    SUBCASE("un message part avant que la mort soit remarquée") {
+        util::writeFileAtomic(dir / "claude.stop", "x");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        s.send("toujours là ?");
+        CHECK(s.queuedMessages == 0);
+        CHECK(s.pendingMessages().empty());
+        CHECK(kept());
+    }
+    SUBCASE("la relance échoue") {
+        util::writeFileAtomic(dir / "claude.stop", "x");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        s.claudeExe.clear();
+        s.send("toujours là ?");
+        CHECK(s.state == SessionState::Stopped);
+        CHECK(s.queuedMessages == 0);
+    }
+    s.stop();
+    fs::remove_all(dir);
+#endif
+}
+
 TEST_CASE("orchestrateur : l'équipe continue pendant une question, la réponse joint l'avancement") {
     FakeHost h;
     Orchestrator o;
@@ -5972,6 +6033,113 @@ TEST_CASE("accès en lecture : demande seule, l'orchestration attend puis repren
         o.tick(h);
     }
     CHECK(o.state == OrchState::WaitingHuman);
+}
+
+TEST_CASE("accès en lecture : chemin remplacé par un lien, l'accord est retiré et signalé") {
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    AccessDirs f;
+    fs::create_directories(f.base / "prive");
+    util::writeFileAtomic(f.base / "prive" / "secret.md", "x");
+    AccessBook b;
+    REQUIRE(b.request({f.str(f.outside / "annexes"), "x"}, {}, "/nulle/part"));
+    REQUIRE(b.request({f.str(f.outside / "rapport.md"), "x"}, {}, "/nulle/part"));
+    REQUIRE(b.decide(1, AccessState::Always));
+    REQUIRE(b.decide(2, AccessState::Always));
+    REQUIRE(b.dirs().size() == 1);
+    REQUIRE(b.readRules().size() == 1);
+    b.takeReplies();
+    fs::remove_all(f.outside / "annexes");
+    fs::create_directory_symlink(f.base / "prive", f.outside / "annexes");
+    fs::remove(f.outside / "rapport.md");
+    fs::create_symlink(f.base / "prive" / "secret.md", f.outside / "rapport.md");
+    AccessBook again;
+    again.fromJson(b.toJson());
+    CHECK(b.dirs().empty());
+    CHECK(b.readRules().empty());
+    CHECK(again.dirs().empty());
+    CHECK(again.readRules().empty());
+    CHECK(b.takeReplies().find("accord est retiré") != std::string::npos);
+    CHECK(b.entries.empty());
+#endif
+}
+
+TEST_CASE("accès en lecture : chemin momentanément absent, non transmis mais accord gardé") {
+    namespace fs = std::filesystem;
+    AccessDirs f;
+    AccessBook b;
+    REQUIRE(b.request({f.str(f.outside / "annexes"), "x"}, {}, "/nulle/part"));
+    REQUIRE(b.decide(1, AccessState::Always));
+    b.takeReplies();
+    fs::rename(f.outside, f.base / "debranche");
+    CHECK(b.dirs().empty());
+    CHECK(b.takeReplies().empty());
+    CHECK(b.entries.size() == 1);
+    fs::rename(f.base / "debranche", f.outside);
+    CHECK(b.dirs().size() == 1);
+}
+
+TEST_CASE("accès en lecture : le retrait d'un accord devenu un lien apparaît au journal") {
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    AccessDirs f;
+    fs::create_directories(f.base / "prive");
+    FakeHost h;
+    h.projDir = f.str(f.project);
+    Orchestrator o;
+    o.settings.objective = "Bilan";
+    REQUIRE(o.start(h));
+    h.answer("brain", ask(f.str(f.outside / "annexes")) + "@@TERMINE\nPresque.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.decideAccess(h, 1, AccessState::Always));
+    fs::remove_all(f.outside / "annexes");
+    fs::create_directory_symlink(f.base / "prive", f.outside / "annexes");
+    o.tick(h);
+    o.tick(h);
+    CHECK(o.access.entries.empty());
+    CHECK(h.brainDirs.empty());
+    CHECK(std::any_of(o.log.begin(), o.log.end(),
+                      [](const auto& l) { return l.text.find("accord est retiré") != std::string::npos; }));
+#endif
+}
+
+TEST_CASE("accès en lecture : orchestration terminée et rechargée, la conversation du cerveau n'est pas rouverte") {
+    struct Counting : FakeHost {
+        int opened = 0;
+        bool exists = true;
+        bool ensureOpen(const std::string& id) override { return ++opened, exists && FakeHost::ensureOpen(id); }
+    };
+    AccessDirs f;
+    Counting h;
+    h.projDir = f.str(f.project);
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    o.access.noteIssued({"Bash(git status:*)"});  // l'hôte mémorise toujours les règles posées
+    REQUIRE(o.access.request({f.str(f.outside / "annexes"), "x"}, {}, "/nulle/part"));
+    REQUIRE(o.decideAccess(h, 1, AccessState::Always));
+    h.answer("brain", "@@TERMINE\nFait.\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    REQUIRE(o.state == OrchState::Finished);
+    for (bool exists : {true, false}) {
+        CAPTURE(exists);
+        Orchestrator back;
+        back.fromJson(o.toJson());
+        h.opened = 0;
+        h.exists = exists;
+        for (int i = 0; i < 50; ++i) back.tick(h);
+        CHECK(h.opened == 0);
+    }
+    // Réglages encore à remettre à jour et conversation disparue : un seul essai.
+    Orchestrator gone;
+    nlohmann::json j = o.toJson();
+    j["access"]["dirty"] = true;
+    gone.fromJson(j);
+    h.opened = 0;
+    h.exists = false;
+    for (int i = 0; i < 50; ++i) gone.tick(h);
+    CHECK(h.opened == 1);
 }
 
 // ---------------------------------------------------------------------------

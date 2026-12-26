@@ -5771,9 +5771,16 @@ bool Orchestrator::decideAccess(OrchestratorHost& h, int id, AccessState choice)
 
 void Orchestrator::syncAccess(OrchestratorHost& h) {
     if (state == OrchState::Finished || state == OrchState::Idle) access.endObjective();
-    if (!access.dirty || brainConvId.empty() || h.status(brainConvId).busy || !h.ensureOpen(brainConvId)) return;
+    const bool due = access.dirty && !brainConvId.empty() && !h.status(brainConvId).busy;
+    const bool open = due && h.ensureOpen(brainConvId);
+    if (open) access.recheck();
+    for (const std::string& n : access.notices) addLog(&h, n, true), changed = true;
+    access.notices.clear();
+    if (!due) return;
+    // Conversation disparue : pas de nouvel essai à chaque image, le prochain message au cerveau pose les réglages.
     access.dirty = false;
-    h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(h.projectDir()), brainDirs(h.projectDir()));
+    changed = true;
+    if (open) h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(h.projectDir()), brainDirs(h.projectDir()));
 }
 
 void Orchestrator::applyBrainSwitch(OrchestratorHost& h, const Directives& d) {
