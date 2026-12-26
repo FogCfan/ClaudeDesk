@@ -1230,13 +1230,32 @@ static std::string githubSlug(const std::string& url) {
     return ok ? slug : std::string();
 }
 
-// « compte/dépôt » du dépôt GitHub d'origine, lu dans .git/config ("" = aucun) : `gh` le reçoit par -R.
+// Dossier qui porte la configuration : `.git`, ou pour un worktree (`.git` est un fichier) celui que désignent
+// `gitdir:` puis `commondir`.
+static std::filesystem::path gitConfigDir(const std::filesystem::path& dotGit) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(dotGit, ec)) return dotGit;
+    std::string text;
+    util::readFile(dotGit, text);
+    text = util::trim(text);
+    if (!util::startsWith(text, "gitdir:")) return dotGit;
+    auto resolve = [](const std::filesystem::path& base, const std::string& to) {
+        const std::filesystem::path p = util::pathFromUtf8(to);
+        return p.is_absolute() ? p : (base / p).lexically_normal();
+    };
+    const std::filesystem::path dir = resolve(dotGit.parent_path(), util::trim(text.substr(7)));
+    std::string common;
+    if (!util::readFile(dir / "commondir", common) || util::trim(common).empty()) return dir;
+    return resolve(dir, util::trim(common));
+}
+
+// « compte/dépôt » du dépôt GitHub d'origine, lu dans la configuration git ("" = aucun) : `gh` le reçoit par -R.
 static std::string githubRepo(const std::string& dir) {
     std::error_code ec;
     for (std::filesystem::path p = util::pathFromUtf8(dir); !p.empty(); p = p.parent_path()) {
         if (std::filesystem::exists(p / ".git", ec)) {
             std::string text, section, first;
-            util::readFile(p / ".git" / "config", text);
+            util::readFile(gitConfigDir(p / ".git") / "config", text);
             for (const std::string& raw : util::splitLines(text)) {
                 const std::string line = util::trim(raw);
                 if (util::startsWith(line, "[")) {
@@ -2294,6 +2313,7 @@ json publishToJson(const PublishRequest& r) {
             {"uncommitted", r.uncommitted}, {"warnings", w},             {"approved", r.approved},
             {"overridden", r.overridden},  {"failure", (int)r.failure},  {"message", r.message},
             {"detail", r.detail},          {"at", r.at},                 {"told", r.told},
+            {"unconfirmed", r.unconfirmed}, {"rechecks", r.rechecks},
             {"ci", {{"state", (int)r.ci.state}, {"sha", r.ci.sha}, {"repo", r.ci.repo}, {"detail", r.ci.detail},
                     {"since", r.ci.since}, {"told", r.ci.told}}}};
 }
@@ -2326,6 +2346,8 @@ PublishRequest publishFromJson(const json& j) {
     r.detail = j.value("detail", std::string());
     r.at = j.value("at", (int64_t)0);
     r.told = j.value("told", true);  // fichier d'une version précédente : rien à redire
+    r.unconfirmed = j.value("unconfirmed", false);
+    r.rechecks = j.value("rechecks", 0);
     if (const json c = j.value("ci", json::object()); c.is_object()) {
         r.ci.state = (CiState)std::clamp(c.value("state", 0), 0, (int)CiState::Timeout);
         r.ci.sha = c.value("sha", std::string());
@@ -2358,6 +2380,32 @@ std::vector<std::pair<std::string, std::vector<std::string>>> logRecords(const s
 }
 
 constexpr size_t kOutputCap = 4u << 20;  // au-delà, ProcessRunner coupe la sortie
+
+// Sha de la branche dans la sortie de `git ls-remote` ("" = absente).
+std::string onlineHead(const std::string& out, const std::string& branch, size_t len) {
+    std::string online;
+    for (const std::string& line : util::splitLines(out))
+        if (util::endsWith(util::trim(line), "\trefs/heads/" + branch)) online = util::trim(line).substr(0, len);
+    return online;
+}
+
+std::string mismatchText(const std::string& branch, const std::string& online, const std::string& sha) {
+    return "Après l'envoi, la branche « " + branch + " » en ligne n'est pas à la version validée (" +
+           (online.empty() ? std::string("introuvable") : online.substr(0, 8) + " au lieu de " + sha.substr(0, 8)) + ").";
+}
+
+// Erreur de `gh` qui peut passer d'elle-même (réseau, serveur, quota) : on réessaie plus longtemps.
+bool ghTransient(const std::string& out) {
+    if (classifyPublishFailure(out) == PublishFailure::Network) return true;
+    for (const char* mark : {"error connecting to", "dial tcp", "i/o timeout", "TLS handshake timeout", "connection reset",
+                             "EOF", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "rate limit"})
+        if (out.find(mark) != std::string::npos) return true;
+    return false;
+}
+
+std::string publishedText(const PublishRequest& p) {
+    return "Publié sur « " + p.remote + " », branche « " + p.remoteBranch + " ».";
+}
 
 }  // namespace
 
@@ -2856,15 +2904,13 @@ void Orchestrator::publishSend(OrchestratorHost& h, PublishRun& run) {
     if (!r->ok() && !(r = run.git({"branch", "--set-upstream-to=" + p.remote + "/" + p.remoteBranch, p.branch}))) return;
     // Le code de sortie ne suffit pas : on relit la branche en ligne.
     if (!(r = run.git({"ls-remote", "--heads", p.remote, "refs/heads/" + p.remoteBranch}, 90))) return;
-    if (!r->ok()) return failed(r);
-    std::string online;
-    for (const std::string& line : util::splitLines(r->output))
-        if (util::endsWith(util::trim(line), "\trefs/heads/" + p.remoteBranch)) online = util::trim(line).substr(0, p.sha.size());
-    if (online != p.sha)
-        return publishFail(h, PublishFailure::Other, "",
-                           "Après l'envoi, la branche « " + p.remoteBranch + " » en ligne n'est pas à la version validée (" +
-                               (online.empty() ? std::string("introuvable") : online.substr(0, 8) + " au lieu de " + p.sha.substr(0, 8)) +
-                               ").");
+    // L'envoi a réussi : une relecture impossible ne veut pas dire que rien n'est parti.
+    const bool unread = !r->ok();
+    if (!unread) {
+        const std::string online = onlineHead(r->output, p.remoteBranch, p.sha.size());
+        if (online != p.sha)
+            return publishFail(h, PublishFailure::Other, "", mismatchText(p.remoteBranch, online, p.sha));
+    }
     // Adresse telle qu'elle est configurée : c'est elle qui dit si le dépôt est sur GitHub.
     if (!(r = run.git({"config", "--get", "remote." + p.remote + ".url"}))) return;
     const std::string slug = r->ok() ? githubSlug(text()) : std::string();
@@ -2877,9 +2923,14 @@ void Orchestrator::publishSend(OrchestratorHost& h, PublishRun& run) {
     p.state = PublishState::Published;
     p.failure = PublishFailure::None;
     p.detail.clear();
-    p.message = "Publié sur « " + p.remote + " », branche « " + p.remoteBranch + " ».";
+    p.unconfirmed = unread;
+    p.rechecks = unread ? kConfirmTries : 0;
+    confirmNext_ = h.now() + kConfirmSeconds;
+    p.message = unread ? "Envoyée, non confirmée : la version en ligne sera relue dans un moment." : publishedText(p);
     p.at = h.now();
-    publishNote_ = "Publication faite : « " + p.branch + " » → « " + p.remote + " » (" + p.sha.substr(0, 8) + ")." +
+    publishNote_ = std::string(unread ? "Publication envoyée, non confirmée (relecture impossible pour l'instant)"
+                                      : "Publication faite") +
+                   " : « " + p.branch + " » → « " + p.remote + " » (" + p.sha.substr(0, 8) + ")." +
                    (create ? " Dépôt GitHub privé « " + p.repoName + " » créé et relié sous « origin »." : "") +
                    (p.ci.state == CiState::Watching
                         ? " ClaudeDesk suit les tests en ligne et te donnera leur résultat : ne les surveille pas toi-même."
@@ -2953,7 +3004,7 @@ std::string ciText(const PublishCi& ci) {
         case CiState::Success: return "tests en ligne réussis";
         case CiState::Failure: return "tests en ligne en échec";
         case CiState::NoRuns: return "pas de tests en ligne";
-        case CiState::Unavailable: return "tests en ligne non suivis : `gh` absent ou non connecté";
+        case CiState::Unavailable: return "tests en ligne non suivis : " + (ci.detail.empty() ? "`gh` indisponible" : ci.detail);
         case CiState::Timeout: return "tests en ligne non terminés dans le délai, suivi arrêté";
         case CiState::None: break;
     }
@@ -2961,6 +3012,51 @@ std::string ciText(const PublishCi& ci) {
 }
 
 }  // namespace
+
+void Orchestrator::tickConfirm(OrchestratorHost& h) {
+    CommandRunner* r = h.gitRunner();
+    if (!r) return;
+    PublishRequest& p = publish_;
+    const bool due = p.state == PublishState::Published && p.unconfirmed && p.rechecks > 0;
+    if (confirmOp_ >= 0 && (!due || p.sha != confirmSha_)) {  // remplacé entre-temps
+        r->cancel(confirmOp_);
+        confirmOp_ = -1;
+        confirmNext_ = 0;
+    }
+    if (!due) return;
+    if (confirmOp_ < 0) {
+        if (h.now() < confirmNext_ || h.projectDir().empty()) return;
+        std::string error;
+        const std::string dir = gitDir(h.projectDir(), error);
+        if (!error.empty()) return;
+        confirmOp_ = r->startWithEnv("git", {"ls-remote", "--heads", p.remote, "refs/heads/" + p.remoteBranch}, dir, 90,
+                                     quietGitEnv(false));
+        confirmSha_ = p.sha;
+        return;
+    }
+    CommandResult res;
+    if (!r->poll(confirmOp_, res)) return;
+    confirmOp_ = -1;
+    confirmNext_ = h.now() + kConfirmSeconds;
+    changed = true;
+    --p.rechecks;
+    if (!res.ok()) {
+        if (p.rechecks > 0) return;
+        p.message = "Envoyée, non confirmée : la version en ligne n'a pas pu être relue.";
+        addLog(&h, p.message, true);
+        return;
+    }
+    p.unconfirmed = false;
+    p.told = false;
+    const std::string online = onlineHead(res.output, p.remoteBranch, p.sha.size());
+    if (online != p.sha) {
+        publishFail(h, PublishFailure::Other, "", mismatchText(p.remoteBranch, online, p.sha));
+        publishWake_ = true;
+        return;
+    }
+    p.message = publishedText(p);
+    addLog(&h, p.message, true);
+}
 
 void Orchestrator::tickCi(OrchestratorHost& h) {
     CommandRunner* r = h.gitRunner();
@@ -2974,9 +3070,11 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
     if (ci.state != CiState::Watching) return;
     if (ciOp_ < 0) {
         if (h.now() < ciNext_ || h.projectDir().empty()) return;
-        ciOp_ = r->startWithEnv(ghExe(), {"run", "list", "--commit", ci.sha, "-R", ci.repo, "--json",
-                                          "name,status,conclusion,url", "-L", "50"},
-                                h.projectDir(), 60, quietGitEnv(false));
+        if (ciOpSha_ != ci.sha) ciErrors_ = 0, ciNoCommit_ = false;
+        std::vector<std::string> args = {"run", "list", "-R", ci.repo, "--json", "name,status,conclusion,url", "-L", "50"};
+        if (ciNoCommit_) args[5] += ",headSha", args[7] = "100";
+        else args.insert(args.begin() + 2, {"--commit", ci.sha});
+        ciOp_ = r->startWithEnv(ghExe(), args, h.projectDir(), 60, quietGitEnv(false));
         ciOpSha_ = ci.sha;
         return;
     }
@@ -2993,7 +3091,7 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
             publish_.told = false;
             if (result == CiState::Failure) publish_.at = h.now();  // une carte fermée revient
         }
-        if (result == CiState::Success || result == CiState::Failure) publishWake_ = true;
+        if (result == CiState::Success || result == CiState::Failure || result == CiState::Unavailable) publishWake_ = true;
         changed = true;
         addLog(&h, logText, true);
     };
@@ -3002,12 +3100,29 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
     if (res.ok())
         if (const size_t at = res.output.find('['); at != std::string::npos)
             runs = json::parse(res.output.substr(at), nullptr, false);
-    if (!res.ok() && ((!res.error.empty() && res.error.find("délai") == std::string::npos) || res.exitCode == 127 ||
-                      classifyPublishFailure(res.output) == PublishFailure::Auth))
-        return conclude(CiState::Unavailable, "",
-                        "Tests en ligne non suivis : `gh` absent ou non connecté. La publication est faite.");
+    auto unavailable = [&](const std::string& why) {
+        conclude(CiState::Unavailable, why, "Tests en ligne non suivis : " + why + ". La publication est faite.");
+    };
+    if (!res.ok()) {
+        const std::string out = res.output + "\n" + res.error;
+        if (!ciNoCommit_ && out.find("unknown flag: --commit") != std::string::npos) {
+            ciNoCommit_ = true;
+            ciNext_ = 0;
+            return;
+        }
+        if ((!res.error.empty() && res.error.find("délai") == std::string::npos) || res.exitCode == 127 ||
+            classifyPublishFailure(res.output) == PublishFailure::Auth)
+            return unavailable("`gh` absent ou non connecté");
+        const bool transient = ghTransient(out);
+        if (++ciErrors_ >= (transient ? kCiNetworkTries : kCiErrorTries)) {
+            std::string said = util::firstLine(util::trim(util::trim(res.output).empty() ? res.error : res.output), 160);
+            if (said.empty()) said = "code " + std::to_string(res.exitCode);
+            return unavailable((transient ? "GitHub injoignable (" : "`gh` répond en erreur (") + maskSecrets(said) + ")");
+        }
+    } else
+        ciErrors_ = 0;
 
-    bool pending = !runs.is_array() || runs.empty();
+    bool any = false, unfinished = false, succeeded = false;
     std::string names, detail;
     if (runs.is_array())
         for (const json& run : runs) {
@@ -3018,22 +3133,30 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
                 std::replace(v.begin(), v.end(), '\n', ' ');
                 return maskSecrets(util::truncateUtf8(v, 200));
             };
+            if (ciNoCommit_ && field("headSha") != ci.sha) continue;
+            any = true;
             if (field("status") != "completed") {
-                pending = true;
+                unfinished = true;
                 continue;
             }
             const std::string end = field("conclusion");
+            succeeded = succeeded || end == "success";
             if (end == "success" || end == "skipped" || end == "neutral") continue;
             names += (names.empty() ? "" : ", ") + field("name");
             detail += (detail.empty() ? "- " : "\n- ") + field("name") + " : " + field("url");
         }
-    if (runs.is_array() && runs.empty() && elapsed >= kCiNoRunSeconds)
+    const bool pending = !any || unfinished;
+    if (runs.is_array() && !any && elapsed >= kCiNoRunSeconds)
         return conclude(CiState::NoRuns, "", "Pas de tests en ligne pour la version publiée.");
     if (pending && elapsed < kCiTimeoutSeconds) return;
     if (!detail.empty()) return conclude(CiState::Failure, detail, "Tests en ligne en échec : " + names);
     if (pending)
         return conclude(CiState::Timeout, "",
                         "Tests en ligne : pas de résultat après " + std::to_string(kCiTimeoutSeconds / 60) + " min, suivi arrêté.");
+    if (!succeeded) {  // tout ignoré : la vraie suite n'est peut-être pas encore inscrite
+        if (elapsed < kCiNoRunSeconds) return;
+        return conclude(CiState::NoRuns, "", "Pas de tests en ligne pour la version publiée : toutes les exécutions sont ignorées.");
+    }
     conclude(CiState::Success, "", "Tests en ligne réussis.");
 }
 
@@ -3052,7 +3175,7 @@ std::string Orchestrator::publicationSection() {
             case S::Checking: line = "en préparation"; break;
             case S::Pending: line = "en attente d'accord"; break;
             case S::Sending: line = "envoi en cours"; break;
-            case S::Published: line = "envoyée"; break;
+            case S::Published: line = p.unconfirmed ? "envoyée, non confirmée" : "envoyée"; break;
             case S::Refused: line = "refusée"; break;
             case S::Failed: line = "échec : " + maskSecrets(p.message); break;
             case S::None: break;
@@ -3246,13 +3369,24 @@ std::vector<std::string> Orchestrator::brainTools() const {
 // autre commande est refusée sans question (vérifié : `git status` passe, `cmake --version` est refusé). Sans ce
 // mode, le classifieur du mode auto aurait pu laisser passer un build. Avant : l'orchestrateur de Harvest finissait
 // « à l'aveugle », sans savoir si un commit était poussé ni si la CI était verte.
+std::string Orchestrator::brainGhRepo(const std::string& projectDir) const {
+    const std::string set = repoDirSetting(settings.repoDir);
+    if (set.empty()) {
+        brainGh_ = {};
+        return {};
+    }
+    const std::string dir = joinRepoDir(projectDir, set);
+    if (brainGh_.first != dir) brainGh_ = {dir, githubRepo(dir)};
+    return brainGh_.second;
+}
+
 std::vector<std::string> Orchestrator::brainAllowRules(const std::string& projectDir) const {
     const std::vector<std::string> files = access.readRules();  // fichiers accordés un à un
     if (!settings.brainReadOnly) return files;
     const std::string set = repoDirSetting(settings.repoDir);
     std::vector<std::string> r =
         set.empty() ? brainReadCommands()
-                    : brainReadCommandsFor(shellArg(set), githubRepo(joinRepoDir(projectDir, set)));
+                    : brainReadCommandsFor(shellArg(set), brainGhRepo(projectDir));
     if (brainWritesDocs()) r.insert(r.end(), brainDocRules().begin(), brainDocRules().end());
     r.insert(r.end(), files.begin(), files.end());
     return r;
@@ -3390,7 +3524,7 @@ std::string accessPrompt() {
 std::string Orchestrator::brainPrompt(const std::string& projectDir) const {
     const std::string set = repoDirSetting(settings.repoDir);
     const std::string repoArg = set.empty() ? std::string() : shellArg(set);
-    const std::string ghRepo = set.empty() ? std::string() : githubRepo(joinRepoDir(projectDir, set));
+    const std::string ghRepo = brainGhRepo(projectDir);
     const std::string ghList = "gh run list" + (ghRepo.empty() ? std::string() : " -R " + ghRepo);
     std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
                                  settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds,
@@ -4637,6 +4771,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     }
     publishHold_ = false;
     ciAnnounced_ = false;
+    brainGh_ = {};
     pauseReason.clear();
     pauseNote.clear();
     pauseUntil = 0;
@@ -5384,6 +5519,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
     syncRepoDir(h);
     if (state != OrchState::Idle) tickIsolation(h);
     tickPush(h);
+    tickConfirm(h);
     tickCi(h);
     tickJobs(h);
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
@@ -7925,6 +8061,7 @@ json Orchestrator::toJson() const {
             {"teamNotes", teamNotes_},
             {"preparedNote", preparedNote_},
             {"publishRequest", publishToJson(publish_)},
+            {"brainGh", {{"dir", brainGh_.first}, {"repo", brainGh_.second}}},
             {"publishChecking", pubJob_ && !pubJob_->send},
             {"publishNote", publishNote_},
             {"publishHold", publishHold_},
@@ -8286,6 +8423,8 @@ void Orchestrator::fromJson(const json& j) {
     lastBrainMessage_ = j.value("lastBrainMessage", std::string());
     preparedNote_ = j.value("preparedNote", std::string());
     publish_ = publishFromJson(j.value("publishRequest", json::object()));
+    const json gh = j.value("brainGh", json::object());
+    brainGh_ = {gh.value("dir", std::string()), gh.value("repo", std::string())};
     publishNote_ = j.value("publishNote", std::string());
     publishHold_ = j.value("publishHold", false);
     publishWake_ = j.value("publishWake", false);

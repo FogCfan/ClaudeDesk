@@ -445,6 +445,10 @@ struct PublishCi {
 inline constexpr int64_t kCiPollSeconds = 60;
 inline constexpr int64_t kCiNoRunSeconds = 5 * 60;   // aucune exécution : pas de tests en ligne
 inline constexpr int64_t kCiTimeoutSeconds = 60 * 60;
+inline constexpr int kCiErrorTries = 3;              // `gh` refuse (option inconnue, 404…) : relevés de suite
+inline constexpr int kCiNetworkTries = 15;           // coupure réseau : relevés de suite
+inline constexpr int64_t kConfirmSeconds = 60;       // envoi non confirmé : relecture de la branche en ligne
+inline constexpr int kConfirmTries = 5;
 
 // La demande de publication d'une orchestration (une seule à la fois : la nouvelle remplace la précédente).
 struct PublishRequest {
@@ -473,6 +477,8 @@ struct PublishRequest {
     int64_t at = 0;                    // dernier changement d'état
     bool told = false;                 // conclusion déjà transmise à l'orchestrateur
     PublishCi ci;                      // survit à la demande suivante, jusqu'au prochain envoi
+    bool unconfirmed = false;          // envoyée, mais la branche en ligne n'a pas pu être relue
+    int rechecks = 0;                  // relectures restantes
     bool sendable() const { return state == PublishState::Pending && blocked.empty(); }
 };
 
@@ -1194,6 +1200,15 @@ private:
     std::string ciOpSha_;
     int64_t ciNext_ = 0;        // pas de nouveau relevé avant cette heure
     bool ciAnnounced_ = false;  // il sait que les tests tournent
+    int ciErrors_ = 0;          // relevés en erreur de suite
+    bool ciNoCommit_ = false;   // `gh` sans `--commit` : tri sur `headSha`
+    void tickConfirm(OrchestratorHost& h);
+    int confirmOp_ = -1;        // `git ls-remote` d'un envoi non confirmé
+    std::string confirmSha_;
+    int64_t confirmNext_ = 0;
+    // Dépôt GitHub cité dans les consignes et les règles : figé pour l'orchestration (cache), {dossier, « compte/dépôt »}.
+    mutable std::pair<std::string, std::string> brainGh_;
+    std::string brainGhRepo(const std::string& projectDir) const;
     void tickCi(OrchestratorHost& h);
     std::string publicationSection();  // lignes jointes au prochain message ; marque ce qui est transmis
     bool publishHold_ = false;  // il a redemandé la même publication sans rien d'autre : on attend l'humain

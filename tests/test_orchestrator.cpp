@@ -3852,6 +3852,166 @@ TEST_CASE("publication : sans `gh`, sans exécution ou trop long, la publication
     }
 }
 
+TEST_CASE("publication : une erreur définitive de `gh` arrête le suivi et prévient le cerveau") {
+    for (const char* error : {"unknown flag: --json", "failed to get runs: HTTP 404: Not Found"}) {
+        CAPTURE(error);
+        PubRepo repo("ci_404");
+        asGitHub(repo);
+        repo.commit("a.txt", "a\n", "a");
+        GhRunner gh;
+        gh.reply(error, 1);
+        FakeHost h;
+        Orchestrator o;
+        startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+        REQUIRE(tickUntil(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+        h.answer("brain", "@@ATTENDRE");
+        for (int i = 0; i < 60; ++i) h.t += 10, o.tick(h);  // 10 minutes
+        CHECK(o.publishRequest().ci.state == CiState::Unavailable);
+        REQUIRE(h.convs["brain"].received.size() > 2);
+        CHECK(h.convs["brain"].received.back().find(error) != std::string::npos);
+    }
+}
+
+TEST_CASE("publication : une coupure réseau est réessayée, mais pas sans fin") {
+    const char* cut = "error connecting to api.github.com\ncheck your internet connection";
+    for (bool recovers : {true, false}) {
+        CAPTURE(recovers);
+        PubRepo repo("ci_reseau");
+        asGitHub(repo);
+        repo.commit("a.txt", "a\n", "a");
+        GhRunner gh;
+        gh.reply(cut, 1);
+        FakeHost h;
+        Orchestrator o;
+        startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+        REQUIRE(tickUntil(o, h, [&] {
+            if (recovers && gh.calls.size() >= 5) gh.reply(kRunsOk);
+            if (o.publishRequest().ci.state != CiState::Watching) return true;
+            h.t += 10;
+            return false;
+        }));
+        CHECK(o.publishRequest().ci.state == (recovers ? CiState::Success : CiState::Unavailable));
+        CHECK(gh.calls.size() > 4);
+        CHECK(gh.calls.size() <= 20);
+    }
+}
+
+// `gh` trop ancien pour `--commit` : il faut lister sans, et trier soi-même sur `headSha`.
+struct OldGh : GhRunner {
+    std::string list;
+    int startWithEnv(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd, int timeout,
+                     const std::vector<EnvOverride>& env) override {
+        if (isGh(exe)) {
+            if (std::find(args.begin(), args.end(), "--commit") != args.end()) reply("unknown flag: --commit", 1);
+            else reply(list);
+        }
+        return GhRunner::startWithEnv(exe, args, cwd, timeout, env);
+    }
+};
+
+TEST_CASE("publication : sans `--commit`, les tests en ligne sont triés sur la version envoyée") {
+    PubRepo repo("ci_ancien");
+    asGitHub(repo);
+    const std::string sha = repo.commit("a.txt", "a\n", "a");
+    OldGh gh;
+    gh.list = R"([{"name":"Ancien","status":"completed","conclusion":"failure","url":"u","headSha":"0000"},
+{"name":"Tests","status":"completed","conclusion":"success","url":"u","headSha":")" + sha + R"("}])";
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    REQUIRE(watchCi(o, h));
+    CHECK(o.publishRequest().ci.state == CiState::Success);
+}
+
+TEST_CASE("publication : des exécutions toutes ignorées ne sont pas des tests réussis") {
+    PubRepo repo("ci_ignore");
+    asGitHub(repo);
+    repo.commit("a.txt", "a\n", "a");
+    GhRunner gh;
+    gh.reply(R"([{"name":"Tests","status":"completed","conclusion":"skipped","url":"u"}])");
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    REQUIRE(watchCi(o, h));
+    CHECK(o.publishRequest().ci.state == CiState::NoRuns);
+}
+
+// Le réseau tombe entre l'envoi et la relecture de la branche en ligne ; `back` le rétablit.
+struct CutAfterPush : GhRunner {
+    bool back = false;
+    int cuts = 0;
+    int startWithEnv(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd, int timeout,
+                     const std::vector<EnvOverride>& env) override {
+        if (!back && std::find(args.begin(), args.end(), "ls-remote") != args.end() &&
+            util::startsWith(args.back(), "refs/heads/")) {
+            ++cuts;
+            fake[next].exitCode = 128;
+            fake[next].output = "fatal: unable to access: Could not resolve host: github.com";
+            return next++;
+        }
+        return GhRunner::startWithEnv(exe, args, cwd, timeout, env);
+    }
+};
+
+TEST_CASE("publication : envoyée mais non confirmée, la branche en ligne est relue plus tard") {
+    for (bool recovers : {true, false}) {
+        CAPTURE(recovers);
+        PubRepo repo("coupure");
+        asGitHub(repo);
+        const std::string sha = repo.commit("a.txt", "a\n", "a");
+        CutAfterPush gh;
+        FakeHost h;
+        Orchestrator o;
+        startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+        const PublishRequest& p = o.publishRequest();
+        REQUIRE(repo.remoteHead() == sha);  // le commit est bien en ligne
+        CHECK(p.state == PublishState::Published);
+        CHECK(p.message.find("non confirmée") != std::string::npos);
+        Orchestrator back;  // la relecture reste due après un redémarrage
+        back.fromJson(o.toJson());
+        gh.back = recovers;
+        for (int i = 0; i < 400; ++i) {
+            h.t += 30;
+            back.tick(h);
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        CHECK(back.publishRequest().state == PublishState::Published);
+        CHECK((back.publishRequest().message.find("non confirmée") == std::string::npos) == recovers);
+        if (!recovers) CHECK((gh.cuts > 1 && gh.cuts <= 8));
+    }
+}
+
+TEST_CASE("publication : dépôt réglé, les consignes ne changent pas quand un distant apparaît") {
+    PubRepo repo("distant_neuf", false);
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.repoDir = "projet";
+    const std::string root = repo.root.generic_string();
+    const std::string prompt = o.brainPrompt(root);
+    const auto rules = o.brainAllowRules(root);
+    repo.git({"remote", "add", "origin", "https://github.com/exemple/projet.git"});  // ce que fait la première publication
+    CHECK((o.brainPrompt(root) == prompt));
+    CHECK((o.brainAllowRules(root) == rules));
+    Orchestrator back;  // la valeur du départ est enregistrée
+    back.fromJson(o.toJson());
+    CHECK((back.brainPrompt(root) == prompt));
+    o.settings.repoDir.clear();  // réglage changé : relu
+    o.brainPrompt(root);
+    o.settings.repoDir = "projet";
+    CHECK(o.brainPrompt(root).find("exemple/projet") != std::string::npos);
+}
+
+TEST_CASE("publication : dépôt réglé sur un worktree, le distant GitHub est reconnu") {
+    PubRepo repo("worktree");
+    asGitHub(repo);
+    repo.git({"worktree", "add", "-b", "autre", (repo.root / "copie").string()});
+    REQUIRE(fs::is_regular_file(repo.root / "copie" / ".git"));
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.repoDir = "copie";
+    CHECK(o.brainPrompt(repo.root.generic_string()).find("exemple/projet") != std::string::npos);
+}
+
 TEST_CASE("publication : reprise des anciens réglages") {
     auto load = [](bool push, bool isolation) {
         auto j = Orchestrator().toJson();

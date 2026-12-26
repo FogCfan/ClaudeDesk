@@ -103,7 +103,7 @@ void App::drawRunPublish(const std::string& id) {
     using Ci = claude::CiState;
     const Ci ci = p.state == S::Published && p.ci.sha == p.sha ? p.ci.state : Ci::None;
     const ImVec4 tone = ci == Ci::Failure           ? pal.warn
-                        : p.state == S::Published  ? pal.ok
+                        : p.state == S::Published  ? (p.unconfirmed ? pal.warn : pal.ok)
                         : p.state == S::Failed || !p.warnings.empty() ? pal.warn
                                                                       : pal.accent;
     ImGui::PushID("publication");
@@ -114,7 +114,9 @@ void App::drawRunPublish(const std::string& id) {
                       ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
 
     ImGui::PushFont(fontBold, 0.0f);
-    wrapped(p.state == S::Published ? (p.commitCount > 0 || p.createRepo ? "Publié sur GitHub" : "Rien à publier")
+    wrapped(p.state == S::Published ? (p.unconfirmed                        ? "Publication envoyée"
+                                       : p.commitCount > 0 || p.createRepo ? "Publié sur GitHub"
+                                                                           : "Rien à publier")
             : p.state == S::Failed  ? "La publication a échoué"
             : p.state == S::Sending ? "Publication en cours"
                                     : "Publier sur GitHub ?");
@@ -193,6 +195,7 @@ void App::drawRunPublish(const std::string& id) {
                         ? repoLabel(p) + " · branche " + p.remoteBranch + " · " + publishCountText(p.commitCount)
                         : p.message,
                     &pal.dim);
+            if (p.unconfirmed) wrapped(p.message, &pal.warn);
             if (ci != Ci::None) {
                 if (ci == Ci::Watching) ui::anim::markBusy();
                 const char* label = ci == Ci::Watching      ? "Tests en ligne en cours…"
@@ -204,7 +207,8 @@ void App::drawRunPublish(const std::string& id) {
                 wrapped(label, ci == Ci::Success ? &pal.ok : ci == Ci::Failure ? &pal.warn : &pal.dim);
                 const std::string tip = ci == Ci::Failure       ? p.ci.detail
                                         : ci == Ci::Watching    ? "Relevés toutes les minutes, pendant une heure au plus."
-                                        : ci == Ci::Unavailable ? "L'outil « gh » est absent ou non connecté. La publication est faite."
+                                        : ci == Ci::Unavailable ? (p.ci.detail.empty() ? std::string("La publication est faite.")
+                                                                         : p.ci.detail + ". La publication est faite.")
                                         : ci == Ci::Timeout     ? "Suivi arrêté après une heure : voyez la page du dépôt."
                                                                 : "";
                 if (!tip.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip.c_str());
@@ -284,7 +288,7 @@ void App::drawRunPublish(const std::string& id) {
     ImGui::PopID();
 }
 
-// --panel publier:<cas> : demandes inventées (demande, secret, nonverifie, connexion, publie, ci, tableau, a-vous) pour les
+// --panel publier:<cas> : demandes inventées (demande, secret, nonverifie, connexion, publie, ci, nonconfirme, tableau, a-vous) pour les
 // captures. Rien n'est envoyé. Seulement sur une instance de capture, avec des données et un espace de travail à part.
 void App::demoPublish(const std::string& cas) {
     if (optScreenshot_.empty() || optDataDir_.empty() || optWorkspace_.empty()) return;
@@ -303,7 +307,7 @@ void App::demoPublish(const std::string& cas) {
         claude::OrchRun& run = *shownRun();
         run.engaged = true;
         const bool secret = cas == "secret", failed = cas == "connexion", ci = cas == "ci",
-                   done = cas == "publie" || ci;
+                   unread = cas == "nonconfirme", done = cas == "publie" || ci || unread;
         json request = {
             {"state", (int)(failed ? claude::PublishState::Failed : done ? claude::PublishState::Published
                                                                          : claude::PublishState::Pending)},
@@ -327,7 +331,9 @@ void App::demoPublish(const std::string& cas) {
                                                {{"file", "src/paiement.js"}, {"commit", "91bc04aa"}, {"kind", "clé d'API"}}})
                                 : json::array()},
             {"failure", (int)(failed ? claude::PublishFailure::Auth : claude::PublishFailure::None)},
-            {"message", cas == "connexion" ? claude::publishFailureText(claude::PublishFailure::Auth) : ""},
+            {"unconfirmed", unread},
+            {"message", unread ? "Envoyée, non confirmée : la version en ligne sera relue dans un moment."
+                        : cas == "connexion" ? claude::publishFailureText(claude::PublishFailure::Auth) : ""},
             {"detail", cas == "connexion" ? "fatal: could not read Username for 'https://github.com'" : ""},
             {"at", util::nowUnix()}};
         if (ci)

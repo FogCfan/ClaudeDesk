@@ -129,21 +129,26 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   transmise, chaque MESSAGE au cerveau porte « Publication : … » (jamais `brainPrompt` ni `brainAllowRules` : cache).
   Une conclusion n'est dite qu'une fois (`PublishRequest::told`, `PublishCi::told`). Un nouveau démarrage garde ce qui
   n'est pas conclu ou pas dit ; un changement de « Dossier du dépôt » l'abandonne.
-- **Contrôle après l'envoi** : `git ls-remote` relit la branche ; « envoyée » seulement si elle porte le sha validé.
+- **Contrôle après l'envoi** : `git ls-remote` relit la branche ; une autre version en ligne = échec. Relecture
+  impossible alors que l'envoi a réussi : « envoyée, non confirmée », relue toutes les 60 s, 5 fois au plus (`tickConfirm`).
 - **Tests en ligne** (`tickCi`) : si l'adresse configurée du distant est sur GitHub, `gh run list --commit <sha> -R …`
-  toutes les 60 s, sans bloquer. Aucune exécution après 5 min : « pas de tests en ligne » ; abandon à 60 min ; `gh` absent
-  ou non connecté : dit une fois, la publication reste faite. L'état (`PublishRequest::ci`) est enregistré, survit à la
+  toutes les 60 s, sans bloquer. Aucune exécution, ou toutes ignorées, après 5 min : « pas de tests en ligne » (un
+  succès exige au moins un `success`) ; abandon à 60 min. Suivi indisponible, avec sa raison, et publication toujours
+  faite : `gh` absent ou non connecté (aussitôt), erreur définitive (3 de suite), réseau coupé (15 de suite). Un `gh`
+  sans `--commit` liste tout et trie sur `headSha`. L'état (`PublishRequest::ci`) est enregistré, survit à la
   demande suivante jusqu'au prochain envoi, et l'orchestration reste chargée tant qu'il est suivi.
   ⚠ La première exécution terminée ne conclut pas : on attend que toutes celles listées le soient.
-- **Réveil** (`publishWake_`) : échec d'envoi, refus, tests réussis ou en échec, dans les limites de budget, de quota et
+- **Réveil** (`publishWake_`) : échec d'envoi, refus, tests réussis, en échec ou non suivis, dans les limites de budget, de quota et
   d'étapes. Tant que les tests tournent et que le cerveau le sait, `@@ATTENDRE` est admis et aucun compte rendu vide ne
   part. ⚠ Une orchestration terminée ou en pause n'est pas relancée : carte et journal seulement.
 - Carte (`src/ui/PublishCard.cpp`, `App::drawRunPublish`, 2026-12-23) : la même sur la page Orchestrateur, le volet
   « Voir » de « À vous » et le tableau de bord. Règles pures et testées dans `app/DashModel` (`publishChoices`,
   `publishAllowed`, `publishListed`). Un accord porte sur l'empreinte affichée (`publishStamp`) : si elle change, les
   boutons restent inertes un instant et la carte le dit. Aucun accord depuis la ligne « À vous » elle-même ; avec une
-  alerte, « Publier quand même » demande une seconde confirmation. `--panel publier:<cas>` : demandes inventées (`ci` : tests en ligne en échec).
+  alerte, « Publier quand même » demande une seconde confirmation. `--panel publier:<cas>` : demandes inventées (`ci` : tests en ligne en échec ; `nonconfirme` : relecture impossible).
 - Après « distant en avance » ou « la branche a changé », l'accord est retiré : « Réessayer » refait la demande.
+- Dépôt réglé : le « compte/dépôt » cité dans les consignes et les règles du cerveau est figé au démarrage (et relu si le
+  réglage change) pour ne pas réécrire le cache ; il suit aussi un worktree (`gitdir:` puis `commondir`).
 - Envoi : `git push <distant> <sha>:refs/heads/<branche>`, jamais forcé ; le sha est celui de la demande. Une nouvelle
   demande remplace la précédente ; la même redemandée seule fait attendre l'humain sans relancer le cerveau.
 - Isolation : seul part ce qui est vérifié et arrivé sur la branche de l'humain ; sinon `blocked` (avec `targetNote`),
