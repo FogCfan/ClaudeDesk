@@ -3224,52 +3224,115 @@ std::string Orchestrator::applyPrepared(const json& p) {
     return what;
 }
 
+namespace {
+// Le quota est arrondi au pour cent et partagé avec les autres conversations du compte : une mesure ne compte qu'à
+// partir de 5 % de fenêtre, et il en faut plusieurs pour annoncer un chiffre.
+constexpr double kRatioMinWindow = 0.05, kRatioMinCost = 0.5;
+constexpr size_t kRatioMin = 3, kRatioKept = 40;
+constexpr size_t kCostsKept = 200;  // par sorte de tâche
+constexpr size_t kEnoughTasks = 4;  // en deçà : pas de fourchette
+
+std::string costKey(const OrchTask& t) {
+    return (t.model.empty() ? std::string("modèle par défaut") : t.model) + (t.effort.empty() ? std::string() : "/" + t.effort);
+}
+
+// Compte gratuit ou local : son coût est un équivalent Claude fictif (sans cache), hors budget. Mêlé aux autres, il
+// faussait la moyenne (une tâche NVIDIA NIM à 5 $ pour des sonnet/low à 0,3 $).
+bool countsForCosts(const OrchTask& t) { return t.done && !t.failed && !t.freeAccount && t.cost > 0; }
+
+// « 2 à 5 % » : l'unité n'est écrite qu'une fois ; un seul chiffre quand les deux bornes s'écrivent pareil.
+std::string range(const std::string& lo, const std::string& hi) {
+    if (lo == hi) return hi;
+    const size_t unit = lo.find_last_of(' ');
+    return lo.substr(0, unit) + " à " + hi;
+}
+
+// Deux décimales dans une fourchette : « 0,60 à 1,30 $ » (formatUsd en donne quatre sous un dollar).
+std::string cents(double usd) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.2f $", usd);
+    std::string s = b;
+    if (const size_t dot = s.find('.'); dot != std::string::npos) s[dot] = ',';
+    return s;
+}
+}  // namespace
+
+void Orchestrator::learnRatio() {
+    if (!subscription) return;
+    auto restart = [&] {
+        ratioAnchorUsage_ = usageSpent;
+        ratioAnchorCost_ = ratioSeenCost_ = spentUsd;
+    };
+    if (usageSpent < ratioAnchorUsage_ - 1e-9 || spentUsd < ratioAnchorCost_ - 1e-9) return restart();  // remis à zéro
+    // Le coût n'est connu qu'en fin de tour, l'usage monte en continu : on ne mesure qu'à l'arrivée d'un coût.
+    if (spentUsd <= ratioSeenCost_ + 1e-9) return;
+    ratioSeenCost_ = spentUsd;
+    const double window = usageSpent - ratioAnchorUsage_, cost = spentUsd - ratioAnchorCost_;
+    if (window < kRatioMinWindow - 1e-9 || cost < kRatioMinCost) return;  // trop petit : on continue de cumuler
+    ratioSamples.push_back({window, cost});
+    if (ratioSamples.size() > kRatioKept) ratioSamples.erase(ratioSamples.begin());
+    restart();
+    changed = true;
+}
+
 double Orchestrator::windowPerUsd() const {
-    // usageSpent et spentUsd couvrent la même période (depuis le départ) : leur rapport donne le prix d'un dollar
-    // d'équivalent API en part de fenêtre. Trop peu de mesures : rien plutôt qu'un chiffre trompeur.
-    if (!subscription || spentUsd < 1.0 || usageSpent < 0.03) return -1;
-    return usageSpent / spentUsd;
+    if (!subscription || ratioSamples.size() < kRatioMin) return -1;
+    // Rapport des sommes, sans les mesures extrêmes (un cinquième de chaque côté) : usage d'ailleurs, coût tardif.
+    std::vector<RatioSample> v = ratioSamples;
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.window * b.cost < b.window * a.cost; });
+    const size_t trim = v.size() / 5;
+    double window = 0, cost = 0;
+    for (size_t i = trim; i < v.size() - trim; ++i) window += v[i].window, cost += v[i].cost;
+    return cost > 0 ? window / cost : -1;
+}
+
+void Orchestrator::archiveCost(const OrchTask& t) {
+    if (!countsForCosts(t)) return;
+    auto& v = costHistory[costKey(t)];
+    v.push_back(t.cost);
+    if (v.size() > kCostsKept) v.erase(v.begin());
 }
 
 std::string Orchestrator::observedCostsNote() const {
-    struct Agg {
-        double cost = 0;
-        int n = 0;
-    };
-    std::vector<std::pair<std::string, Agg>> groups;
+    std::map<std::string, std::vector<double>> all = costHistory;
     int freeTasks = 0;
     for (auto& t : tasks) {
-        if (!t.done || t.failed || t.cost <= 0) continue;
-        // Compte gratuit ou local : son coût est un équivalent Claude fictif (sans cache), hors budget. Mêlé aux
-        // autres, il faussait la moyenne (vu sur AIDGE : une tâche NVIDIA NIM à 5 $ pour des sonnet/low à 0,3 $).
-        if (t.freeAccount) {
-            ++freeTasks;
+        if (countsForCosts(t)) all[costKey(t)].push_back(t.cost);
+        else if (t.done && !t.failed && t.freeAccount && t.cost > 0) ++freeTasks;
+    }
+    std::vector<std::pair<std::string, std::vector<double>>> groups(all.begin(), all.end());
+    size_t total = 0;
+    for (auto& g : groups) total += g.second.size();
+    if (total < 2) return {};
+    std::stable_sort(groups.begin(), groups.end(), [](auto& a, auto& b) { return a.second.size() > b.second.size(); });
+    const double wpu = windowPerUsd();
+    std::string n = "Coûts observés par tâche dans cette orchestration (équivalent API" +
+                    std::string(wpu > 0 ? ", part de fenêtre de 5 h estimée" : subscription ? ", part de fenêtre : estimation incertaine" : "") +
+                    ") : ";
+    std::string left;
+    for (size_t i = 0; i < groups.size() && i < 6; ++i) {
+        auto& [key, costs] = groups[i];
+        std::sort(costs.begin(), costs.end());
+        const std::string count = std::to_string(costs.size()) + (costs.size() > 1 ? " tâches" : " tâche");
+        n += (i ? " ; " : "") + key;
+        if (costs.size() < kEnoughTasks) {
+            n += " : estimation incertaine (" + count + ")";
             continue;
         }
-        std::string key = (t.model.empty() ? std::string("modèle par défaut") : t.model) +
-                          (t.effort.empty() ? std::string() : "/" + t.effort);
-        auto it = std::find_if(groups.begin(), groups.end(), [&](auto& g) { return g.first == key; });
-        if (it == groups.end()) {
-            groups.push_back({key, {}});
-            it = groups.end() - 1;
+        // Les trois cinquièmes du milieu : une tâche hors norme ne fait pas la fourchette.
+        const double lo = costs[(costs.size() - 1) / 5], hi = costs[costs.size() - 1 - (costs.size() - 1) / 5];
+        n += " : " + range(cents(lo), cents(hi));
+        if (wpu > 0) n += " (" + range(pct(lo * wpu), pct(hi * wpu)) + ")";
+        n += " sur " + count;
+        // La sorte la plus fréquente sert d'unité pour ce qui tient encore avant la pause.
+        if (left.empty() && wpu > 0 && settings.usagePause > 0 && quota5h_ >= 0 && lo > 0) {
+            const double room = std::max(0.0, settings.usagePause - quota5h_);
+            const int few = (int)(room / (hi * wpu)), many = (int)(room / (lo * wpu));
+            left = " Encore environ " + (few == many ? std::to_string(many) : std::to_string(few) + " à " + std::to_string(many)) +
+                   " tâches " + key + " avant la pause automatique.";
         }
-        it->second.cost += t.cost;
-        it->second.n++;
     }
-    int total = 0;
-    for (auto& g : groups) total += g.second.n;
-    if (total < 2) return {};
-    std::sort(groups.begin(), groups.end(), [](auto& a, auto& b) { return a.second.n > b.second.n; });
-    const double wpu = windowPerUsd();
-    std::string n = "Coûts observés par tâche dans cette orchestration (moyenne, équivalent API" +
-                    std::string(wpu > 0 ? ", part de fenêtre de 5 h estimée" : "") + ") : ";
-    for (size_t i = 0; i < groups.size() && i < 6; ++i) {
-        double avg = groups[i].second.cost / groups[i].second.n;
-        n += (i ? " ; " : "") + groups[i].first + " ≈ " + util::formatUsd(avg) +
-             (wpu > 0 ? " (≈ " + pct(avg * wpu) + ")" : std::string()) + " sur " + std::to_string(groups[i].second.n) +
-             (groups[i].second.n > 1 ? " tâches" : " tâche");
-    }
-    n += ". Sers-t'en pour doser un cycle avant de le lancer.";
+    n += "." + left + " Sers-t'en pour doser un cycle avant de le lancer.";
     if (freeTasks > 0)
         n += " (Hors moyennes : " + std::to_string(freeTasks) + " tâche(s) servie(s) par un compte gratuit, hors budget.)";
     return n;
@@ -3281,13 +3344,13 @@ std::string Orchestrator::budgetNotes(bool brief) const {
     const bool fast = settings.pace == kPaceFast;  // plus aucune phrase qui pousse à économiser
     if (subscription) {
         if (settings.sessionShare > 0)
-            n = "Budget de cette session de 5 h : " + pct(windowSpent) + " consommés sur " + pct(sessionAllowance()) +
+            n = "Budget de cette session de 5 h : " + pct(windowSpent) + " consommés par cette orchestration depuis son dernier départ ou la réinitialisation, sur " + pct(sessionAllowance()) +
                 " de la fenêtre alloués à l'orchestration (" + pct(settings.sessionShare) +
                 " de ce qui restait). Reste avant la cible : " + pct(std::max(0.0, sessionAllowance() - windowSpent)) +
                 " de la fenêtre. Le budget se renouvelle à chaque nouvelle session.";
         else
-            n = "Budget : aucune limite fixée par l'utilisateur (consommé dans cette session : " + pct(windowSpent) +
-                " de la fenêtre de 5 h).";
+            n = "Budget : aucune limite fixée par l'utilisateur (consommé par cette orchestration depuis son dernier départ ou "
+                "la réinitialisation : " + pct(windowSpent) + " de la fenêtre de 5 h).";
         if (!brief && !fast) n += " Un modèle plus puissant ou un effort plus élevé consomme le quota plus vite.";
         if (quota5h_ >= 0) {
             n += "\nQuota du compte : fenêtre de 5 h à " + pct(quota5h_);
@@ -4769,6 +4832,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     sessionGrant_ = loggedGrant_ = -1;
     teamWeight_ = 0;
     traceDoneTasks();
+    for (auto& t : tasks) archiveCost(t);
     tasks.clear();
     doneLog_.clear();
     jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const BackgroundJob& j) { return !j.running(); }), jobs.end());
@@ -5473,6 +5537,9 @@ void Orchestrator::trackUsage(OrchestratorHost& h) {
         beginWindow(u);  // nouveau départ : l'usage actuel de la session sert de référence
         windowResetsAt_ = r;
         lastFiveHour_ = u;
+        // La fin de l'ancienne fenêtre n'a pas été vue : la mesure en cours repart, sinon elle serait trop basse.
+        ratioAnchorUsage_ = usageSpent;
+        ratioAnchorCost_ = ratioSeenCost_ = spentUsd;
         addLog(&h, "Limite de 5 h réinitialisée : budget renouvelé (" + pct(sessionAllowance()) + " de cette limite).");
         return;
     }
@@ -5526,7 +5593,10 @@ void Orchestrator::tick(OrchestratorHost& h) {
     // En sortie, quel que soit le chemin pris : les tâches finies pendant ce passage sont notées.
     struct Trace {
         Orchestrator& o;
-        ~Trace() { o.traceDoneTasks(); }
+        ~Trace() {
+            o.traceDoneTasks();
+            o.learnRatio();
+        }
     } trace{*this};
     // Installation neuve : l'abonnement n'est connu qu'après la première réponse de Claude.
     if (settings.budgetMode == "auto" && !subscription && state != OrchState::Idle && state != OrchState::Finished &&
@@ -6351,12 +6421,12 @@ void Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
     for (auto& o : tasks)
         if (!o.done && o.afterId != 0) awaited.push_back(o.afterId);
     traceDoneTasks();
-    tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
-                               [&](const OrchTask& t) {
-                                   return t.done && t.reported &&
-                                          (t.id == 0 || std::find(awaited.begin(), awaited.end(), t.id) == awaited.end());
-                               }),
-                tasks.end());
+    const auto gone = [&](const OrchTask& t) {
+        return t.done && t.reported && (t.id == 0 || std::find(awaited.begin(), awaited.end(), t.id) == awaited.end());
+    };
+    for (auto& t : tasks)
+        if (gone(t)) archiveCost(t);
+    tasks.erase(std::remove_if(tasks.begin(), tasks.end(), gone), tasks.end());
     for (auto& o : tasks)
         if (o.id == 0) o.id = ++taskSeq_;
     int valid = 0;
@@ -7940,6 +8010,8 @@ std::string Orchestrator::brainRefresher(bool withObjective) const {
 // ---------------------------------------------------------------------------
 
 json Orchestrator::toJson() const {
+    json samples = json::array();
+    for (auto& r : ratioSamples) samples.push_back({r.window, r.cost});
     json jt = json::array();
     for (auto& t : tasks) {
         jt.push_back({{"agent", t.agent},   {"task", t.task},     {"convId", t.convId},       {"model", t.model}, {"modelChosen", t.modelChosen},
@@ -8080,6 +8152,9 @@ json Orchestrator::toJson() const {
             {"spentUsd", spentUsd},
             {"brainSpentUsd", brainSpentUsd},
             {"usageSpent", usageSpent},
+            {"ratioSamples", samples},
+            {"ratioAnchor", {ratioAnchorUsage_, ratioAnchorCost_}},
+            {"costHistory", costHistory},
             {"windowBase", windowBase},
             {"windowSpent", windowSpent},
             {"lastFiveHour", lastFiveHour_},
@@ -8277,6 +8352,15 @@ void Orchestrator::fromJson(const json& j) {
     spentUsd = j.value("spentUsd", 0.0);
     brainSpentUsd = j.value("brainSpentUsd", 0.0);
     usageSpent = j.value("usageSpent", 0.0);
+    ratioSamples.clear();
+    for (auto& r : j.value("ratioSamples", json::array()))
+        if (r.is_array() && r.size() == 2 && r[0].is_number() && r[1].is_number() && r[1].get<double>() > 0)
+            ratioSamples.push_back({r[0].get<double>(), r[1].get<double>()});
+    costHistory = j.value("costHistory", std::map<std::string, std::vector<double>>{});
+    // Ancien enregistrement : la mesure part de maintenant, le passé (mal daté) n'en est pas une.
+    const json anchor = j.value("ratioAnchor", json::array());
+    ratioAnchorUsage_ = anchor.size() == 2 ? anchor[0].get<double>() : usageSpent;
+    ratioAnchorCost_ = ratioSeenCost_ = anchor.size() == 2 ? anchor[1].get<double>() : spentUsd;
     runStartedAt = j.value("runStartedAt", (int64_t)0);
     pacer = QuotaPacer{};
     if (j.contains("pacer")) pacer.fromJson(j["pacer"]);

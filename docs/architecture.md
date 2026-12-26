@@ -187,6 +187,18 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   Absent de `Directives::empty()` et `hasDirectives` : seul, ce bloc ne fait rien avancer. ⚠ Chaque réponse n'est lue
   qu'une fois (`rulesSeen_`), sinon une consigne retirée par l'utilisateur reviendrait.
 
+### Prévision du quota dans les messages (2026-12-26)
+
+- Rapport fenêtre / dollars (`windowPerUsd`) : mesures `ratioSamples` (Δ part de fenêtre, Δ coût), prises à l'arrivée
+  d'un coût (`learnRatio`) et seulement à partir de 5 % de fenêtre et 0,5 $ (quota arrondi au pour cent, partagé) ; 40
+  gardées. Rapport des sommes sans le cinquième extrême de chaque côté ; moins de 3 mesures : « estimation incertaine ».
+  Une mesure à cheval sur une réinitialisation est abandonnée.
+- Cause des écarts d'avant : un seul rapport cumulé, faussé par le coût connu en fin de tour (l'usage monte avant), sur
+  quelques pour cent ; les moyennes ne portaient que sur la liste des tâches, purgée à chaque délégation.
+- Coûts par « modèle/effort » : `costHistory` (tâches sorties de la liste, 200 par sorte) plus la liste. Fourchette à
+  partir de 4 tâches (trois cinquièmes du milieu) et, pour la sorte la plus fréquente, nombre de tâches encore
+  possibles avant la pause automatique.
+
 ### Rythme (`pace`, 2026-12-26)
 
 - `OrchestratorSettings::pace` : `save` (Économiser), `balanced` (Équilibré, défaut, aussi pour un ancien enregistrement

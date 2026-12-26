@@ -927,6 +927,14 @@ public:
     double brainSpentUsd = 0;      // dont l'orchestrateur lui-même (son modèle relit toute sa discussion à chaque tour)
     // Part de fenêtre de 5 h par dollar d'équivalent API, observée sur cette orchestration (-1 : pas assez de mesures).
     double windowPerUsd() const;
+    // Mesures du rapport fenêtre / dollars, apprises au fil des fenêtres (les plus récentes, enregistrées).
+    struct RatioSample {
+        double window = 0, cost = 0;  // part de fenêtre de 5 h, équivalent API
+    };
+    std::vector<RatioSample> ratioSamples;
+    // Coûts des tâches sorties de la liste, par « modèle/effort » : la prévision porte sur toute l'orchestration.
+    std::map<std::string, std::vector<double>> costHistory;
+    void learnRatio();  // à chaque passage : ajoute une mesure quand elle est assez grande pour compter
     double usageSpent = 0;         // part de fenêtre de 5 h consommée depuis le départ, toutes sessions confondues
     // Abonnement : budget de la session de 5 h en cours
     // windowBase : usage de la fenêtre qui ne revient pas à l'orchestration (au départ, puis consommation faite
@@ -1372,6 +1380,8 @@ private:
     // Dernier état connu du quota (pour informer le cerveau)
     double quota5h_ = -1, quota7d_ = -1;
     std::string qualityTold_;  // dernière qualité annoncée au cerveau
+    double ratioAnchorUsage_ = 0, ratioAnchorCost_ = 0, ratioSeenCost_ = 0;  // début de la mesure en cours
+    void archiveCost(const OrchTask& t);
     std::string paceTold_;     // dernier rythme annoncé au cerveau ("" = équilibré)
     std::string lanesNote_;  // comptes d'IA disponibles (OrchestratorHost::lanesNote), relevé avec le quota
     int64_t reset5h_ = 0, snapNow_ = 0;

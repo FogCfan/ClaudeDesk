@@ -1037,6 +1037,133 @@ TEST_CASE("orchestrateur : le cerveau connaît le budget et le quota réels") {
     CHECK(mx.defaultWorkerModel == "sonnet");
 }
 
+// --- Prévision du quota : rapport fenêtre / dollars et coûts par sorte de tâche ------------------------------------
+
+namespace {
+// Une mesure : « window » de fenêtre consommée pour « cost » dollars, notée quand le coût est connu.
+void measure(Orchestrator& o, double window, double cost) {
+    o.usageSpent += window;
+    o.spentUsd += cost;
+    o.learnRatio();
+}
+// Message de compte rendu après un cycle, forfait à 59 %, avec l'historique donné.
+std::string reportWith(std::vector<double> costs, int samples) {
+    FakeHost h;
+    h.sub = true;
+    h.usage = 0.59;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    for (int i = 0; i < samples; ++i) o.ratioSamples.push_back({0.07, 2.0});  // 3,5 % par dollar
+    o.costHistory["sonnet/medium"] = std::move(costs);
+    h.answer("brain", "@@DELEGUER 01 Modèle | modele=opus effort=high\nfaire\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    o.tick(h);
+    return h.convs["brain"].received.back();
+}
+const std::vector<double> kCosts = {0.5, 0.6, 0.6, 0.7, 0.8, 0.9, 0.9, 1.0, 1.1, 1.2, 1.3, 1.3, 1.4, 3.0};
+}  // namespace
+
+TEST_CASE("prévision : mesures bruitées, l'estimation reste stable") {
+    Orchestrator o;
+    o.subscription = true;
+    // Vrai rapport : 2,5 % par dollar, avec arrondi au pour cent, coûts notés en retard et usage d'ailleurs.
+    const std::pair<double, double> noisy[] = {{0.06, 2.0}, {0.05, 2.4}, {0.09, 2.2}, {0.05, 2.0}, {0.06, 2.6},
+                                               {0.30, 2.0}, {0.07, 2.8}, {0.05, 1.8}, {0.05, 2.2}, {0.06, 2.2}};
+    double lo = 1, hi = 0;
+    for (auto& [w, c] : noisy) {
+        measure(o, w, c);
+        if (const double r = o.windowPerUsd(); r > 0) lo = std::min(lo, r), hi = std::max(hi, r);
+    }
+    CHECK(o.ratioSamples.size() == 10);
+    CHECK(o.windowPerUsd() == doctest::Approx(0.027).epsilon(0.1));
+    CHECK(lo > 0.022);
+    CHECK(hi < 0.034);
+}
+
+TEST_CASE("prévision : mesures trop petites cumulées, historique borné, remise à zéro sans mesure fausse") {
+    Orchestrator o;
+    o.subscription = true;
+    measure(o, 0.01, 0.2);
+    measure(o, 0.02, 0.4);
+    CHECK(o.ratioSamples.empty());
+    CHECK(o.windowPerUsd() < 0);
+    measure(o, 0.03, 0.6);
+    REQUIRE(o.ratioSamples.size() == 1);
+    CHECK(o.ratioSamples[0].window == doctest::Approx(0.06));
+    CHECK(o.ratioSamples[0].cost == doctest::Approx(1.2));
+    CHECK(o.windowPerUsd() < 0);  // une seule mesure ne suffit pas
+    o.usageSpent = o.spentUsd = 0;  // nouvel objectif
+    o.learnRatio();
+    CHECK(o.ratioSamples.size() == 1);
+    for (int i = 0; i < 80; ++i) measure(o, 0.05, 1.0);
+    CHECK(o.ratioSamples.size() == 40);
+}
+
+TEST_CASE("prévision : historique enregistré ; un ancien enregistrement se relit sans lui") {
+    Orchestrator o;
+    o.subscription = true;
+    for (int i = 0; i < 4; ++i) measure(o, 0.06, 2.0);
+    o.costHistory["sonnet/medium"] = {0.6, 0.9};
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.ratioSamples.size() == 4);
+    CHECK(o2.windowPerUsd() == doctest::Approx(0.03));
+    CHECK(o2.costHistory == o.costHistory);
+    auto j = o.toJson();
+    j.erase("ratioSamples");
+    j.erase("ratioAnchor");
+    j.erase("costHistory");
+    Orchestrator old;
+    old.fromJson(j);
+    CHECK(old.ratioSamples.empty());
+    CHECK(old.costHistory.empty());
+    CHECK(old.windowPerUsd() < 0);
+    measure(old, 0.01, 0.1);  // le passé ne devient pas une mesure
+    CHECK(old.ratioSamples.empty());
+}
+
+TEST_CASE("prévision : les coûts de toutes les tâches restent, même sorties de la liste") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    for (int i = 0; i < 4; ++i) {
+        h.answer("brain", "@@DELEGUER 01 Modèle | modele=sonnet effort=medium\nfaire\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "**Fait** : A", 0.5 + 0.1 * i);
+        o.tick(h);
+    }
+    CHECK(o.tasks.size() == 1);
+    REQUIRE(o.costHistory["sonnet/medium"].size() == 3);
+    CHECK(h.convs["brain"].received.back().find("sur 4 tâches") != std::string::npos);
+}
+
+TEST_CASE("prévision : fourchette, tâches encore possibles et estimation incertaine") {
+    const std::string m = reportWith(kCosts, 4);
+    CHECK(m.find("sonnet/medium : 0,60 à 1,30 $ (2 à 5 %)") != std::string::npos);
+    CHECK(m.find("sur 14 tâches") != std::string::npos);
+    CHECK(m.find("opus/high : estimation incertaine (1 tâche)") != std::string::npos);
+    CHECK(m.find("tâches sonnet/medium avant la pause automatique") != std::string::npos);
+    // Sans assez de mesures du quota : des dollars, aucune part de fenêtre ni nombre de tâches.
+    const std::string few = reportWith(kCosts, 1);
+    CHECK(few.find("part de fenêtre : estimation incertaine") != std::string::npos);
+    CHECK(few.find("avant la pause automatique.") == std::string::npos);
+    CHECK(few.find("de fenêtre de 5 h)") == std::string::npos);
+    // Une seule ligne.
+    const size_t at = m.find("Coûts observés");
+    REQUIRE(at != std::string::npos);
+    CHECK(m.substr(at, m.find('\n', at) - at).find("Sers-t'en") != std::string::npos);
+    MESSAGE(m.substr(0, m.find("Modèles autorisés")));
+}
+
+TEST_CASE("prévision : la consommation annoncée dit ce qu'elle mesure") {
+    const std::string m = reportWith({}, 0);
+    CHECK(m.find("par cette orchestration depuis son dernier départ ou la réinitialisation") != std::string::npos);
+    CHECK(m.find("consommé dans cette session") == std::string::npos);
+}
+
 // --- Rythme (« Économiser », « Équilibré », « Au plus vite ») ------------------------------------------------------
 
 namespace {
@@ -3461,7 +3588,7 @@ TEST_CASE("orchestrateur : coût du cerveau isolé, coûts observés et consigne
     const std::string& rep = h.convs["brain"].received.back();
     CHECK(rep.find("Toi (orchestrateur") != std::string::npos);
     CHECK(rep.find("Coûts observés par tâche") != std::string::npos);
-    CHECK(rep.find("sur 2 tâches") != std::string::npos);
+    CHECK(rep.find("estimation incertaine (2 tâches)") != std::string::npos);
 
     // Sauvegarde / reprise : la part du cerveau est gardée.
     Orchestrator o2;
@@ -4720,7 +4847,7 @@ TEST_CASE("orchestrateur : les comptes gratuits sont hors des coûts observés")
     o.tick(h);
     o.tick(h);
     const std::string& rep = h.convs["brain"].received.back();
-    CHECK(rep.find("≈ 0,3000 $ sur 2 tâches") != std::string::npos);
+    CHECK(rep.find("estimation incertaine (2 tâches)") != std::string::npos);
     CHECK(rep.find("Hors moyennes : 1 tâche(s) servie(s) par un compte gratuit") != std::string::npos);
 }
 
