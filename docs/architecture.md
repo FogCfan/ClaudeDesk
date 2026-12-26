@@ -152,8 +152,14 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   demande suivante jusqu'au prochain envoi, et l'orchestration reste chargée tant qu'il est suivi.
   ⚠ La première exécution terminée ne conclut pas : on attend que toutes celles listées le soient.
 - **Réveil** (`publishWake_`) : échec d'envoi, refus, tests réussis, en échec ou non suivis, dans les limites de budget, de quota et
-  d'étapes. Tant que les tests tournent et que le cerveau le sait, `@@ATTENDRE` est admis et aucun compte rendu vide ne
-  part. ⚠ Une orchestration terminée ou en pause n'est pas relancée : carte et journal seulement.
+  d'étapes. Tant que les tests tournent et que le cerveau le sait, aucun compte rendu vide ne part.
+  ⚠ Une orchestration terminée ou en pause n'est pas relancée : carte et journal seulement.
+- **Attente** (2026-12-26) : tant que la publication peut avancer (`publishStage()` : préparation, accord, envoi, tests en
+  ligne, relecture d'un envoi non confirmé) ou a une nouvelle non transmise (`publishNews()`), `@@ATTENDRE` sans
+  `@@POUSSER` est admis : ni relance ni question. Équipe au repos et rien de neuf, aucun message ne part
+  (`publishAwaited_`, enregistré, levé au message suivant) ; le résultat (envoi, refus, échec, confirmation, tests)
+  le fait partir, l'accord seul non. État final transmis : `@@ATTENDRE` compte de nouveau comme sans effet.
+  Texte d'état : `publishWaitLabel()`. `@@ACCES` en attente suit déjà la même règle (`access.hasPending()`).
 - Carte (`src/ui/PublishCard.cpp`, `App::drawRunPublish`, 2026-12-23) : la même sur la page Orchestrateur, le volet
   « Voir » de « À vous » et le tableau de bord. Règles pures et testées dans `app/DashModel` (`publishChoices`,
   `publishAllowed`, `publishListed`). Un accord porte sur l'empreinte affichée (`publishStamp`) : si elle change, les

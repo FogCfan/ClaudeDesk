@@ -3279,6 +3279,31 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
     conclude(CiState::Success, "", "Tests en ligne réussis.");
 }
 
+const char* Orchestrator::publishStage() const {
+    const PublishRequest& p = publish_;
+    if (settings.publish != kPublishNever) {
+        if (p.state == PublishState::Checking) return "Publication en préparation";
+        if (p.state == PublishState::Pending)
+            return p.blocked.empty() ? "Attend votre accord de publication" : "Publication retenue, à vous de voir";
+        if (p.state == PublishState::Sending) return "Envoi en cours";
+    }
+    if (p.ci.state == CiState::Watching) return "Tests en ligne en cours";
+    if (p.state == PublishState::Published && p.unconfirmed && p.rechecks > 0) return "Envoi en cours de vérification";
+    return "";
+}
+
+const char* Orchestrator::publishWaitLabel() const {
+    return state == OrchState::Working && tasksInFlight() == 0 && jobsRunning() == 0 ? publishStage() : "";
+}
+
+bool Orchestrator::publishNews() const {
+    const PublishRequest& p = publish_;
+    const bool final = p.state == PublishState::Failed || p.state == PublishState::Refused ||
+                       (p.state == PublishState::Published && !*publishStage());
+    const bool ciDone = p.ci.state != CiState::None && p.ci.state != CiState::Watching;
+    return publishWake_ || !publishNote_.empty() || (final && !p.told) || (ciDone && !p.ci.told);
+}
+
 // Dans le message, jamais dans les consignes (cache). Une conclusion n'est dite qu'une fois.
 std::string Orchestrator::publicationSection() {
     using S = PublishState;
@@ -5079,6 +5104,7 @@ std::string Orchestrator::liveNotes(int64_t now, const std::string& told, bool d
 bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     std::string msg = access.takeReplies();
     accessDecided_ = false;
+    publishAwaited_ = false;
     msg += (msg.empty() || body.empty() ? "" : "\n") + body;
     if (pauseIfNoQualityModel(h)) {  // le message est gardé : resume() le renverra
         lastBrainMessage_ = msg;
@@ -6225,10 +6251,14 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
                                        : "L'orchestrateur attend la fin des tâches de fond.");
         return;
     }
-    if (d.delegations.empty() && d.wait && (publishWake_ || (publish_.ci.state == CiState::Watching && ciAnnounced_))) {
+    // @@ATTENDRE admis tant qu'une publication peut avancer ou a une nouvelle à transmettre.
+    if (d.delegations.empty() && d.wait && !d.push && (*publishStage() || publishNews())) {
         nudges_ = 0;
         state = OrchState::Working;
-        if (!publishWake_) addLog(&h, "L'orchestrateur attend le résultat des tests en ligne.");
+        publishAwaited_ = true;
+        if (publishNews()) return;
+        addLog(&h, publish_.ci.state == CiState::Watching ? std::string("L'orchestrateur attend le résultat des tests en ligne.")
+                                                          : "L'orchestrateur patiente. " + std::string(publishStage()) + ".");
         return;
     }
     if (d.delegations.empty() && d.push) {
@@ -8144,6 +8174,10 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
         std::none_of(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && !t.reported && !t.forParent; }))
         return;  // rien à raconter : la suite attend la réponse de l'humain
     if (publishHold_ && publish_.state == PublishState::Pending) return;  // rien à dire avant la réponse de l'humain
+    // Il a répondu qu'il attendait la publication : aucun appel tant que rien ne change.
+    if (publishAwaited_ && !finalRequested_ && *publishStage() && !publishNews() && jobsRunning() == 0 && teamNotes_.empty() &&
+        std::none_of(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && !t.reported && !t.forParent; }))
+        return;
     // Il sait que les tests en ligne tournent et n'a rien confié d'autre : leur résultat le réveillera.
     if (publish_.ci.state == CiState::Watching && ciAnnounced_ && !publishWake_ && jobsRunning() == 0 && teamNotes_.empty() &&
         std::none_of(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && !t.reported && !t.forParent; }))
@@ -8466,6 +8500,7 @@ json Orchestrator::toJson() const {
             {"publishNote", publishNote_},
             {"publishHold", publishHold_},
             {"publishWake", publishWake_},
+            {"publishAwaited", publishAwaited_},
             {"publishCiAnnounced", ciAnnounced_},
             {"qualityTold", qualityTold_},
             {"paceTold", paceTold_},
@@ -8850,6 +8885,7 @@ void Orchestrator::fromJson(const json& j) {
     publishNote_ = j.value("publishNote", std::string());
     publishHold_ = j.value("publishHold", false);
     publishWake_ = j.value("publishWake", false);
+    publishAwaited_ = j.value("publishAwaited", false);
     ciAnnounced_ = j.value("publishCiAnnounced", false);
     ciNext_ = 0;
     pubJob_.reset();

@@ -53,7 +53,8 @@ DashRecord dashRecord(const nlohmann::json& j) {
 
 DashRecord dashRecord(const claude::Orchestrator& o) {
     DashRecord r;
-    r.state = o.awaitsAccess() ? OrchState::WaitingHuman : o.state;
+    const bool approval = *o.publishWaitLabel() && o.publishRequest().state == claude::PublishState::Pending;
+    r.state = o.awaitsAccess() || approval ? OrchState::WaitingHuman : o.state;
     r.cycle = o.cycle;
     r.maxCycles = o.settings.maxCycles;
     for (auto& e : o.log) addEvent(r, e.time, e.text);

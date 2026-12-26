@@ -4612,6 +4612,103 @@ TEST_CASE("publication : envoi non confirmé, branche en ligne réécrite, reste
     CHECK(h.convs["brain"].received.back().find("ne contient pas") != std::string::npos);
 }
 
+TEST_CASE("publication : @@ATTENDRE admis tant que l'accord est attendu, sans appel, même après une reprise") {
+    PubRepo repo("attente_accord");
+    const std::string sha = repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    Orchestrator o;
+    startOn(repo, h, o);
+    auto& got = h.convs["brain"].received;
+    REQUIRE(tickUntil(o, h, [&] { return got.size() == 2; }));
+    h.answer("brain", "J'attends votre accord.\n@@ATTENDRE\n@@FIN");
+    for (int i = 0; i < 30; ++i) o.tick(h);
+    CHECK(got.size() == 2);
+    CHECK(o.state == OrchState::Working);
+    CHECK(std::string(o.publishWaitLabel()) == "Attend votre accord de publication");
+
+    Orchestrator back;
+    back.fromJson(o.toJson());
+    back.resume(h);
+    for (int i = 0; i < 30; ++i) back.tick(h);
+    CHECK(got.size() == 2);
+    CHECK(back.state == OrchState::Working);
+
+    REQUIRE(back.publishAccept(h));
+    CHECK(std::string(back.publishWaitLabel()) == "Envoi en cours");
+    REQUIRE(tickUntil(back, h, [&] { return got.size() == 3; }));
+    CHECK(repo.remoteHead() == sha);
+    CHECK(got[2].find("Publication faite") != std::string::npos);
+    CHECK(std::string(back.publishWaitLabel()).empty());
+
+    // État final transmis, équipe au repos : @@ATTENDRE ne fait plus rien avancer.
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    REQUIRE(tickUntil(back, h, [&] { return got.size() == 4; }));
+    CHECK(got[3].find("@@ATTENDRE n'attendrait rien") != std::string::npos);
+    for (int i = 0; i < 2; ++i) {
+        h.answer("brain", "@@ATTENDRE\n@@FIN");
+        for (int t = 0; t < 5; ++t) back.tick(h);
+    }
+    CHECK(back.state == OrchState::WaitingHuman);
+}
+
+TEST_CASE("publication : un refus réveille l'orchestrateur qui attendait") {
+    PubRepo repo("attente_refus");
+    repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    Orchestrator o;
+    startOn(repo, h, o);
+    auto& got = h.convs["brain"].received;
+    REQUIRE(tickUntil(o, h, [&] { return got.size() == 2; }));
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    for (int i = 0; i < 30; ++i) o.tick(h);
+    REQUIRE(got.size() == 2);
+    REQUIRE(o.publishRefuse(h));
+    REQUIRE(tickUntil(o, h, [&] { return got.size() == 3; }));
+    CHECK(got[2].find("refusé la publication") != std::string::npos);
+}
+
+TEST_CASE("publication : accord donné avant la réponse, le résultat part sans relance") {
+    PubRepo repo("attente_course");
+    repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    Orchestrator o;
+    startOn(repo, h, o);
+    auto& got = h.convs["brain"].received;
+    REQUIRE(tickUntil(o, h, [&] { return got.size() == 2; }));
+    REQUIRE(o.publishAccept(h));
+    REQUIRE(settle(o, h));
+    CHECK(got.size() == 2);
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    REQUIRE(tickUntil(o, h, [&] { return got.size() == 3; }));
+    CHECK(got[2].find("Publication faite") != std::string::npos);
+    CHECK(got[2].find("aucune directive") == std::string::npos);
+}
+
+TEST_CASE("publication : @@ATTENDRE pendant la relecture d'un envoi non confirmé, réveil à la confirmation") {
+    PubRepo repo("attente_relecture");
+    asGitHub(repo);
+    repo.commit("a.txt", "a\n", "a");
+    CutAfterPush gh;
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    auto& got = h.convs["brain"].received;
+    REQUIRE(tickUntil(o, h, [&] { return got.size() == 2; }));
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    for (int i = 0; i < 30; ++i) o.tick(h);
+    CHECK(got.size() == 2);
+    CHECK(o.state == OrchState::Working);
+    gh.back = true;
+    for (int i = 0; i < 4000 && got.size() == 2; ++i) {
+        h.t += 30;
+        o.tick(h);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    REQUIRE(got.size() == 3);
+    CHECK(got[2].find("non confirmée") == std::string::npos);
+    CHECK(got[2].find("aucune directive") == std::string::npos);
+}
+
 TEST_CASE("publication : plusieurs distants, le cerveau regarde le dépôt où la version part") {
     PubRepo repo("fork");
     const fs::path fork = repo.root / "fork.git";

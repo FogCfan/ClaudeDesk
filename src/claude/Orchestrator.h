@@ -1020,6 +1020,8 @@ public:
     bool decideAccess(OrchestratorHost& h, int id, AccessState choice);
     // Plus rien ne tourne : seule la réponse à une demande de lecture fera avancer.
     bool awaitsAccess() const;
+    // Ce que l'orchestration, au repos, attend d'une publication (texte d'état) ; vide sinon.
+    const char* publishWaitLabel() const;
     static std::string agentAcceptLabel(const std::string& name);  // « Créer l'agent « X » »
     static std::string agentRefuseLabel(const std::string& name);  // « Ne pas créer « X » »
     static HumanQuestion agentQuestion(const NewAgent& a);
@@ -1125,6 +1127,8 @@ public:
     }
     // Publication, pour l'interface. La demande et son état ; les actions renvoient faux si elles ne s'appliquent pas.
     const PublishRequest& publishRequest() const { return publish_; }
+    const char* publishStage() const;  // étape d'une publication qui peut encore avancer ; vide sinon
+    bool publishNews() const;          // du nouveau sur la publication que le cerveau n'a pas reçu
     bool publishBusy() const { return pubJob_ != nullptr; }  // une commande (contrôle ou envoi) est en cours
     bool publishAccept(OrchestratorHost& h);                 // refusé s'il reste un avertissement ou un blocage
     bool publishAcceptDespiteWarnings(OrchestratorHost& h);
@@ -1236,6 +1240,7 @@ private:
     std::unique_ptr<PublishJob> pubJob_;
     PublishRequest publish_;
     std::string publishNote_;   // détail à dire au cerveau avec son prochain message
+    bool publishAwaited_ = false;  // @@ATTENDRE admis pour la publication, jusqu'au prochain message au cerveau
     bool publishWake_ = false;  // échec d'envoi, refus ou fin des tests en ligne : le réveiller s'il attend
     int ciOp_ = -1;             // `gh run list` en cours
     std::string ciOpSha_;

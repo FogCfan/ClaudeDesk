@@ -654,6 +654,7 @@ void App::drawStatusBar() {
                     orchShort = e->brainPaused() ? "en pause jusqu'à la réinitialisation"
                                 : !bg.empty()    ? bg
                                 : e->awaitsAccess() ? "Attend votre accord de lecture"
+                                : *e->publishWaitLabel() ? e->publishWaitLabel()
                                                  : claude::orchStateLabel(e->state);
                     orchLabel = "Orchestrateur : " + orchShort + " · étape " + std::to_string(e->cycle);
                 }
