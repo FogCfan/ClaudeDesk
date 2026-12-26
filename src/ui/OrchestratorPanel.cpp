@@ -2863,6 +2863,22 @@ void App::drawOrchestratorSettings() {
                 ImGui::PopTextWrapPos();
                 ImGui::Spacing();
             }
+            if (show("pace")) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Rythme");
+                const char* labels[] = {"Économiser", "Équilibré", "Au plus vite"};
+                const char* ids[] = {claude::kPaceSave, claude::kPaceBalanced, claude::kPaceFast};
+                int p = o.settings.pace == ids[0] ? 0 : o.settings.pace == ids[2] ? 2 : 1;
+                float w = ImGui::GetStyle().ItemSpacing.x * 2;
+                for (const char* l : labels) w += ImGui::CalcTextSize(l).x + ImGui::GetStyle().FramePadding.x * 2;
+                ui::sameLineIfFits(w);
+                if (ui::segmented("##pace", &p, labels, 3)) o.settings.pace = ids[p], o.changed = true;
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Ton des consignes à l'orchestrateur, dès le prochain message.\n"
+                                      "Au plus vite : employer le quota avant sa réinitialisation.\n"
+                                      "Le budget, les pauses et les modèles permis restent des plafonds.");
+                help("pace");
+            }
             if (show("budgetMode")) {
                 ImGui::BeginDisabled(o.running());
                 ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("Type de budget").x + ImGui::GetStyle().ItemInnerSpacing.x * 2));

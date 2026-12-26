@@ -3277,6 +3277,7 @@ std::string Orchestrator::observedCostsNote() const {
 std::string Orchestrator::budgetNotes(bool brief) const {
     std::string n;
     double f = budgetFraction();
+    const bool fast = settings.pace == kPaceFast;  // plus aucune phrase qui pousse à économiser
     if (subscription) {
         if (settings.sessionShare > 0)
             n = "Budget de cette session de 5 h : " + pct(windowSpent) + " consommés sur " + pct(sessionAllowance()) +
@@ -3286,7 +3287,7 @@ std::string Orchestrator::budgetNotes(bool brief) const {
         else
             n = "Budget : aucune limite fixée par l'utilisateur (consommé dans cette session : " + pct(windowSpent) +
                 " de la fenêtre de 5 h).";
-        if (!brief) n += " Un modèle plus puissant ou un effort plus élevé consomme le quota plus vite.";
+        if (!brief && !fast) n += " Un modèle plus puissant ou un effort plus élevé consomme le quota plus vite.";
         if (quota5h_ >= 0) {
             n += "\nQuota du compte : fenêtre de 5 h à " + pct(quota5h_);
             if (settings.usagePause > 0) n += " (pause automatique à " + pct(settings.usagePause) + ")";
@@ -3296,7 +3297,7 @@ std::string Orchestrator::budgetNotes(bool brief) const {
                 if (settings.weeklyPause > 0) n += " (pause à " + pct(settings.weeklyPause) + ")";
             }
             n += ".";
-            if (settings.usagePause > 0 && settings.usagePause - quota5h_ < 0.10)
+            if (!fast && settings.usagePause > 0 && settings.usagePause - quota5h_ < 0.10)
                 n += "\n**Marge faible** : il reste " + pct(std::max(0.0, settings.usagePause - quota5h_)) +
                      " avant la pause automatique. Préfère des tâches courtes" + std::string(settings.excellence() ? "" : " et des modèles économiques") + " ; "
                      "l'orchestration reprendra seule après la réinitialisation de la fenêtre. Si rien d'utile ne tient "
@@ -3306,7 +3307,7 @@ std::string Orchestrator::budgetNotes(bool brief) const {
         n = settings.maxCostUsd > 0 ? "Budget : " + util::formatUsd(budgetSpentUsd()) + " dépensés sur " + util::formatUsd(settings.maxCostUsd) + "."
                                     : "Budget : aucune limite fixée (dépensé : " + util::formatUsd(budgetSpentUsd()) + ").";
     }
-    if (!brief)
+    if (!brief && !fast)
         n += std::string("\nLe budget est un maximum : optimise dans tous les cas (") +
              (settings.excellence() ? "l'effort juste nécessaire" : "le modèle le plus économique qui suffit") +
              " à chaque tâche).";
@@ -3314,7 +3315,7 @@ std::string Orchestrator::budgetNotes(bool brief) const {
         n += "\nToi (orchestrateur, " + (settings.brainModel.empty() ? std::string("modèle par défaut") : settings.brainModel) +
              ") : ≈ " + util::formatUsd(brainSpentUsd) + " d'équivalent API sur " + util::formatUsd(spentUsd) + " au total";
         if (double wpu = windowPerUsd(); wpu > 0) n += ", soit ≈ " + pct(brainSpentUsd * wpu) + " de fenêtre de 5 h";
-        n += brief ? "." : ". Chacun de tes tours relit toute ta discussion : réponses brèves, pas de relectures inutiles.";
+        n += brief || fast ? "." : ". Chacun de tes tours relit toute ta discussion : réponses brèves, pas de relectures inutiles.";
     }
     if (std::string oc = observedCostsNote(); !oc.empty()) n += "\n" + oc;
     if (!lanesNote_.empty() && !settings.excellence()) n += "\n" + lanesNote_;
@@ -3348,9 +3349,27 @@ std::string Orchestrator::budgetNotes(bool brief) const {
     } else if (f >= 0.75) {
         n += "\n\n**Phase finale** : environ " + pct(std::max(0.0, 1.0 - f)) + " du budget avant la cible. Réduis le "
              "périmètre plutôt que la qualité : termine proprement ce qui est commencé, ne délègue que l'essentiel, "
-             "" + std::string(settings.excellence() ? "baisse l'effort" : "préfère les modèles économiques") + ", et prévois de conclure (@@TERMINE)" +
+             "" + std::string(fast ? "" : settings.excellence() ? "baisse l'effort, " : "préfère les modèles économiques, ") +
+             (fast ? "" : "et ") + "prévois de conclure (@@TERMINE)" +
              (tol > 0 ? std::string(" — une marge de ") + pct(tol) + " au-delà de la cible permet de finir sans te précipiter."
                       : std::string(" avant l'épuisement."));
+    }
+    // Le rythme s'efface devant un plafond atteint ; « au plus vite » se tait dès la phase finale.
+    const bool exhausted = (settings.strictBudget && finalRequested_) || f >= 1.0;
+    if (settings.pace == kPaceSave && !exhausted)
+        n += std::string("\nRythme « Économiser » : une tâche à la fois sauf nécessité, ") +
+             (settings.excellence() ? "effort juste nécessaire" : "modèles économiques") + ", pas de travail facultatif.";
+    if (fast && !exhausted && f < 0.75) {
+        n += "\nRythme « Au plus vite » : l'utilisateur veut ";
+        if (subscription) {
+            n += "utiliser le quota disponible avant sa réinitialisation";
+            if (reset5h_ > snapNow_ && snapNow_ > 0) n += " (dans " + util::humanDuration(reset5h_ - snapNow_) + ")";
+            n += " : ce qui n'est pas utilisé est perdu.";
+        } else {
+            n += "avancer au plus vite.";
+        }
+        n += " Occupe les agents libres avec du travail utile et indépendant, sans remplissage. Ne conclus pas tant qu'il "
+             "reste du travail utile dans l'objectif. Les plafonds (budget, pause automatique, modèles, effort) restent stricts.";
     }
     return n;
 }
@@ -3790,6 +3809,7 @@ Une tâche confiée à un agent encore occupé part après la sienne (file d'att
 Le budget est un PLAFOND, pas un objectif : quel que soit le niveau (même élevé ou sans limite), cherche la façon la plus
 efficace de mener le projet. Un travail bien découpé et confié au bon modèle va plus vite et coûte moins cher ; garde la
 marge pour les imprévus et les vérifications.
+Le rythme indiqué dans les messages prime sur les conseils d'économie de ces consignes, jamais sur les plafonds.
 
 ## Choisir le modèle et l'effort de chaque tâche
 Indique-les pour CHAQUE délégation (« | modele=… effort=… ») et choisis le plus économique qui suffit — la majorité des
@@ -4877,9 +4897,20 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
                     ? "\n\n_(Qualité « Excellence » activée par l'humain : désormais opus au minimum pour toi et toute "
                       "l'équipe, effort ajusté à chaque tâche. Les consignes précédentes de choix d'un modèle plus "
                       "économique ne valent plus.)_"
-                    : "\n\n_(Qualité « Équilibré » rétablie par l'humain : reprends le choix du modèle le plus économique "
-                      "qui suffit à chaque tâche.)_";
+                    : std::string("\n\n_(Qualité « Équilibré » rétablie par l'humain : reprends le choix du modèle ") +
+                      (settings.pace == kPaceFast ? "adapté" : "le plus économique qui suffit") + " à chaque tâche.)_";
     qualityTold_ = settings.quality;
+    if (st.turns > 0 && (paceTold_.empty() ? std::string(kPaceBalanced) : paceTold_) != settings.pace)
+        text += settings.pace == kPaceFast
+                    ? "\n\n_(Rythme « Au plus vite » choisi par l'utilisateur : utilise le quota disponible avant sa "
+                      "réinitialisation, occupe les agents libres avec du travail utile, sans remplissage. Les conseils "
+                      "d'économie précédents ne valent plus ; les plafonds restent stricts.)_"
+                : settings.pace == kPaceSave
+                    ? "\n\n_(Rythme « Économiser » choisi par l'utilisateur : une tâche à la fois sauf nécessité, pas de "
+                      "travail facultatif.)_"
+                    : "\n\n_(Rythme « Équilibré » rétabli par l'utilisateur : la consigne de rythme précédente ne vaut "
+                      "plus.)_";
+    paceTold_ = settings.pace;
     brainTurnsAtSend_ = st.turns;
     brainCostAtSend_ = st.costUsd;
     lastBrainMessage_ = text;
@@ -7979,6 +8010,7 @@ json Orchestrator::toJson() const {
               {"repoDir", s.repoDir},
               {"standingRules", s.standingRules},
               {"quietUntil", s.quietUntil},
+              {"pace", s.pace},
               {"workerMode", s.workerMode},
               {"agentApprovals", s.agentApprovals},
               {"brainMode", s.brainMode},
@@ -8075,6 +8107,7 @@ json Orchestrator::toJson() const {
             {"publishWake", publishWake_},
             {"publishCiAnnounced", ciAnnounced_},
             {"qualityTold", qualityTold_},
+            {"paceTold", paceTold_},
             {"excellenceBrainModel", excellenceBrainModel},
             {"excellenceBrainEffort", excellenceBrainEffort},
             {"localTaskTypes", localTaskTypes},
@@ -8150,6 +8183,7 @@ void Orchestrator::fromJson(const json& j) {
     st.repoDir = repoDirSetting(s.value("repoDir", st.repoDir));
     st.standingRules = s.value("standingRules", st.standingRules);
     st.quietUntil = s.value("quietUntil", st.quietUntil);
+    st.pace = s.contains("pace") && (s["pace"] == kPaceSave || s["pace"] == kPaceFast) ? s["pace"].get<std::string>() : kPaceBalanced;
     st.workerMode = s.value("workerMode", st.workerMode);
     st.agentApprovals = s.value("agentApprovals", st.agentApprovals);
     // Version 5 : « tout accepter » par défaut. L'ancien défaut (« edits », ou rien) suit ; « ask », choix explicite,
@@ -8448,6 +8482,7 @@ void Orchestrator::fromJson(const json& j) {
         publishStart(false);  // préparation interrompue : refaite au prochain tick
     }
     qualityTold_ = j.value("qualityTold", std::string());
+    paceTold_ = j.value("paceTold", std::string());
     excellenceBrainModel = j.value("excellenceBrainModel", std::string());
     excellenceBrainEffort = j.value("excellenceBrainEffort", std::string());
     nudges_ = j.value("nudges", 0);

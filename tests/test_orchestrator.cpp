@@ -1037,6 +1037,170 @@ TEST_CASE("orchestrateur : le cerveau connaît le budget et le quota réels") {
     CHECK(mx.defaultWorkerModel == "sonnet");
 }
 
+// --- Rythme (« Économiser », « Équilibré », « Au plus vite ») ------------------------------------------------------
+
+namespace {
+// Premier message au cerveau : forfait à 87 % (marge faible), sans limite de budget.
+std::string firstWithPace(const char* pace, bool excellence = false) {
+    FakeHost h;
+    h.sub = true;
+    h.usage = 0.87;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.sessionShare = 0;
+    o.settings.pace = pace;
+    if (excellence) o.settings.setQuality(kQualityExcellence);
+    REQUIRE(o.start(h));
+    return h.convs["brain"].received[0];
+}
+bool says(const std::string& s, const char* what) { return s.find(what) != std::string::npos; }
+}  // namespace
+
+TEST_CASE("rythme : « Équilibré » garde les messages actuels") {
+    CHECK(OrchestratorSettings().pace == kPaceBalanced);
+    const std::string m = firstWithPace(kPaceBalanced);
+    CHECK(says(m, " Un modèle plus puissant ou un effort plus élevé consomme le quota plus vite."));
+    CHECK(says(m, "\n**Marge faible** : il reste 3 % avant la pause automatique. Préfère des tâches courtes et des modèles "
+                  "économiques ; l'orchestration reprendra seule après la réinitialisation de la fenêtre. Si rien d'utile ne "
+                  "tient dans cette marge, réponds @@PAUSE (état + plan de reprise) plutôt qu'@@HUMAIN."));
+    CHECK(says(m, "\nLe budget est un maximum : optimise dans tous les cas (le modèle le plus économique qui suffit à chaque tâche)."));
+    CHECK_FALSE(says(m, "Rythme"));
+}
+
+TEST_CASE("rythme : « Économiser » ajoute sa consigne sans rien retirer") {
+    const std::string base = firstWithPace(kPaceBalanced), eco = firstWithPace(kPaceSave);
+    const std::string note = "\nRythme « Économiser » : une tâche à la fois sauf nécessité, modèles économiques, pas de travail facultatif.";
+    REQUIRE(says(eco, note.c_str()));
+    std::string without = eco;
+    without.erase(without.find(note), note.size());
+    CHECK(without == base);
+    const std::string ex = firstWithPace(kPaceSave, true);
+    CHECK(says(ex, "Rythme « Économiser » : une tâche à la fois sauf nécessité, effort juste nécessaire, pas de travail facultatif."));
+    CHECK_FALSE(says(ex, "modèles économiques"));
+}
+
+TEST_CASE("rythme : « Au plus vite » remplace les phrases d'économie") {
+    for (bool excellence : {false, true}) {
+        const std::string m = firstWithPace(kPaceFast, excellence);
+        for (const char* gone : {"Marge faible", "consomme le quota plus vite", "optimise dans tous les cas", "modèles économiques",
+                                 "Préfère des tâches courtes"})
+            CHECK_FALSE(says(m, gone));
+        CHECK(says(m, "Rythme « Au plus vite »"));
+        CHECK(says(m, "quota disponible avant sa réinitialisation (dans "));
+        CHECK(says(m, "agents libres"));
+        CHECK(says(m, "sans remplissage"));
+        CHECK(says(m, "Ne conclus pas tant qu'il reste du travail utile"));
+        CHECK(says(m, "fenêtre de 5 h à 87 %"));  // les chiffres restent donnés
+    }
+}
+
+TEST_CASE("rythme : les plafonds restent stricts dans les trois rythmes") {
+    for (const char* pace : {kPaceSave, kPaceBalanced, kPaceFast}) {
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.maxCostUsd = 2.0;
+        o.settings.budgetTolerance = 0;
+        o.settings.maxParallel = 1;
+        o.settings.allowedModels = {"haiku", "sonnet"};
+        o.settings.maxEffort = "medium";
+        o.settings.pace = pace;
+        REQUIRE(o.start(h));
+        CHECK(says(h.convs["brain"].received[0], "Modèles autorisés : haiku, sonnet · effort maximal : medium."));
+        h.answer("brain", "@@DELEGUER 01 | modele=opus effort=max\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN", 0.5);
+        o.tick(h);
+        CHECK(clampModel("opus", o.settings.allowedModels) == "sonnet");
+        CHECK(o.settings.allowedModels == std::vector<std::string>{"haiku", "sonnet"});
+        CHECK(o.settings.maxEffort == "medium");
+        CHECK(o.settings.maxCostUsd == 2.0);
+        h.answer("conv:01 Modèle", "ok", 1.6);
+        o.tick(h);
+        CHECK(h.convs.count("conv:02 Build") == 0);
+        CHECK(o.finalPhase());
+        const std::string last = h.convs["brain"].received.back();
+        CHECK(says(last, "BUDGET ÉPUISÉ"));
+        CHECK_FALSE(says(last, "Ne conclus pas"));
+    }
+}
+
+TEST_CASE("rythme : en phase finale, « Au plus vite » ne pousse ni à économiser ni à dépasser") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxCostUsd = 2.0;
+    o.settings.pace = kPaceFast;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN", 0.5);
+    o.tick(h);
+    h.answer("conv:01 Modèle", "ok", 1.0);
+    o.tick(h);
+    const std::string last = h.convs["brain"].received.back();
+    CHECK(says(last, "Phase finale"));
+    CHECK_FALSE(says(last, "préfère les modèles économiques"));
+    CHECK_FALSE(says(last, "Ne conclus pas"));
+}
+
+TEST_CASE("rythme : enregistré et relu, « Équilibré » pour un ancien enregistrement ou une valeur inconnue") {
+    Orchestrator o;
+    o.settings.objective = "x";
+    for (const char* pace : {kPaceSave, kPaceFast}) {
+        o.settings.pace = pace;
+        Orchestrator o2;
+        o2.fromJson(o.toJson());
+        CHECK(o2.settings.pace == pace);
+    }
+    auto j = o.toJson();
+    j["settings"].erase("pace");
+    Orchestrator old;
+    old.fromJson(j);
+    CHECK(old.settings.pace == kPaceBalanced);
+    j["settings"]["pace"] = "turbo";
+    Orchestrator bad;
+    bad.fromJson(j);
+    CHECK(bad.settings.pace == kPaceBalanced);
+}
+
+TEST_CASE("rythme : changement en cours de route, annoncé au message suivant") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    auto& got = h.convs["brain"].received;
+    auto cycle = [&] {
+        h.answer("brain", "@@DELEGUER 01 Modèle\nfaire\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "**Fait** : A");
+        o.tick(h);
+        return got.back();
+    };
+    o.settings.pace = kPaceFast;
+    std::string m = cycle();
+    CHECK(says(m, "Rythme « Au plus vite » choisi par l'utilisateur"));
+    CHECK(says(m, "agents libres"));
+    CHECK_FALSE(says(cycle(), "choisi par l'utilisateur"));  // annoncé une seule fois
+    o.settings.pace = kPaceBalanced;
+    m = cycle();
+    CHECK(says(m, "Rythme « Équilibré » rétabli par l'utilisateur"));
+    CHECK_FALSE(says(m, "agents libres"));
+    o.settings.pace = kPaceSave;
+    CHECK(says(cycle(), "Rythme « Économiser » choisi par l'utilisateur"));
+}
+
+TEST_CASE("rythme : consignes du cerveau identiques, avec la primauté du rythme") {
+    Orchestrator o;
+    o.settings.objective = "x";
+    std::vector<std::string> prompts;
+    for (const char* pace : {kPaceSave, kPaceBalanced, kPaceFast}) {
+        o.settings.pace = pace;
+        prompts.push_back(o.brainPrompt("p"));
+    }
+    CHECK(prompts[0] == prompts[1]);
+    CHECK(prompts[1] == prompts[2]);
+    CHECK(says(prompts[0], "Le rythme indiqué dans les messages prime"));
+    o.settings.setQuality(kQualityExcellence);
+    CHECK(says(o.brainPrompt("p"), "Le rythme indiqué dans les messages prime"));
+}
+
 TEST_CASE("orchestrateur : relance et reprise signalées au cerveau") {
     FakeHost h;
     Orchestrator o;

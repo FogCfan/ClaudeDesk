@@ -241,6 +241,12 @@ std::vector<std::string> usableModels(const std::vector<std::string>& allowed, c
 inline constexpr const char* kQualityBalanced = "balanced";
 inline constexpr const char* kQualityExcellence = "excellence";
 // Modèle effectif d'un participant, seul endroit où il se décide. Équilibré : clampModel sur les modèles utilisables.
+// Rythme d'une orchestration : ne change que le ton des messages au cerveau, jamais les plafonds (budget, pauses,
+// modèles permis, effort maximal). « balanced » (défaut), « save » (économiser), « fast » (au plus vite).
+inline constexpr const char* kPaceSave = "save";
+inline constexpr const char* kPaceBalanced = "balanced";
+inline constexpr const char* kPaceFast = "fast";
+
 // Excellence : opus au minimum, même hors de la liste permise ; fable seulement s'il y figure et n'est pas bloqué.
 // "" = aucun modèle de ce niveau n'est utilisable : ne rien envoyer.
 std::string qualityModel(const std::string& requested, const std::string& quality, const std::vector<std::string>& allowed,
@@ -565,6 +571,8 @@ struct OrchestratorSettings {
     std::string standingRules;
     // « Ne pas déranger jusqu'à… » : instant de fin (secondes Unix), 0 = inactif. S'éteint seul passé cet instant.
     int64_t quietUntil = 0;
+    // « Rythme » (kPace…) : le quota non utilisé est perdu à la réinitialisation, l'utilisateur peut vouloir l'employer.
+    std::string pace = kPaceBalanced;
     // Isolation des agents : un worktree git par agent, fusion vérifiée dans orch/integration, avance de la branche
     // de l'humain quand son arbre est propre (docs/worktrees/00-spec.md). Prime sur agentGit pour les agents.
     IsolationSettings isolation;
@@ -1358,6 +1366,7 @@ private:
     // Dernier état connu du quota (pour informer le cerveau)
     double quota5h_ = -1, quota7d_ = -1;
     std::string qualityTold_;  // dernière qualité annoncée au cerveau
+    std::string paceTold_;     // dernier rythme annoncé au cerveau ("" = équilibré)
     std::string lanesNote_;  // comptes d'IA disponibles (OrchestratorHost::lanesNote), relevé avec le quota
     int64_t reset5h_ = 0, snapNow_ = 0;
     void snapshotQuota(OrchestratorHost& h);

@@ -27,6 +27,10 @@ const std::vector<Entry>& entries() {
          "et le nombre d'étapes. L'orchestrateur est prévenu à 75 % du budget et doit conclure\n"
          "quand il est épuisé. Les réglages avancés permettent d'ajuster chaque paramètre.",
          ""},
+        {"pace", Group::Goal, Sub::None, "Rythme : Économiser, Équilibré ou Au plus vite",
+         "Ne change que le ton des messages à l'orchestrateur, jamais les plafonds. « Au plus vite » sert à\n"
+         "employer le quota avant sa réinitialisation.",
+         ""},
         {"budgetMode", Group::Goal, Sub::None, "Type de budget",
          "Abonnement : part du forfait. API : dollars.",
          ""},

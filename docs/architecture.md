@@ -179,6 +179,18 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   Absent de `Directives::empty()` et `hasDirectives` : seul, ce bloc ne fait rien avancer. ⚠ Chaque réponse n'est lue
   qu'une fois (`rulesSeen_`), sinon une consigne retirée par l'utilisateur reviendrait.
 
+### Rythme (`pace`, 2026-12-26)
+
+- `OrchestratorSettings::pace` : `save` (Économiser), `balanced` (Équilibré, défaut, aussi pour un ancien enregistrement
+  ou une valeur inconnue), `fast` (Au plus vite). Réglage « Rythme » de « Objectif et budget », modifiable en marche.
+- ⚠ Il ne change que les messages (`budgetNotes`), jamais les plafonds : budget, pauses, modèles permis, effort maximal.
+- `save` ajoute une phrase ; `fast` retire les phrases d'économie (dont « Marge faible ») et demande d'employer le quota
+  avant sa réinitialisation. La note `fast` se tait dès la phase finale (75 % du budget) ; `save` se tait budget épuisé.
+- Changement annoncé une fois avec le message suivant (`paceTold_`). `brainPrompt` ne dépend pas du rythme (cache) : une
+  phrase fixe y donne la priorité au rythme indiqué dans les messages.
+- Réglage distinct de la qualité (quels modèles) et des niveaux de budget (quels plafonds), qui ne disent pas s'il faut
+  employer ou épargner le quota. En Excellence, `save` parle d'effort et non de modèles.
+
 ### Ne pas déranger (`quietUntil`, 2026-12-26)
 
 - `OrchestratorSettings::quietUntil` : instant de fin (secondes Unix), 0 = inactif, propre à chaque orchestration.
