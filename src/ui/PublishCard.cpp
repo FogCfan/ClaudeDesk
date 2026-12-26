@@ -66,7 +66,10 @@ const char* choiceLabel(PublishChoice c, const claude::PublishRequest& p) {
 bool App::publishListedFor(const std::string& id, const claude::Orchestrator& e) {
     const claude::PublishRequest& p = e.publishRequest();
     const auto it = publishUi_.find(id);
-    const bool followed = it != publishUi_.end() && it->second.followed && it->second.closedAt != p.at;
+    bool followed = it != publishUi_.end() && it->second.followed && it->second.closedAt != p.at;
+    // Des tests en ligne en échec se montrent même si la carte a été fermée après l'envoi.
+    if (p.ci.state == claude::CiState::Failure && p.ci.sha == p.sha && p.at >= util::nowUnix() - (int64_t)now_ - 1)
+        followed = it == publishUi_.end() || it->second.closedAt != p.at;
     return publishListed(p, e.settings.publish != claude::kPublishNever, followed);
 }
 
@@ -97,7 +100,10 @@ void App::drawRunPublish(const std::string& id) {
     if (p.state == S::Failed && p.failure == claude::PublishFailure::Auth && now_ - ui.ghCheckedAt > 3.0)
         ui.ghCheckedAt = now_, ui.ghFound = ghInstalled();
 
-    const ImVec4 tone = p.state == S::Published  ? pal.ok
+    using Ci = claude::CiState;
+    const Ci ci = p.state == S::Published && p.ci.sha == p.sha ? p.ci.state : Ci::None;
+    const ImVec4 tone = ci == Ci::Failure           ? pal.warn
+                        : p.state == S::Published  ? pal.ok
                         : p.state == S::Failed || !p.warnings.empty() ? pal.warn
                                                                       : pal.accent;
     ImGui::PushID("publication");
@@ -187,6 +193,22 @@ void App::drawRunPublish(const std::string& id) {
                         ? repoLabel(p) + " · branche " + p.remoteBranch + " · " + publishCountText(p.commitCount)
                         : p.message,
                     &pal.dim);
+            if (ci != Ci::None) {
+                if (ci == Ci::Watching) ui::anim::markBusy();
+                const char* label = ci == Ci::Watching      ? "Tests en ligne en cours…"
+                                    : ci == Ci::Success     ? "✓ Tests en ligne réussis"
+                                    : ci == Ci::Failure     ? "⚠ Tests en ligne en échec"
+                                    : ci == Ci::NoRuns      ? "Pas de tests en ligne"
+                                    : ci == Ci::Unavailable ? "Tests en ligne non suivis"
+                                                            : "Tests en ligne sans résultat";
+                wrapped(label, ci == Ci::Success ? &pal.ok : ci == Ci::Failure ? &pal.warn : &pal.dim);
+                const std::string tip = ci == Ci::Failure       ? p.ci.detail
+                                        : ci == Ci::Watching    ? "Relevés toutes les minutes, pendant une heure au plus."
+                                        : ci == Ci::Unavailable ? "L'outil « gh » est absent ou non connecté. La publication est faite."
+                                        : ci == Ci::Timeout     ? "Suivi arrêté après une heure : voyez la page du dépôt."
+                                                                : "";
+                if (!tip.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip.c_str());
+            }
             if (const std::string web = repoWebUrl(p.remoteUrl); !web.empty())
                 ImGui::TextLinkOpenURL("Voir le dépôt", web.c_str());
         } else if (p.state == S::Failed) {
@@ -262,7 +284,7 @@ void App::drawRunPublish(const std::string& id) {
     ImGui::PopID();
 }
 
-// --panel publier:<cas> : demandes inventées (demande, secret, nonverifie, connexion, publie, tableau, a-vous) pour les
+// --panel publier:<cas> : demandes inventées (demande, secret, nonverifie, connexion, publie, ci, tableau, a-vous) pour les
 // captures. Rien n'est envoyé. Seulement sur une instance de capture, avec des données et un espace de travail à part.
 void App::demoPublish(const std::string& cas) {
     if (optScreenshot_.empty() || optDataDir_.empty() || optWorkspace_.empty()) return;
@@ -280,7 +302,8 @@ void App::demoPublish(const std::string& cas) {
         if (!loadOrchestrator(project)) return;
         claude::OrchRun& run = *shownRun();
         run.engaged = true;
-        const bool secret = cas == "secret", failed = cas == "connexion", done = cas == "publie";
+        const bool secret = cas == "secret", failed = cas == "connexion", ci = cas == "ci",
+                   done = cas == "publie" || ci;
         json request = {
             {"state", (int)(failed ? claude::PublishState::Failed : done ? claude::PublishState::Published
                                                                          : claude::PublishState::Pending)},
@@ -307,6 +330,9 @@ void App::demoPublish(const std::string& cas) {
             {"message", cas == "connexion" ? claude::publishFailureText(claude::PublishFailure::Auth) : ""},
             {"detail", cas == "connexion" ? "fatal: could not read Username for 'https://github.com'" : ""},
             {"at", util::nowUnix()}};
+        if (ci)
+            request["ci"] = {{"state", (int)claude::CiState::Failure}, {"sha", request["sha"]}, {"repo", "exemple/boutique"},
+                             {"detail", "- Windows : https://github.com/exemple/boutique/actions/runs/1842"}};
         json saved = run.engine.toJson();
         saved["publishRequest"] = request;
         saved["state"] = "finished";

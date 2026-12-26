@@ -1208,6 +1208,18 @@ std::string shellArg(const std::string& s) {
     return s;
 }
 
+// « compte/dépôt » d'une adresse GitHub ("" sinon).
+static std::string githubSlug(const std::string& url) {
+    const size_t at = url.find("github.com");
+    if (at == std::string::npos || at + 11 >= url.size()) return {};
+    std::string slug = url.substr(at + 11);
+    while (!slug.empty() && slug.back() == '/') slug.pop_back();
+    if (util::endsWith(slug, ".git")) slug.resize(slug.size() - 4);
+    bool ok = std::count(slug.begin(), slug.end(), '/') == 1;
+    for (unsigned char c : slug) ok = ok && (std::isalnum(c) || std::string("_-./").find((char)c) != std::string::npos);
+    return ok ? slug : std::string();
+}
+
 // « compte/dépôt » du dépôt GitHub d'origine, lu dans .git/config ("" = aucun) : `gh` le reçoit par -R.
 static std::string githubRepo(const std::string& dir) {
     std::error_code ec;
@@ -1225,15 +1237,8 @@ static std::string githubRepo(const std::string& dir) {
                 if (!util::startsWith(section, "[remote ") || eq == std::string::npos ||
                     util::trim(line.substr(0, eq)) != "url")
                     continue;
-                const std::string url = util::trim(line.substr(eq + 1));
-                const size_t at = url.find("github.com");
-                if (at == std::string::npos || at + 11 >= url.size()) continue;
-                std::string slug = url.substr(at + 11);
-                while (!slug.empty() && slug.back() == '/') slug.pop_back();
-                if (util::endsWith(slug, ".git")) slug.resize(slug.size() - 4);
-                bool ok = std::count(slug.begin(), slug.end(), '/') == 1;
-                for (unsigned char c : slug) ok = ok && (std::isalnum(c) || std::string("_-./").find((char)c) != std::string::npos);
-                if (!ok) continue;
+                const std::string slug = githubSlug(util::trim(line.substr(eq + 1)));
+                if (slug.empty()) continue;
                 if (section == "[remote \"origin\"]") return slug;
                 if (first.empty()) first = slug;
             }
@@ -2197,7 +2202,9 @@ json publishToJson(const PublishRequest& r) {
             {"verification", r.verification}, {"blocked", r.blocked},    {"uncommittedCount", r.uncommittedCount},
             {"uncommitted", r.uncommitted}, {"warnings", w},             {"approved", r.approved},
             {"overridden", r.overridden},  {"failure", (int)r.failure},  {"message", r.message},
-            {"detail", r.detail},          {"at", r.at}};
+            {"detail", r.detail},          {"at", r.at},                 {"told", r.told},
+            {"ci", {{"state", (int)r.ci.state}, {"sha", r.ci.sha}, {"repo", r.ci.repo}, {"detail", r.ci.detail},
+                    {"since", r.ci.since}, {"told", r.ci.told}}}};
 }
 
 PublishRequest publishFromJson(const json& j) {
@@ -2227,6 +2234,15 @@ PublishRequest publishFromJson(const json& j) {
     r.message = j.value("message", std::string());
     r.detail = j.value("detail", std::string());
     r.at = j.value("at", (int64_t)0);
+    r.told = j.value("told", true);  // fichier d'une version précédente : rien à redire
+    if (const json c = j.value("ci", json::object()); c.is_object()) {
+        r.ci.state = (CiState)std::clamp(c.value("state", 0), 0, (int)CiState::Timeout);
+        r.ci.sha = c.value("sha", std::string());
+        r.ci.repo = c.value("repo", std::string());
+        r.ci.detail = c.value("detail", std::string());
+        r.ci.since = c.value("since", (int64_t)0);
+        r.ci.told = c.value("told", false);
+    }
     return r;
 }
 
@@ -2390,7 +2406,11 @@ void Orchestrator::startPush(OrchestratorHost& h, const std::string& reason) {
     }
     publishCancel(h);
     // La nouvelle demande remplace la précédente : l'accord est à redonner, sauf si rien n'a changé (voir publishReady).
-    if (publish_.state != PublishState::Pending) publish_ = {};
+    if (publish_.state != PublishState::Pending) {
+        const PublishCi ci = publish_.ci;
+        publish_ = {};
+        publish_.ci = ci;
+    }
     publish_.state = PublishState::Checking;
     publish_.summary = summary;
     publish_.at = h.now();
@@ -2443,6 +2463,8 @@ void Orchestrator::publishFail(OrchestratorHost& h, PublishFailure f, const std:
                         : " Elle reste réessayable par l'humain : ne force jamais, ne la redemande pas.");
     publishHold_ = false;
     changed = true;
+    publish_.told = false;
+    if (pubJob_ && pubJob_->send) publishWake_ = true;
     pubJob_.reset();
     addLog(&h, "Publication en échec : " + publish_.message, true);
 }
@@ -2616,6 +2638,7 @@ void Orchestrator::publishReady(OrchestratorHost& h, PublishRequest d) {
     pubJob_.reset();
     changed = true;
     d.at = h.now();
+    d.ci = old.ci;  // le suivi du dernier envoi continue
     const std::string shortSha = d.sha.substr(0, 8);
     if (d.commitCount == 0 && d.blocked.empty() && !d.createRepo) {
         d.state = PublishState::Published;
@@ -2740,6 +2763,25 @@ void Orchestrator::publishSend(OrchestratorHost& h, PublishRun& run) {
     if (!r->ok()) return failed(r);
     if (!(r = run.git({"config", "--get", "branch." + p.branch + ".remote"}))) return;
     if (!r->ok() && !(r = run.git({"branch", "--set-upstream-to=" + p.remote + "/" + p.remoteBranch, p.branch}))) return;
+    // Le code de sortie ne suffit pas : on relit la branche en ligne.
+    if (!(r = run.git({"ls-remote", "--heads", p.remote, "refs/heads/" + p.remoteBranch}, 90))) return;
+    if (!r->ok()) return failed(r);
+    std::string online;
+    for (const std::string& line : util::splitLines(r->output))
+        if (util::endsWith(util::trim(line), "\trefs/heads/" + p.remoteBranch)) online = util::trim(line).substr(0, p.sha.size());
+    if (online != p.sha)
+        return publishFail(h, PublishFailure::Other, "",
+                           "Après l'envoi, la branche « " + p.remoteBranch + " » en ligne n'est pas à la version validée (" +
+                               (online.empty() ? std::string("introuvable") : online.substr(0, 8) + " au lieu de " + p.sha.substr(0, 8)) +
+                               ").");
+    // Adresse telle qu'elle est configurée : c'est elle qui dit si le dépôt est sur GitHub.
+    if (!(r = run.git({"config", "--get", "remote." + p.remote + ".url"}))) return;
+    const std::string slug = r->ok() ? githubSlug(text()) : std::string();
+    p.ci = {};
+    if (!slug.empty()) p.ci = {CiState::Watching, p.sha, slug, "", h.now(), false};
+    p.told = false;
+    ciNext_ = 0;
+    ciAnnounced_ = false;
 
     p.state = PublishState::Published;
     p.failure = PublishFailure::None;
@@ -2748,10 +2790,9 @@ void Orchestrator::publishSend(OrchestratorHost& h, PublishRun& run) {
     p.at = h.now();
     publishNote_ = "Publication faite : « " + p.branch + " » → « " + p.remote + " » (" + p.sha.substr(0, 8) + ")." +
                    (create ? " Dépôt GitHub privé « " + p.repoName + " » créé et relié sous « origin »." : "") +
-                   " Si le dépôt a une CI, consulte-la dans quelques minutes (`gh run list" +
-                   (integ.repoSetting.empty() || githubRepo(run.dir).empty() ? std::string()
-                                                                            : " -R " + githubRepo(run.dir)) +
-                   " -L 3`).";
+                   (p.ci.state == CiState::Watching
+                        ? " ClaudeDesk suit les tests en ligne et te donnera leur résultat : ne les surveille pas toi-même."
+                        : "");
     publishHold_ = false;
     changed = true;
     pubJob_.reset();
@@ -2770,6 +2811,7 @@ bool Orchestrator::publishAcceptDespiteWarnings(OrchestratorHost& h) {
     publish_.overridden = !publish_.warnings.empty();
     publish_.state = PublishState::Sending;
     publish_.at = h.now();
+    publish_.told = false;
     publishHold_ = false;
     changed = true;
     publishStart(true);
@@ -2785,6 +2827,8 @@ bool Orchestrator::publishRefuse(OrchestratorHost& h) {
     publish_.at = h.now();
     publishNote_ = "L'humain a refusé la publication : ne la redemande pas, sauf après un nouveau travail.";
     publishHold_ = false;
+    publish_.told = false;
+    publishWake_ = true;
     changed = true;
     addLog(&h, "Publication refusée.");
     return true;
@@ -2799,6 +2843,8 @@ bool Orchestrator::publishRetry(OrchestratorHost& h) {
     publish_.message.clear();
     publish_.detail.clear();
     publish_.at = h.now();
+    publish_.told = false;
+    publishWake_ = false;
     // Accord déjà donné pour ce sha : on renvoie ; sinon on refait la demande.
     const bool send = !blocked && publish_.approved;
     publish_.state = send ? PublishState::Sending : PublishState::Checking;
@@ -2806,6 +2852,132 @@ bool Orchestrator::publishRetry(OrchestratorHost& h) {
     publishStart(send);
     changed = true;
     return true;
+}
+
+namespace {
+
+std::string ciText(const PublishCi& ci) {
+    switch (ci.state) {
+        case CiState::Watching: return "tests en ligne en cours";
+        case CiState::Success: return "tests en ligne réussis";
+        case CiState::Failure: return "tests en ligne en échec";
+        case CiState::NoRuns: return "pas de tests en ligne";
+        case CiState::Unavailable: return "tests en ligne non suivis : `gh` absent ou non connecté";
+        case CiState::Timeout: return "tests en ligne non terminés dans le délai, suivi arrêté";
+        case CiState::None: break;
+    }
+    return "";
+}
+
+}  // namespace
+
+void Orchestrator::tickCi(OrchestratorHost& h) {
+    CommandRunner* r = h.gitRunner();
+    if (!r) return;
+    PublishCi& ci = publish_.ci;
+    if (ciOp_ >= 0 && (ci.state != CiState::Watching || ci.sha != ciOpSha_)) {  // remplacé entre-temps
+        r->cancel(ciOp_);
+        ciOp_ = -1;
+        ciNext_ = 0;
+    }
+    if (ci.state != CiState::Watching) return;
+    if (ciOp_ < 0) {
+        if (h.now() < ciNext_ || h.projectDir().empty()) return;
+        ciOp_ = r->startWithEnv(ghExe(), {"run", "list", "--commit", ci.sha, "-R", ci.repo, "--json",
+                                          "name,status,conclusion,url", "-L", "50"},
+                                h.projectDir(), 60, quietGitEnv(false));
+        ciOpSha_ = ci.sha;
+        return;
+    }
+    CommandResult res;
+    if (!r->poll(ciOp_, res)) return;
+    ciOp_ = -1;
+    ciNext_ = h.now() + kCiPollSeconds;
+
+    auto conclude = [&](CiState result, const std::string& detail, const std::string& logText) {
+        ci.state = result;
+        ci.detail = detail;
+        ci.told = false;
+        if (publish_.state == PublishState::Published && publish_.sha == ci.sha) {
+            publish_.told = false;
+            if (result == CiState::Failure) publish_.at = h.now();  // une carte fermée revient
+        }
+        if (result == CiState::Success || result == CiState::Failure) publishWake_ = true;
+        changed = true;
+        addLog(&h, logText, true);
+    };
+    const int64_t elapsed = h.now() - ci.since;
+    json runs;
+    if (res.ok())
+        if (const size_t at = res.output.find('['); at != std::string::npos)
+            runs = json::parse(res.output.substr(at), nullptr, false);
+    if (!res.ok() && ((!res.error.empty() && res.error.find("délai") == std::string::npos) || res.exitCode == 127 ||
+                      classifyPublishFailure(res.output) == PublishFailure::Auth))
+        return conclude(CiState::Unavailable, "",
+                        "Tests en ligne non suivis : `gh` absent ou non connecté. La publication est faite.");
+
+    bool pending = !runs.is_array() || runs.empty();
+    std::string names, detail;
+    if (runs.is_array())
+        for (const json& run : runs) {
+            if (!run.is_object()) continue;
+            auto field = [&](const char* key) {
+                const auto it = run.find(key);
+                std::string v = it != run.end() && it->is_string() ? it->get<std::string>() : std::string();
+                std::replace(v.begin(), v.end(), '\n', ' ');
+                return maskSecrets(util::truncateUtf8(v, 200));
+            };
+            if (field("status") != "completed") {
+                pending = true;
+                continue;
+            }
+            const std::string end = field("conclusion");
+            if (end == "success" || end == "skipped" || end == "neutral") continue;
+            names += (names.empty() ? "" : ", ") + field("name");
+            detail += (detail.empty() ? "- " : "\n- ") + field("name") + " : " + field("url");
+        }
+    if (runs.is_array() && runs.empty() && elapsed >= kCiNoRunSeconds)
+        return conclude(CiState::NoRuns, "", "Pas de tests en ligne pour la version publiée.");
+    if (pending && elapsed < kCiTimeoutSeconds) return;
+    if (!detail.empty()) return conclude(CiState::Failure, detail, "Tests en ligne en échec : " + names);
+    if (pending)
+        return conclude(CiState::Timeout, "",
+                        "Tests en ligne : pas de résultat après " + std::to_string(kCiTimeoutSeconds / 60) + " min, suivi arrêté.");
+    conclude(CiState::Success, "", "Tests en ligne réussis.");
+}
+
+// Dans le message, jamais dans les consignes (cache). Une conclusion n'est dite qu'une fois.
+std::string Orchestrator::publicationSection() {
+    using S = PublishState;
+    PublishRequest& p = publish_;
+    PublishCi& ci = p.ci;
+    const bool ciDone = ci.state != CiState::None && ci.state != CiState::Watching;
+    const bool sameCi = p.state == S::Published && ci.sha == p.sha && ci.state != CiState::None;
+    const bool concluded = p.state == S::Failed || p.state == S::Refused ||
+                           (p.state == S::Published && !(sameCi && ci.state == CiState::Watching));
+    std::string line;
+    if (p.state != S::None && (!concluded || !p.told || (ciDone && !ci.told))) {
+        switch (p.state) {
+            case S::Checking: line = "en préparation"; break;
+            case S::Pending: line = "en attente d'accord"; break;
+            case S::Sending: line = "envoi en cours"; break;
+            case S::Published: line = "envoyée"; break;
+            case S::Refused: line = "refusée"; break;
+            case S::Failed: line = "échec : " + maskSecrets(p.message); break;
+            case S::None: break;
+        }
+        line = "Publication : " + line;
+        auto failed = [&] { return ci.state == CiState::Failure ? " :\n" + ci.detail : std::string(); };
+        if (sameCi) line += " (" + ciText(ci) + ")" + failed();
+        else if (ciDone && !ci.told) line += "\nVersion " + ci.sha.substr(0, 8) + ", envoyée plus tôt : " + ciText(ci) + failed();
+        if (concluded) p.told = true;
+        if (ciDone) ci.told = true;
+        if (ci.state == CiState::Watching) ciAnnounced_ = true;
+    }
+    if (!publishNote_.empty()) line += (line.empty() ? "" : "\n") + publishNote_;
+    publishNote_.clear();
+    publishWake_ = false;
+    return line;
 }
 
 std::string Orchestrator::applyPrepared(const json& p) {
@@ -4285,6 +4457,7 @@ void Orchestrator::syncRepoDir(OrchestratorHost& h) {
     publish_ = {};
     publishNote_.clear();
     publishHold_ = false;
+    publishWake_ = false;
     isolationPaused_ = false;
     repoSwitchNoted_ = false;
     integ.switchRepo(wanted);
@@ -4355,10 +4528,19 @@ bool Orchestrator::start(OrchestratorHost& h) {
     pendingAgents.clear();
     access.endObjective();
     teamNotes_.clear();
-    publishCancel(h);
-    publish_ = {};
-    publishNote_.clear();
+    const PublishState ps = publish_.state;
+    const CiState cs = publish_.ci.state;
+    const bool publicationOpen = ps == PublishState::Checking || ps == PublishState::Pending || ps == PublishState::Sending ||
+                                 (ps != PublishState::None && !publish_.told) || cs == CiState::Watching ||
+                                 (cs != CiState::None && !publish_.ci.told);
+    if (!publicationOpen) {
+        publishCancel(h);
+        publish_ = {};
+        publishNote_.clear();
+        publishWake_ = false;
+    }
     publishHold_ = false;
+    ciAnnounced_ = false;
     pauseReason.clear();
     pauseNote.clear();
     pauseUntil = 0;
@@ -4446,9 +4628,13 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
         text = "## Consigne de l'humain, préparée pour cette session\n" + preparedNote_ + "\n\n---\n\n" + text;
         preparedNote_.clear();
     }
-    if (!publishNote_.empty()) {
-        text += "\n\n## Publication\n" + publishNote_;
-        publishNote_.clear();
+    if (const std::string publication = publicationSection(); !publication.empty()) {
+        // Message renvoyé après une pause : son ancien rappel est remplacé.
+        if (const size_t at = text.find("\n\n## Publication\nPublication : "); at != std::string::npos) {
+            const size_t end = text.find("\n\n", at + 2);
+            text.erase(at, end == std::string::npos ? std::string::npos : end - at);
+        }
+        text += "\n\n## Publication\n" + publication;
     }
     // Qualité changée en cours d'orchestration : le cerveau l'apprend avec ce message.
     if (st.turns > 0 && (qualityTold_.empty() ? std::string(kQualityBalanced) : qualityTold_) != settings.quality)
@@ -4995,6 +5181,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
     syncRepoDir(h);
     if (state != OrchState::Idle) tickIsolation(h);
     tickPush(h);
+    tickCi(h);
     tickJobs(h);
     if (state != OrchState::Idle && state != OrchState::Finished) trackUsage(h);
     refreshGrant(h);
@@ -5374,6 +5561,12 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
         state = OrchState::Working;
         addLog(&h, tasksInFlight() > 0 ? "L'orchestrateur attend les comptes rendus des agents encore au travail."
                                        : "L'orchestrateur attend la fin des tâches de fond.");
+        return;
+    }
+    if (d.delegations.empty() && d.wait && (publishWake_ || (publish_.ci.state == CiState::Watching && ciAnnounced_))) {
+        nudges_ = 0;
+        state = OrchState::Working;
+        if (!publishWake_) addLog(&h, "L'orchestrateur attend le résultat des tests en ligne.");
         return;
     }
     if (d.delegations.empty() && d.push) {
@@ -7202,7 +7395,8 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
     }
     if (tasksInFlight() > 0) {
         // Au fil de l'eau : un agent a fini, d'autres travaillent encore — le cerveau peut relancer les agents libres.
-        if (partialReportUseful(h) && usageOk(h)) sendReport(h, true);
+        const bool wake = publishWake_ && !exhausted() && (settings.maxCycles <= 0 || cycle < settings.maxCycles);
+        if ((wake || partialReportUseful(h)) && usageOk(h)) sendReport(h, true);
         return;
     }
     if (pubJob_) return;                // son résultat part avec ce compte rendu
@@ -7210,10 +7404,14 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
         std::none_of(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && !t.reported && !t.forParent; }))
         return;  // rien à raconter : la suite attend la réponse de l'humain
     if (publishHold_ && publish_.state == PublishState::Pending) return;  // rien à dire avant la réponse de l'humain
+    // Il sait que les tests en ligne tournent et n'a rien confié d'autre : leur résultat le réveillera.
+    if (publish_.ci.state == CiState::Watching && ciAnnounced_ && !publishWake_ && jobsRunning() == 0 && teamNotes_.empty() &&
+        std::none_of(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && !t.reported && !t.forParent; }))
+        return;
     // Plus aucun agent au travail, mais une tâche de fond tourne : le compte rendu attend sa fin, sauf s'il y a du neuf
     // (tâche d'agent terminée, tâche de fond finie) — le cerveau peut alors relancer l'équipe pendant qu'elle tourne.
     if (jobsRunning() > 0) {
-        bool fresh = jobNews() || !teamNotes_.empty();
+        bool fresh = jobNews() || !teamNotes_.empty() || publishWake_;
         for (auto& t : tasks)
             if (t.done && !t.reported && !t.forParent) fresh = true;
         if (!fresh) return;
@@ -7502,6 +7700,8 @@ json Orchestrator::toJson() const {
             {"publishChecking", pubJob_ && !pubJob_->send},
             {"publishNote", publishNote_},
             {"publishHold", publishHold_},
+            {"publishWake", publishWake_},
+            {"publishCiAnnounced", ciAnnounced_},
             {"qualityTold", qualityTold_},
             {"excellenceBrainModel", excellenceBrainModel},
             {"excellenceBrainEffort", excellenceBrainEffort},
@@ -7852,11 +8052,16 @@ void Orchestrator::fromJson(const json& j) {
     publish_ = publishFromJson(j.value("publishRequest", json::object()));
     publishNote_ = j.value("publishNote", std::string());
     publishHold_ = j.value("publishHold", false);
+    publishWake_ = j.value("publishWake", false);
+    ciAnnounced_ = j.value("publishCiAnnounced", false);
+    ciNext_ = 0;
     pubJob_.reset();
     if (publish_.state == PublishState::Sending) {  // fermé pendant l'envoi : on ne sait pas s'il a abouti
         publish_.state = PublishState::Failed;
         publish_.failure = PublishFailure::Other;
         publish_.message = "L'envoi a été interrompu par la fermeture : réessayez.";
+        publish_.told = false;
+        publishWake_ = true;
     } else if (publish_.state == PublishState::Checking || j.value("publishChecking", false)) {
         publishStart(false);  // préparation interrompue : refaite au prochain tick
     }

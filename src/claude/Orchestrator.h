@@ -417,6 +417,20 @@ struct PublishWarning {
     bool operator==(const PublishWarning&) const = default;
 };
 
+// Tests en ligne (CI) du dernier envoi sur un dépôt GitHub, suivis avec `gh run list`.
+enum class CiState { None, Watching, Success, Failure, NoRuns, Unavailable, Timeout };
+struct PublishCi {
+    CiState state = CiState::None;
+    std::string sha;     // version envoyée
+    std::string repo;    // « compte/dépôt »
+    std::string detail;  // exécutions en échec (nom et adresse), ou pourquoi le suivi s'est arrêté
+    int64_t since = 0;   // envoi : point de départ des délais
+    bool told = false;   // résultat déjà transmis à l'orchestrateur
+};
+inline constexpr int64_t kCiPollSeconds = 60;
+inline constexpr int64_t kCiNoRunSeconds = 5 * 60;   // aucune exécution : pas de tests en ligne
+inline constexpr int64_t kCiTimeoutSeconds = 60 * 60;
+
 // La demande de publication d'une orchestration (une seule à la fois : la nouvelle remplace la précédente).
 struct PublishRequest {
     PublishState state = PublishState::None;
@@ -442,6 +456,8 @@ struct PublishRequest {
     std::string message;               // phrase simple : échec, rien à publier…
     std::string detail;                // sortie de la commande en échec (secrets masqués)
     int64_t at = 0;                    // dernier changement d'état
+    bool told = false;                 // conclusion déjà transmise à l'orchestrateur
+    PublishCi ci;                      // survit à la demande suivante, jusqu'au prochain envoi
     bool sendable() const { return state == PublishState::Pending && blocked.empty(); }
 };
 
@@ -1143,7 +1159,14 @@ private:
     struct PublishRun;
     std::unique_ptr<PublishJob> pubJob_;
     PublishRequest publish_;
-    std::string publishNote_;   // à dire au cerveau avec son prochain message (ne le réveille pas)
+    std::string publishNote_;   // détail à dire au cerveau avec son prochain message
+    bool publishWake_ = false;  // échec d'envoi, refus ou fin des tests en ligne : le réveiller s'il attend
+    int ciOp_ = -1;             // `gh run list` en cours
+    std::string ciOpSha_;
+    int64_t ciNext_ = 0;        // pas de nouveau relevé avant cette heure
+    bool ciAnnounced_ = false;  // il sait que les tests tournent
+    void tickCi(OrchestratorHost& h);
+    std::string publicationSection();  // lignes jointes au prochain message ; marque ce qui est transmis
     bool publishHold_ = false;  // il a redemandé la même publication sans rien d'autre : on attend l'humain
     bool publishAsked_ = false; // la préparation en cours vient d'un @@POUSSER (et non d'un réexamen)
     std::string remoteRepoName(const std::string& dir) const;

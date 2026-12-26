@@ -907,7 +907,8 @@ void App::tickOrchestration(claude::OrchRun& run) {
     const claude::OrchState before = o.state;
     o.tick(h);
     orchRuns_.retryRefused(run, before, "Orchestration reprise : la place s'est libérée.");
-    if (o.running()) run.engaged = true;  // travaille : reste chargée et sera rechargée au lancement
+    // Travaille, ou suit des tests en ligne : reste chargée et sera rechargée au lancement.
+    if (o.running() || o.publishRequest().ci.state == claude::CiState::Watching) run.engaged = true;
     // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
     if (o.state == claude::OrchState::WaitingHuman && o.questionSeq != run.seenQuestion) {
         run.seenQuestion = o.questionSeq;

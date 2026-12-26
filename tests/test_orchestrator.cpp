@@ -3432,6 +3432,250 @@ TEST_CASE("publication : avec isolation, la branche en attente retient la demand
     CHECK(repo.remoteHead() == verified);
 }
 
+namespace {
+
+// Git réel, `gh` factice : aucune requête ne sort de la machine.
+struct GhRunner : CommandRunner {
+    ProcessRunner real;
+    std::vector<std::vector<std::string>> calls;
+    CommandResult answer;
+    std::map<int, CommandResult> fake;
+    int next = 1000000;
+    GhRunner() { reply("[]"); }
+    void reply(const std::string& out, int code = 0, const std::string& error = {}) {
+        answer.exitCode = code, answer.output = out, answer.error = error;
+    }
+    static bool isGh(const std::string& exe) { return exe == "gh" || util::endsWith(exe, "gh.exe"); }
+    int start(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd, int timeout) override {
+        return startWithEnv(exe, args, cwd, timeout, {});
+    }
+    int startWithEnv(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd, int timeout,
+                     const std::vector<EnvOverride>& env) override {
+        if (!isGh(exe)) return real.startWithEnv(exe, args, cwd, timeout, env);
+        calls.push_back(args);
+        fake[next] = answer;
+        return next++;
+    }
+    bool poll(int id, CommandResult& out) override {
+        if (id < 1000000) return real.poll(id, out);
+        out = fake[id];
+        return true;
+    }
+    void cancel(int id) override {
+        if (id < 1000000) real.cancel(id);
+    }
+};
+
+// Adresse GitHub dans la configuration, envoi détourné par git vers le dépôt « --bare » local.
+void asGitHub(PubRepo& repo) {
+    const std::string url = "https://github.com/exemple/projet.git";
+    repo.git({"remote", "set-url", "origin", url});
+    repo.git({"config", "url." + repo.bare.string() + ".insteadOf", url});
+}
+
+void startGh(PubRepo& repo, FakeHost& h, Orchestrator& o, GhRunner& gh, const std::string& answer) {
+    h.git = &gh;
+    h.projDir = repo.work.string();
+    o.settings.objective = "x";
+    o.settings.publish = kPublishAuto;
+    REQUIRE(o.start(h));
+    h.answer("brain", answer);
+    o.tick(h);
+    REQUIRE(settle(o, h));
+}
+
+size_t count(const std::string& text, const std::string& what) {
+    size_t n = 0;
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++n;
+    return n;
+}
+
+const char* kRunsOk = R"([{"name":"Tests","status":"completed","conclusion":"success","url":"https://github.com/exemple/projet/actions/runs/1"}])";
+const char* kRunsBusy = R"([{"name":"Tests","status":"in_progress","conclusion":"","url":"https://github.com/exemple/projet/actions/runs/1"}])";
+const char* kRunsKo = R"([{"name":"Windows","status":"completed","conclusion":"failure","url":"https://github.com/exemple/projet/actions/runs/2"},
+{"name":"macOS","status":"completed","conclusion":"success","url":"https://github.com/exemple/projet/actions/runs/3"}])";
+
+// Relevés jusqu'à la conclusion, l'horloge factice avançant d'un intervalle à chaque fois.
+bool watchCi(Orchestrator& o, FakeHost& h) {
+    return tickUntil(o, h, [&] {
+        if (o.publishRequest().ci.state != CiState::Watching) return true;
+        h.t += 10;
+        return false;
+    });
+}
+
+}  // namespace
+
+TEST_CASE("publication : le rappel suit la demande, même après une reprise ; la conclusion n'est dite qu'une fois") {
+    PubRepo repo("rappel");
+    repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    Orchestrator o;
+    startOn(repo, h, o);
+    auto& got = h.convs["brain"].received;
+    CHECK(got[0].find("Publication :") == std::string::npos);  // rien tant que rien n'est demandé
+    const std::string prompt = h.brainPrompt;
+    REQUIRE(tickUntil(o, h, [&] { return got.size() == 2; }));
+    CHECK(got[1].find("Publication : en attente d'accord") != std::string::npos);
+
+    o.pause("essai");
+    o.resume(h);
+    h.answer("brain", "@@ATTENDRE");
+    o.tick(h);
+    for (int i = 0; i < 20; ++i) o.tick(h);
+    CHECK(count(got.back(), "Publication : en attente d'accord") == 1);
+    CHECK(h.brainPrompt == prompt);
+
+    REQUIRE(o.publishRefuse(h));
+    h.answer("brain", "@@ATTENDRE");  // sa réponse au dernier message, après le refus
+    REQUIRE(tickUntil(o, h, [&] { return got.back().find("Publication : refusée") != std::string::npos; }));
+    const size_t n = got.size();
+    h.answer("brain", "@@ATTENDRE");
+    o.tick(h);
+    REQUIRE(tickUntil(o, h, [&] { return got.size() > n || o.state != OrchState::Working; }));
+    if (got.size() > n) CHECK(got.back().find("Publication :") == std::string::npos);
+    CHECK(h.brainPrompt == prompt);
+    CHECK(Orchestrator().toJson()["publishRequest"].value("state", -1) == 0);
+}
+
+TEST_CASE("publication : une conclusion non transmise survit à une nouvelle session") {
+    PubRepo repo("session");
+    repo.commit("a.txt", "a\n", "a");
+    FakeHost h;
+    Orchestrator o;
+    startOn(repo, h, o, "@@POUSSER\nFini\n@@FIN\n@@TERMINE\nbilan\n@@FIN");
+    REQUIRE(o.publishRefuse(h));
+    CHECK(h.convs["brain"].received.size() == 1);
+    h.convs["brain"].received.clear();
+    h.convs["brain"].st.busy = false;
+    REQUIRE(o.start(h));
+    REQUIRE(h.convs["brain"].received.size() == 1);
+    CHECK(h.convs["brain"].received[0].find("Publication : refusée") != std::string::npos);
+}
+
+TEST_CASE("publication : envoyée seulement si la branche en ligne porte le sha validé") {
+    PubRepo repo("relecture");
+    const std::string before = repo.remoteHead();
+    repo.commit("a.txt", "a\n", "a");
+    // Le dépôt distant accepte l'envoi puis revient en arrière.
+    const fs::path hook = repo.bare / "hooks" / "post-receive";
+    std::ofstream(hook, std::ios::binary) << "#!/bin/sh\ngit update-ref refs/heads/main " << before << "\n";
+    fs::permissions(hook, fs::perms::owner_all);
+    FakeHost h;
+    Orchestrator o;
+    o.settings.publish = kPublishAuto;
+    startOn(repo, h, o);
+    CHECK(o.publishRequest().state == PublishState::Failed);
+    CHECK(o.publishRequest().message.find("version validée") != std::string::npos);
+    CHECK(repo.remoteHead() == before);
+    REQUIRE(tickUntil(o, h, [&] { return h.convs["brain"].received.size() == 2; }));
+    CHECK(h.convs["brain"].received[1].find("Publication : échec : ") != std::string::npos);
+}
+
+TEST_CASE("publication : la fin des tests en ligne réveille l'orchestrateur") {
+    for (bool ok : {true, false}) {
+        CAPTURE(ok);
+        PubRepo repo(ok ? "ci_ok" : "ci_ko");
+        asGitHub(repo);
+        const std::string sha = repo.commit("a.txt", "a\n", "a");
+        GhRunner gh;
+        gh.reply(kRunsBusy);
+        FakeHost h;
+        Orchestrator o;
+        startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+        const PublishRequest& p = o.publishRequest();
+        CHECK(p.state == PublishState::Published);
+        CHECK(repo.remoteHead() == sha);
+        CHECK(p.ci.state == CiState::Watching);
+        auto& got = h.convs["brain"].received;
+        REQUIRE(tickUntil(o, h, [&] { return got.size() == 2; }));
+        CHECK(got[1].find("tests en ligne en cours") != std::string::npos);
+        h.answer("brain", "@@ATTENDRE");
+        for (int i = 0; i < 30; ++i) o.tick(h);
+        CHECK(got.size() == 2);  // il attend le résultat, sans tourner à vide
+        REQUIRE_FALSE(gh.calls.empty());
+        const std::vector<std::string>& args = gh.calls.front();
+        CHECK(std::find(args.begin(), args.end(), sha) != args.end());
+        CHECK(std::find(args.begin(), args.end(), "exemple/projet") != args.end());
+        const size_t polls = gh.calls.size();
+        h.t += kCiPollSeconds - 5;
+        for (int i = 0; i < 5; ++i) o.tick(h);
+        CHECK(gh.calls.size() == polls);
+
+        // Le suivi reprend après un redémarrage.
+        Orchestrator back;
+        back.fromJson(o.toJson());
+        CHECK(back.publishRequest().ci.state == CiState::Watching);
+        CHECK(back.state == OrchState::Paused);  // fermée en plein travail : l'application la reprend
+        back.resume(h);
+        gh.reply(ok ? kRunsOk : kRunsKo);
+        REQUIRE(watchCi(back, h));
+        CHECK(back.publishRequest().ci.state == (ok ? CiState::Success : CiState::Failure));
+        REQUIRE(tickUntil(back, h, [&] { return got.size() == 3; }));
+        if (ok)
+            CHECK(got[2].find("tests en ligne réussis") != std::string::npos);
+        else {
+            CHECK(got[2].find("tests en ligne en échec") != std::string::npos);
+            CHECK(got[2].find("Windows : https://github.com/exemple/projet/actions/runs/2") != std::string::npos);
+            CHECK(got[2].find("macOS") == std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("publication : tests en ligne après la fin, l'orchestration n'est pas relancée") {
+    PubRepo repo("ci_fini");
+    asGitHub(repo);
+    repo.commit("a.txt", "a\n", "a");
+    GhRunner gh;
+    gh.reply(kRunsKo);
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nFini\n@@FIN\n@@TERMINE\nbilan\n@@FIN");
+    REQUIRE(watchCi(o, h));
+    for (int i = 0; i < 20; ++i) o.tick(h);
+    CHECK(o.publishRequest().ci.state == CiState::Failure);
+    CHECK(o.state == OrchState::Finished);
+    CHECK(h.convs["brain"].received.size() == 1);
+    bool logged = false;
+    for (auto& e : o.log) logged = logged || e.text.find("Tests en ligne en échec") != std::string::npos;
+    CHECK(logged);
+}
+
+TEST_CASE("publication : sans `gh`, sans exécution ou trop long, la publication reste faite") {
+    struct Case {
+        const char* name;
+        const char* out;
+        int code;
+        const char* error;
+        CiState state;
+    };
+    for (const Case& c : {Case{"ci_absent", "", -1, "lancement impossible", CiState::Unavailable},
+                          Case{"ci_deconnecte", "To get started, run: gh auth login", 4, "", CiState::Unavailable},
+                          Case{"ci_aucune", "[]", 0, "", CiState::NoRuns},
+                          Case{"ci_longue", kRunsBusy, 0, "", CiState::Timeout}}) {
+        CAPTURE(c.name);
+        PubRepo repo(c.name);
+        asGitHub(repo);
+        repo.commit("a.txt", "a\n", "a");
+        GhRunner gh;
+        gh.reply(c.out, c.code, c.error);
+        FakeHost h;
+        Orchestrator o;
+        startGh(repo, h, o, gh, "@@POUSSER\nFini\n@@FIN\n@@TERMINE\nbilan\n@@FIN");
+        const int64_t sent = h.t;
+        REQUIRE(tickUntil(o, h, [&] {
+            if (o.publishRequest().ci.state != CiState::Watching) return true;
+            h.t += 30;
+            return false;
+        }));
+        CHECK(o.publishRequest().state == PublishState::Published);
+        CHECK(o.publishRequest().ci.state == c.state);
+        if (c.state == CiState::Unavailable) CHECK(gh.calls.size() == 1);
+        if (c.state == CiState::NoRuns) CHECK(h.t - sent >= kCiNoRunSeconds);
+        if (c.state == CiState::Timeout) CHECK(h.t - sent >= kCiTimeoutSeconds);
+    }
+}
+
 TEST_CASE("publication : reprise des anciens réglages") {
     auto load = [](bool push, bool isolation) {
         auto j = Orchestrator().toJson();
@@ -3468,6 +3712,8 @@ TEST_CASE("publication : dépôt GitHub privé créé seulement après l'accord"
             else if (c.find("rev-parse") != std::string::npos) r.output = sha;
             else if (c.find("config --get") != std::string::npos) r.exitCode = 1;
             else if (c.find("rev-list") != std::string::npos) r.output = "1";
+            else if (c.find("refs/heads/main") != std::string::npos && c.find("ls-remote") != std::string::npos)
+                r.output = sha + "\trefs/heads/main";  // relecture après l'envoi
             answers = {r};
             return PushRunner::start(exe, args, cwd, t);
         }
