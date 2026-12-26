@@ -399,7 +399,8 @@ int App::run(int argc, char** argv) {
             if (optPanel_ == "orchestrator:perso") budgetChoice_[orchProject_].custom = true;
         }
         // --panel orchestrator:encours[:budget] : orchestration d'exemple avec une question, sans rien lancer.
-        if (orch_ && optPanel_.rfind("orchestrator:encours", 0) == 0) {
+        // --panel orchestrator:absence : la même, « Ne pas déranger » actif et son choix ouvert.
+        if (orch_ && (optPanel_.rfind("orchestrator:encours", 0) == 0 || optPanel_ == "orchestrator:absence")) {
             const int64_t t = util::nowUnix();
             usage_.onRateLimitEvent({{"rateLimitType", "five_hour"}, {"utilization", 0.41}, {"resetsAt", t + 7200}});
             auto& o = *orch_;
@@ -416,6 +417,7 @@ int App::run(int argc, char** argv) {
             q.text = "Quelle priorité pour l'opérateur puissance ?";
             q.options = {"Plus haute que la multiplication", "Comme la multiplication"};
             o.questions = {q};
+            if (optPanel_ == "orchestrator:absence") o.settings.quietUntil = claude::nextTimeOfDay(t, 8, 0);
             orchBudgetOpen_ = optPanel_ == "orchestrator:encours:budget";
         }
         // --panel orchestrator:jauge:<cas>[:detail] : barre de budget de l'en-tête, chiffres inventés (hors

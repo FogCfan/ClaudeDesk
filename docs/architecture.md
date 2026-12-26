@@ -958,6 +958,10 @@ Valeurs sans rubrique ci-dessous : `dashboard|detached|light|welcome|newproject|
 
 `--panel autorisation` : deux demandes d'autorisation inventées (une dans la conversation ouverte, une dans « À vous ») pour contrôler leurs boutons ; rien n'est lancé. Banc de clics, parcours `d`.
 
+`--panel consigne` : demande d'autorisation avec une « consigne permanente » notée pour la suite (exemple, rien n'est lancé).
+
+`--panel orchestrator:absence` : orchestration d'exemple, « Ne pas déranger » actif et son choix ouvert (puces « rythme » et « Ne pas déranger… » de l'en-tête).
+
 Syntaxe d'une instance isolée : `CLAUDE.md`, « Vérification visuelle ». Les `--panel` généraux y sont aussi.
 
 Projets : `--panel projets:legende|projets:fichiers|projets:sessions|projets:clic` (légende des icônes, explorateur du dossier de travail déplié, agents à plusieurs sessions dépliés, clics simulés sur une conversation avec badge d'état).

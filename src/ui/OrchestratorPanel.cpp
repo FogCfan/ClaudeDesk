@@ -1814,7 +1814,14 @@ void App::drawOrchestratorProjectCombo(float width) {
     if (optPanel_ == "orchestrator:plusieurs:selecteur")  // capture : liste ouverte
         ImGui::OpenPopupEx(ImHashStr("##ComboPopup", 0, ImGui::GetID("##orchproj")));
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::max(width, fs * 18), 0), ImVec2(fs * 30, fs * 22));
-    if (!ImGui::BeginCombo("##orchproj", proj ? proj->name.c_str() : "Choisir un projet…")) return;
+    const std::string full = proj ? proj->name : "Choisir un projet…";
+    const std::string preview =
+        ui::fitText(full, width - ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.x * 2);
+    const bool open = ImGui::BeginCombo("##orchproj", preview.c_str());
+    if (!open) {
+        if (preview != full && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", full.c_str());
+        return;
+    }
 
     struct Row {
         std::string id, name, word, tip;
@@ -1890,6 +1897,65 @@ void App::drawCycleCounter() {
 }
 
 // Orchestration lancée : tout l'en-tête tient sur une ligne (projet, état, cycle, budget, commandes).
+namespace {
+
+// « Ne pas déranger » : heure de fin choisie (minutes depuis minuit), commune à tous les accès.
+int quietChoice = 8 * 60;
+
+std::string clockLabel(int minutes) {
+    char label[16];
+    std::snprintf(label, sizeof label, "%02d h %02d", minutes / 60, minutes % 60);
+    return label;
+}
+
+void drawQuietPicker(claude::Orchestrator& o) {
+    const int64_t clock = util::nowUnix();
+    const bool active = o.quiet(clock);
+    // Heure affichée : celle en cours, sinon le dernier choix (8 h au départ).
+    const std::string shown = active ? claude::hourLabel(o.settings.quietUntil) : std::string();
+    if (int hh = 0, mm = 0; active && std::sscanf(shown.c_str(), "%d h %d", &hh, &mm) == 2) quietChoice = hh * 60 + mm;
+    auto until = [&] {
+        o.settings.quietUntil = claude::nextTimeOfDay(clock, quietChoice / 60, quietChoice % 60);
+        o.changed = true;
+    };
+    if (active) ImGui::TextColored(ui::palette().accent, "Ne pas déranger jusqu'à %s", shown.c_str());
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
+    if (ImGui::BeginCombo("##quietHour", active ? shown.c_str() : clockLabel(quietChoice).c_str())) {
+        for (int at = 0; at < 24 * 60; at += 15) {
+            if (ImGui::Selectable(clockLabel(at).c_str(), at == quietChoice)) {
+                quietChoice = at;
+                if (active) until();
+            }
+            if (at == quietChoice && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
+        }
+        ImGui::EndCombo();
+    }
+    ui::sameLineIfFits(ui::buttonWidth("Activer"));
+    if (active) {
+        if (ImGui::Button("Arrêter##quiet")) o.settings.quietUntil = 0, o.changed = true;
+    } else if (ImGui::Button("Activer##quiet"))
+        until();
+}
+
+constexpr const char* kPaceLabels[] = {"Économiser", "Équilibré", "Au plus vite"};
+constexpr const char* kPaceIds[] = {claude::kPaceSave, claude::kPaceBalanced, claude::kPaceFast};
+
+int paceIndex(const std::string& pace) { return pace == kPaceIds[0] ? 0 : pace == kPaceIds[2] ? 2 : 1; }
+
+void drawPacePicker(claude::Orchestrator& o) {
+    int p = paceIndex(o.settings.pace);
+    float w = ImGui::GetStyle().ItemSpacing.x * 2;
+    for (const char* l : kPaceLabels) w += ui::buttonWidth(l);
+    ui::sameLineIfFits(w);
+    if (ui::segmented("##pace", &p, kPaceLabels, 3)) o.settings.pace = kPaceIds[p], o.changed = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Ton des consignes à l'orchestrateur, dès le prochain message.\n"
+                          "Au plus vite : employer le quota avant sa réinitialisation.\n"
+                          "Le budget, les pauses et les modèles permis restent des plafonds.");
+}
+
+}  // namespace
+
 void App::drawOrchestratorHeaderLine(bool sub) {
     const auto& pal = ui::palette();
     auto& o = *orch_;
@@ -1981,6 +2047,13 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     const float stateW = ImGui::CalcTextSize(stateShown.c_str()).x + gap + (spinning || onlyJobs ? fs * 1.3f : 0.0f);
     const float cycleW = ImGui::CalcTextSize(cycle.c_str()).x + gap;
     const float valueW = ImGui::CalcTextSize(value.c_str()).x + pad + gap;
+    const std::string paceChip = std::string(kPaceLabels[paceIndex(o.settings.pace)]) + " ▾";
+    const std::string quietChip =
+        o.quiet(nowT) ? "jusqu'à " + claude::hourLabel(o.settings.quietUntil) : std::string("Ne pas déranger…");
+    const float chipsW = ui::buttonWidth(paceChip.c_str()) + ui::buttonWidth(quietChip.c_str()) + gap * 2;
+    const bool chipsInline = stoppable && ImGui::GetContentRegionAvail().x - right - stateW - valueW - gap * 4 -
+                                              chipsW >= fs * 16;
+    if (chipsInline) right += chipsW;
     float flex = ImGui::GetContentRegionAvail().x - right - stateW - valueW - gap * 4;
     const bool showCycle = flex - cycleW >= fs * 11;
     if (showCycle) flex -= cycleW;
@@ -2028,6 +2101,30 @@ void App::drawOrchestratorHeaderLine(bool sub) {
 
     ImGui::SameLine();
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - right));
+    auto quickChips = [&] {
+        if (ui::chip((paceChip + "###orchpacechip").c_str(), &pal.dim)) ImGui::OpenPopup("##orchpace");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rythme de l'orchestration");
+        if (ImGui::BeginPopup("##orchpace")) {
+            ImGui::TextUnformatted("Rythme");
+            drawPacePicker(o);
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        const ImVec4 quietColor = o.quiet(nowT) ? pal.accent : pal.dim;
+        if (ui::chip((quietChip + "###orchquietchip").c_str(), &quietColor) || optPanel_ == "orchestrator:absence")
+            if (!ImGui::IsPopupOpen("##orchquiet")) ImGui::OpenPopup("##orchquiet");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", orchpage::entry("quietUntil").help);
+        if (ImGui::BeginPopup("##orchquiet")) {
+            if (!o.quiet(nowT)) ImGui::TextUnformatted("Ne pas déranger");  // actif : la phrase le dit déjà
+            drawQuietPicker(o);
+            ImGui::EndPopup();
+        }
+    };
+    if (chipsInline) {
+        quickChips();
+        ImGui::SameLine();
+    }
     if (o.running()) {
         if (ImGui::Button("Pause")) orchPause(orchProject_);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Aucune nouvelle tâche n'est envoyée ; les agents finissent leur tour en cours.");
@@ -2061,6 +2158,11 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     if (ImGui::BeginPopup("##orchmore")) {
         if (ImGui::MenuItem(("Journal (" + std::to_string(o.log.size()) + ")").c_str())) orchShowJournal_ = true;
         ImGui::EndPopup();
+    }
+    // Fenêtre étroite : le rythme et « Ne pas déranger » passent à la ligne, jamais masqués.
+    if (stoppable && !chipsInline) {
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - chipsW + gap * 2));
+        quickChips();
     }
     // Détail déplié : juste sous la barre qui l'ouvre.
     if (orchBudgetOpen_) {
@@ -2290,6 +2392,10 @@ void App::drawOrchestratorRest() {
         ImGui::TextDisabled("%s", hint.c_str());
         ImGui::PopTextWrapPos();
     }
+    ImGui::AlignTextToFramePadding();
+    heading("Rythme");
+    ImGui::SameLine(0, fs);
+    drawPacePicker(o);
     if (rest_.custom) {
         bool released = false;
         if (drawBudgetCustom(shown, nullptr, width, released)) {
@@ -2709,37 +2815,7 @@ void App::drawOrchestratorSettings() {
             if (show("quietUntil")) {
                 ImGui::TextUnformatted("Ne pas déranger");
                 help("quietUntil");
-                const int64_t clock = util::nowUnix();
-                const bool active = o.quiet(clock);
-                // Heure de fin en minutes depuis minuit : celle en cours, sinon le dernier choix (8 h au départ).
-                int* chosen = ImGui::GetStateStorage()->GetIntRef(ImGui::GetID("##quietAt"), 8 * 60);
-                const std::string shown = active ? claude::hourLabel(o.settings.quietUntil) : std::string();
-                if (int hh = 0, mm = 0; active && std::sscanf(shown.c_str(), "%d h %d", &hh, &mm) == 2) *chosen = hh * 60 + mm;
-                char preview[16];
-                std::snprintf(preview, sizeof preview, "%02d h %02d", *chosen / 60, *chosen % 60);
-                auto until = [&] {
-                    o.settings.quietUntil = claude::nextTimeOfDay(clock, *chosen / 60, *chosen % 60);
-                    o.changed = true;
-                };
-                if (active) ImGui::TextColored(pal.accent, "Ne pas déranger jusqu'à %s", shown.c_str());
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
-                if (ImGui::BeginCombo("##quietHour", active ? shown.c_str() : preview)) {
-                    for (int at = 0; at < 24 * 60; at += 15) {
-                        char label[16];
-                        std::snprintf(label, sizeof label, "%02d h %02d", at / 60, at % 60);
-                        if (ImGui::Selectable(label, at == *chosen)) {
-                            *chosen = at;
-                            if (active) until();
-                        }
-                        if (at == *chosen && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
-                    }
-                    ImGui::EndCombo();
-                }
-                ui::sameLineIfFits(ImGui::CalcTextSize("Activer").x + ImGui::GetStyle().FramePadding.x * 2);
-                if (active) {
-                    if (ImGui::Button("Arrêter##quiet")) o.settings.quietUntil = 0, o.changed = true;
-                } else if (ImGui::Button("Activer##quiet"))
-                    until();
+                drawQuietPicker(o);
             }
             if (show("level")) {
                                 ImGui::PushFont(fontBold, 0.0f);
@@ -2868,17 +2944,7 @@ void App::drawOrchestratorSettings() {
             if (show("pace")) {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted("Rythme");
-                const char* labels[] = {"Économiser", "Équilibré", "Au plus vite"};
-                const char* ids[] = {claude::kPaceSave, claude::kPaceBalanced, claude::kPaceFast};
-                int p = o.settings.pace == ids[0] ? 0 : o.settings.pace == ids[2] ? 2 : 1;
-                float w = ImGui::GetStyle().ItemSpacing.x * 2;
-                for (const char* l : labels) w += ImGui::CalcTextSize(l).x + ImGui::GetStyle().FramePadding.x * 2;
-                ui::sameLineIfFits(w);
-                if (ui::segmented("##pace", &p, labels, 3)) o.settings.pace = ids[p], o.changed = true;
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Ton des consignes à l'orchestrateur, dès le prochain message.\n"
-                                      "Au plus vite : employer le quota avant sa réinitialisation.\n"
-                                      "Le budget, les pauses et les modèles permis restent des plafonds.");
+                drawPacePicker(o);
                 help("pace");
             }
             if (show("budgetMode")) {
@@ -4349,7 +4415,7 @@ void App::drawOrchestratorPage() {
         ImGui::TextColored(pal.accent, "Discussion avec l'orchestrateur");
         ImGui::PopFont();
         ImGui::SameLine();
-        ImGui::TextDisabled("— son raisonnement, ses tâches pour l'équipe, ses questions ; vous pouvez lui écrire.");
+        ui::helpMarker("Son raisonnement, ses tâches pour l'équipe, ses questions ; vous pouvez lui écrire.");
         drawOrchestratorDiscussion();
         ImGui::EndChild();
     } else {
