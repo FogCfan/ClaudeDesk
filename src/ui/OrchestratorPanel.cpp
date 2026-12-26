@@ -1966,18 +1966,21 @@ void App::drawOrchestratorHeaderLine(bool sub) {
     const int64_t nowT = util::nowUnix();
     const bool paused = o.state == claude::OrchState::Paused || o.state == claude::OrchState::UsagePause;
     const bool finished = o.state == claude::OrchState::Finished;
-    const bool spinning = o.state == claude::OrchState::Thinking || o.state == claude::OrchState::Working;
+    // Publication qui attend l'accord : couleur d'attente et rien qui tourne. Envoi et tests en ligne avancent seuls.
+    const bool approval = *o.publishWaitLabel() && o.publishRequest().state == claude::PublishState::Pending;
+    const bool spinning = !approval && (o.state == claude::OrchState::Thinking || o.state == claude::OrchState::Working);
     const claude::RateWindow* five = usage_.find("five_hour");
     const BudgetNow b = budgetNow(o, five, sub, nowT);
 
     const ImVec4 sc = o.jobsRunning() && finished && o.tasksWorking() == 0 ? pal.accent
                       : finished                                                 ? pal.ok
-                      : o.state == claude::OrchState::WaitingHuman || paused   ? pal.warn
+                      : o.state == claude::OrchState::WaitingHuman || paused || approval ? pal.warn
                       : o.running()                                            ? pal.accent
                                                                                : pal.dim;
     std::string state = o.brainPaused()    ? "En pause"
                         : o.awaitsAccess() ? "Attend votre accord de lecture"
-                                           : claude::orchStateLabel(o.state);
+                        : *o.publishWaitLabel() ? o.publishWaitLabel()
+                                                : claude::orchStateLabel(o.state);
     // Plus aucun agent au travail mais une tâche de fond tourne : le dire, ce n'est pas terminé.
     const std::string background = app::onlyJobsStatus(o, nowT);
     const bool onlyJobs = !background.empty();

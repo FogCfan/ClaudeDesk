@@ -61,6 +61,7 @@ def main():
     imgui = next((d for d in (ROOT / "build/_deps/imgui-src", REPO / "build/_deps/imgui-src") if d.exists()), None)
     if not imgui:
         sys.exit("ImGui absent : compiler une fois en Debug d'abord.")
+    doctest = [d for d in (ROOT / "build/_deps/doctest-src", REPO / "build/_deps/doctest-src") if d.exists()][:1]
     prefix = next(p for p in (Path("/opt/homebrew/include"), Path("/usr/local/include"), Path("/usr/include")) if (p / "SDL3").exists())
     with tempfile.TemporaryDirectory() as tmp:
         for lib in ("SDL3", "nlohmann"):  # seulement ces en-têtes : les autres du système ne valent pas pour Windows
@@ -71,7 +72,7 @@ def main():
             sys.exit("zlib.h introuvable dans le SDK macOS (installer les outils en ligne de commande).")
         for h in ("zlib.h", "zconf.h"):
             os.symlink(zdir / h, Path(tmp) / h)
-        inc = [f"-I{p}" for p in (ROOT / "src", ROOT, tmp, imgui, imgui / "misc/cpp", imgui / "misc/freetype", imgui / "backends")]
+        inc = [f"-I{p}" for p in (ROOT / "src", ROOT, tmp, imgui, imgui / "misc/cpp", imgui / "misc/freetype", imgui / "backends", *doctest)]
 
         def one(f):
             r = subprocess.run([str(py), "-m", "ziglang", "c++", "-target", "x86_64-windows-gnu", "-std=c++20", "-DUNICODE",

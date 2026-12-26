@@ -295,7 +295,7 @@ void App::drawRunPublish(const std::string& id) {
     ImGui::PopID();
 }
 
-// --panel publier:<cas> : demandes inventées (demande, secret, nonverifie, connexion, publie, ci, nonconfirme, tableau, a-vous) pour les
+// --panel publier:<cas> : demandes inventées (demande, secret, nonverifie, connexion, publie, ci, nonconfirme, tableau, a-vous, attente) pour les
 // captures. Rien n'est envoyé. Seulement sur une instance de capture, avec des données et un espace de travail à part.
 void App::demoPublish(const std::string& cas) {
     if (optScreenshot_.empty() || optDataDir_.empty() || optWorkspace_.empty()) return;
@@ -351,7 +351,10 @@ void App::demoPublish(const std::string& cas) {
         saved["state"] = "finished";
         saved["finalSummary"] = "Objectif atteint : la page est prête.";
         saved["cycle"] = 3;
+        saved["publishHold"] = cas == "attente";
         run.engine.fromJson(saved);
+        // Équipe au repos, accord attendu : posé après le chargement, qui mettrait en pause un travail en cours.
+        if (cas == "attente") run.engine.state = claude::OrchState::Working;
         if (i == 0) shown = run.project;
     }
     showOrchestrator(shown);

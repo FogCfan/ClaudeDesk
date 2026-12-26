@@ -164,7 +164,7 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   « Voir » de « À vous » et le tableau de bord. Règles pures et testées dans `app/DashModel` (`publishChoices`,
   `publishAllowed`, `publishListed`). Un accord porte sur l'empreinte affichée (`publishStamp`) : si elle change, les
   boutons restent inertes un instant et la carte le dit. Aucun accord depuis la ligne « À vous » elle-même ; avec une
-  alerte, « Publier quand même » demande une seconde confirmation. `--panel publier:<cas>` : demandes inventées (`ci` : tests en ligne en échec ; `nonconfirme` : relecture impossible ; `tableau-echec` : envoi refusé, au tableau de bord). Titre d'une ligne : `requestTitle`, selon l'état. Carte `@@ACCES` dans la discussion : `--panel acces-discussion`.
+  alerte, « Publier quand même » demande une seconde confirmation. `--panel publier:<cas>` : demandes inventées (`ci` : tests en ligne en échec ; `nonconfirme` : relecture impossible ; `tableau-echec` : envoi refusé, au tableau de bord ; `attente` : équipe au repos, accord attendu). Titre d'une ligne : `requestTitle`, selon l'état. Carte `@@ACCES` dans la discussion : `--panel acces-discussion`.
 - Après « distant en avance » ou « la branche a changé », l'accord est retiré : « Réessayer » refait la demande.
 - Dépôt réglé : le « compte/dépôt » cité dans les consignes et les règles du cerveau est figé au démarrage (et relu si le
   réglage change) pour ne pas réécrire le cache ; il suit aussi un worktree (`gitdir:` puis `commondir`).
