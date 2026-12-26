@@ -1062,11 +1062,13 @@ bool reportIsEmpty(const std::string& report) {
 
 namespace {
 
-// Ligne de rubrique d'un compte rendu : « **Vérifié** : x », « - **Vérifié :** », « ## Vérifié », « Preuve : x ».
+// Ligne de rubrique d'un compte rendu : « **Vérifié** : x », « - **Vérifié :** », « ## Vérifié », « Preuve : x »,
+// ou un libellé en gras seul sur sa ligne (« **Vérifié** », puis les preuves dessous).
 struct RubricLine {
     bool isRubric = false;
     bool heading = false;  // titre qui ferme la rubrique précédente (une puce ne ferme rien)
     int level = 0;         // nombre de « # » d'un titre Markdown (0 = pas un titre #)
+    int bulletBold = -1;   // retrait d'une puce à libellé en gras (-1 = autre forme)
     std::string label, rest;
 };
 
@@ -1081,6 +1083,14 @@ bool knownRubric(const std::string& label) {
     for (const char* p : known)
         if (k == p) return true;
     return false;
+}
+
+// Intitulés qui attendent une preuve : « Vérifié », « Preuve », « Vérification », « Commandes lancées », « Tests »…
+bool proofLabel(const std::string& label) {
+    const std::string k = util::toLower(util::foldAccents(util::trim(label)));
+    for (const char* p : {"verifi", "preuve", "commandes lanc", "resultats des test"})
+        if (util::startsWith(k, p)) return true;
+    return k == "tests" || k == "test";
 }
 
 RubricLine parseRubricLine(const std::string& raw) {
@@ -1111,11 +1121,24 @@ RubricLine parseRubricLine(const std::string& raw) {
         const std::string after = util::trim(s.substr(close + 2));
         const bool colonInside = !inner.empty() && inner.back() == ':';
         if (colonInside) inner = util::trim(inner.substr(0, inner.size() - 1));
-        if (inner.empty() || (!colonInside && !util::startsWith(after, ":"))) return r;
+        if (inner.empty()) return r;
+        const bool colon = colonInside || util::startsWith(after, ":");
+        // « **Vérifié** (mac-debug) », « **Vérifié** — … » : sans « : », seulement pour un libellé connu.
+        const bool noted = !colon && (util::startsWith(after, "(") || util::startsWith(after, "—") ||
+                                      util::startsWith(after, "–") || util::startsWith(after, "- "));
+        if (!colon && !after.empty() && !(noted && (knownRubric(inner) || proofLabel(inner)))) return r;
         r.label = inner;
-        r.rest = colonInside ? after : after.substr(1);
+        r.rest = !colonInside && colon ? after.substr(1) : after;
+        if (noted) {  // la précision entre parenthèses et le tiret ne sont pas des preuves
+            const size_t end = r.rest[0] == '(' ? r.rest.find(')') : std::string::npos;
+            if (end != std::string::npos) r.rest = util::trim(r.rest.substr(end + 1));
+            for (const char* lead : {":", "—", "–", "-"})
+                if (util::startsWith(r.rest, lead)) r.rest = util::trim(r.rest.substr(std::string(lead).size()));
+        }
         r.isRubric = true;
-        r.heading = !bullet;
+        // Seul sur sa ligne sans « : », un mot en gras ne ferme la rubrique que s'il en est une habituelle.
+        r.heading = !bullet && (colon || knownRubric(inner));
+        if (bullet) r.bulletBold = (int)raw.find_first_not_of(" \t");
         return r;
     }
     // Forme sans gras : « Libellé : x », libellé court, en lettres seulement.
@@ -1130,14 +1153,6 @@ RubricLine parseRubricLine(const std::string& raw) {
     r.isRubric = true;
     r.heading = !bullet && knownRubric(label);
     return r;
-}
-
-// Intitulés qui attendent une preuve : « Vérifié », « Preuve », « Vérification », « Commandes lancées », « Tests »…
-bool proofLabel(const std::string& label) {
-    const std::string k = util::toLower(util::foldAccents(util::trim(label)));
-    for (const char* p : {"verifi", "preuve", "commandes lanc", "resultats des test"})
-        if (util::startsWith(k, p)) return true;
-    return k == "tests" || k == "test";
 }
 
 // Le contenu d'une rubrique prouve-t-il quelque chose ? Vide, négatif, ou sans témoin concret (commande, chiffre,
@@ -1189,6 +1204,9 @@ bool reportHasProof(const std::string& report) {
         for (size_t j = i + 1; j < lines.size(); ++j) {
             const RubricLine next = parseRubricLine(lines[j]);
             if (next.heading && (next.level == 0 || next.level <= openLevel)) break;
+            // Rubriques écrites en puces : la puce voisine « **Fichiers** » termine « **Vérifié** ».
+            if (r.bulletBold >= 0 && next.bulletBold >= 0 && next.bulletBold <= r.bulletBold && knownRubric(next.label))
+                break;
             body += "\n" + lines[j];
         }
         if (bodyIsProof(body)) return true;

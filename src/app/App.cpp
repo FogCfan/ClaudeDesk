@@ -1,4 +1,6 @@
 #include "app/App.h"
+#include "app/DemoPanels.h"
+#include "claude/Process.h"
 #include "ui/StepUi.h"
 #include "app/ClickProbe.h"
 #include "ui/OverflowProbe.h"
@@ -345,7 +347,35 @@ int App::run(int argc, char** argv) {
             d.typed = true;
             delegateRefresh();
         }
-        if (optPanel_ == "dashboard:deleguer-commencer") delegateStart();
+        // Après « Démarrer » : formulaire fermé et travail déplié, avec deux tâches inventées. En pause : rien ne part.
+        if (optPanel_ == "dashboard:deleguer-commencer")
+            if (ws::Folder* f = workspace_.findFolderByPath(util::pathFromUtf8(delegate_.project));
+                f && f->agents().size() > 1 && loadOrchestrator(f)) {
+                claude::OrchRun& run = *shownRun();
+                claude::Orchestrator& o = run.engine;
+                run.engaged = true;
+                o.settings.setRunObjective(false, delegate_.drafts[delegate_.project].objective);
+                o.state = claude::OrchState::Paused;
+                o.pauseReason = "exemple : rien n'est lancé";
+                o.cycle = 1;
+                o.settings.budgetMode = "subscription";
+                o.subscription = true;
+                o.settings.sessionShare = 0.5;
+                o.windowBase = 0.3;  // 35 % de la limite, comme le budget moyen à 30 % consommés
+                for (int i = 0; i < 2; ++i) {
+                    claude::OrchTask t;
+                    t.agent = f->agents()[i]->name;
+                    t.title = "Écrire une ligne dans le journal";
+                    t.task = "Écris une ligne dans le journal.";
+                    t.report = "Fait : la ligne est écrite.";
+                    t.sent = t.done = true;
+                    o.tasks.push_back(t);
+                }
+                o.log.push_back({util::nowUnix(), "Étape 1 : 2 tâche(s) confiée(s)."});
+                delegate_.open = false;
+                feed_.open = "orch:" + delegate_.project;
+                dashFeed_ = false;
+            }
     }
     // --panel a-vous[:voir|:clics] : les mêmes demandes inventées, vues depuis le cockpit (ligne « À vous »).
     if (optPanel_.rfind("a-vous", 0) == 0 && optPanel_.rfind("a-vous:plusieurs", 0) != 0) {
@@ -733,6 +763,8 @@ bool App::init() {
 
     claude::setCliCatalog(settings_.cliCatalog);
     claudeExe_ = settings_.claudeExe.empty() ? claude::findClaudeExecutable() : settings_.claudeExe;
+    if (app::isDemoPanel(optPanel_, !optSend_.empty() || !optOrchestrate_.empty() || !optDesign_.empty()))
+        claude::Process::blockCalls(claudeExe_);
     fs::path root = !optWorkspace_.empty()             ? util::pathFromUtf8(optWorkspace_)
                     : settings_.workspaceRoot.empty() ? util::documentsDir() / "ClaudeDesk"
                                                       : util::pathFromUtf8(settings_.workspaceRoot);

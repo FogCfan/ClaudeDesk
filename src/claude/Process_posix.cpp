@@ -73,6 +73,7 @@ bool Process::start(const std::string& exe, const std::vector<std::string>& args
     error_.clear();
     exitCode_ = -1;
     reaped_ = false;
+    if (refused(exe, args)) return false;
 
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1}, status[2] = {-1, -1};
     if (!makePipe(in) || !makePipe(out) || !makePipe(err) || !makePipe(status)) {

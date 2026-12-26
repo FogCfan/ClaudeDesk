@@ -37,6 +37,7 @@ bool Process::start(const std::string& exe, const std::vector<std::string>& args
     if (process_) shutdown(500);
     error_.clear();
     exitCode_ = -1;
+    if (refused(exe, args)) return false;
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE inR = nullptr, inW = nullptr, outR = nullptr, outW = nullptr, errR = nullptr, errW = nullptr;

@@ -987,6 +987,10 @@ Valeurs sans rubrique ci-dessous : `dashboard|detached|light|welcome|newproject|
 `orchestrator:reglages|orchestrator:detail|orchestrator:pause|orchestrator:termine|orchestrator:termine:selection|orchestrator:bloque|orchestrator:rotation`,
 `orchestrator:glisser:<repère>:<0..1>`, `artefacts:lire:<fichier>`, `artefacts:piloter:<fichier>`.
 
+Une démonstration (`app/DemoPanels.h` : `orchestrator:*`, `dashboard:*`, `publier:*`, `a-vous*`, `consigne`…) ne peut pas
+appeler le modèle : `Process::start` refuse le CLI, « auth status » excepté. Sans effet avec `--send`, `--orchestrate`
+ou `--design`, ni sur les pages seules (`orchestrator`, `dashboard`). Une nouvelle famille de démonstrations s'y ajoute.
+
 `--panel autorisation` : deux demandes d'autorisation inventées (une dans la conversation ouverte, une dans « À vous ») pour contrôler leurs boutons ; rien n'est lancé. Banc de clics, parcours `d`.
 
 `--panel consigne` : demande d'autorisation avec une « consigne permanente » notée pour la suite (exemple, rien n'est lancé).

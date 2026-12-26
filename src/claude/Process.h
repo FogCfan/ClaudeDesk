@@ -31,6 +31,10 @@ public:
     // de compilation pour la vérification des modes locaux). À régler avant start().
     std::vector<EnvOverride> extraEnv;
 
+    // Démonstrations : plus aucun lancement de `exe` (le CLI Claude) hormis « auth status », pour tout le programme.
+    // `exe` vide : lève le blocage.
+    static void blockCalls(const std::string& exe) { blockedExe() = exe; }
+
     // `exe` : chemin de l'exécutable, `args` : arguments (sans argv[0]).
     // `cwd` vide = répertoire courant. Retourne false (et remplit error()) si échec.
     bool start(const std::string& exe, const std::vector<std::string>& args, const std::string& cwd);
@@ -47,6 +51,19 @@ public:
 
     // Récupère les lignes reçues depuis le dernier appel.
     std::vector<ProcessLine> poll();
+
+private:
+    static std::string& blockedExe() {
+        static std::string exe;
+        return exe;
+    }
+    // Appelé en tête de start() par les deux versions (Windows et POSIX).
+    bool refused(const std::string& exe, const std::vector<std::string>& args) {
+        if (blockedExe().empty() || exe != blockedExe()) return false;
+        if (args.size() >= 2 && args[0] == "auth" && args[1] == "status") return false;
+        error_ = "Démonstration : aucun appel au modèle.";
+        return true;
+    }
 
 private:
     void readerLoop(std::intptr_t handle, bool isStderr);

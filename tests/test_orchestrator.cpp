@@ -1,3 +1,5 @@
+#include "app/DemoPanels.h"
+#include "claude/Process.h"
 #include <doctest/doctest.h>
 
 #include <chrono>
@@ -6551,6 +6553,56 @@ TEST_CASE("preuve : un premier mot négatif ne suffit pas, un « non lancé » s
          }) {
         CAPTURE(body);
         CHECK_FALSE(reportHasProof(std::string("**Fait** : x\n**Vérifié** : ") + body));
+    }
+}
+
+TEST_CASE("démonstrations : aucun appel au modèle, le vrai travail reste permis") {
+    CHECK(app::isDemoPanel("orchestrator:encours", false));
+    CHECK(app::isDemoPanel("dashboard:deleguer-commencer", false));
+    CHECK(app::isDemoPanel("consigne", false));
+    CHECK_FALSE(app::isDemoPanel("orchestrator", false));
+    CHECK_FALSE(app::isDemoPanel("dashboard", false));
+    CHECK_FALSE(app::isDemoPanel("", false));
+    CHECK_FALSE(app::isDemoPanel("orchestrator:discussion", true));
+
+    const std::string exe = "claude-absent-pour-l-essai";
+    const std::string refus = "Démonstration : aucun appel au modèle.";
+    claude::Process::blockCalls(exe);
+    claude::Process p;
+    CHECK_FALSE(p.start(exe, {"-p", "bonjour"}, ""));
+    CHECK(p.error() == refus);
+    p.start(exe, {"auth", "status", "--json"}, "");
+    CHECK(p.error() != refus);
+    claude::Process::blockCalls("");
+    p.start(exe, {"-p", "bonjour"}, "");
+    CHECK(p.error() != refus);
+}
+
+TEST_CASE("preuve : un titre en gras seul sur sa ligne ouvre la rubrique") {
+    const std::string table = "| Contrôle (commande) | Chiffres | Verdict |\n|---|---|---|\n"
+                              "| `cmake --build --preset mac-debug` | 160 fichiers, 0 avertissement | OK |\n"
+                              "| `build/mac-debug/desk_tests` | 624 cas, 0 échec | OK |\n";
+    for (const std::string& report : {
+             "**Fait** : état vérifié.\n\n**Vérifié**\n\n" + table + "\nCaptures examinées.\n\n**Fichiers** : `a.cpp`.",
+             "**Fait** : x\n**Vérifié** (mac-debug)\n" + table,
+             std::string("**Fait** : x\n**Vérifié** — `ctest` → 42/42"),
+             std::string("**Fait** : x\n**Vérifié** (mac-debug) : `ctest` → 42/42"),
+             "- **Fait** : x\n- **Vérifié**\n\n" + table,
+             std::string("**Vérifié**\n\n**Rejeu**\n\n58/58 identiques"),  // un mot en gras ne coupe pas les preuves
+         }) {
+        CAPTURE(report);
+        CHECK(reportHasProof(report));
+    }
+    for (const char* report : {
+             "**Vérifié**\n\n**Fichiers**\n\n- `src/a.cpp`",
+             "**Vérifié**\n\nnon lancé\n\n**Reste / bloquant** : 2 points",
+             "**Vérifié** (mac-debug)\n\n**Fichiers** : `a.cpp`",
+             "**Vérifié** — non lancé\n**Fichiers** : `a.cpp`",
+             "- **Vérifié**\n- **Fichiers** : `src/a.cpp`",
+             "**Fait** : x\n\n**Vérifié**\n",
+         }) {
+        CAPTURE(report);
+        CHECK_FALSE(reportHasProof(report));
     }
 }
 
