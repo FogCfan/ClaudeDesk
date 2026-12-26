@@ -691,6 +691,10 @@ std::string fileSlug(const std::string& s);
 const std::vector<std::string>& brainReadCommands();
 // Écriture du cerveau en lecture seule : documents de coordination seulement (brainEditDocs).
 const std::vector<std::string>& brainDocRules();
+// Règle posée par ClaudeDesk pour la consultation du cerveau : forme sans dossier, `git -C <dossier> …` ou `gh … -R <dépôt>`.
+bool isBrainReadRule(const std::string& rule);
+// Règles sans celles que ClaudeDesk a posées (reconnues par leur forme, ou mémorisées dans `issued`), même ordre.
+std::vector<std::string> withoutBrainRules(const std::vector<std::string>& rules, const std::vector<std::string>& issued);
 
 enum class OrchState {
     Idle,          // jamais lancé

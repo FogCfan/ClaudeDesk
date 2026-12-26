@@ -168,16 +168,11 @@ public:
         auto& s = *oc->session;
         // Règles de consultation du cerveau : retirées puis remises selon le réglage (lecture seule ou non), sans
         // toucher aux règles que l'utilisateur aurait ajoutées lui-même.
-        std::vector<std::string> allowed;
-        auto ours = [](const std::string& r) {
-            for (auto* v : {&claude::brainReadCommands(), &claude::brainDocRules()})
-                if (std::find(v->begin(), v->end(), r) != v->end()) return true;
-            return false;
-        };
+        // Les règles d'un dépôt précédent (« git -C <ancien> … ») partent aussi : reconnues par leur forme, ou mémorisées.
         claude::AccessBook& access = run.engine.access;
-        for (auto& r : s.config.allowedTools)
-            if (!ours(r) && !access.wasIssued(r)) allowed.push_back(r);
+        std::vector<std::string> allowed = claude::withoutBrainRules(s.config.allowedTools, access.issued);
         allowed.insert(allowed.end(), allowRules.begin(), allowRules.end());
+        access.noteIssued(allowRules);
         // Dossiers lisibles en plus (worktrees des agents, « <dépôt>.agents ») : ceux d'avant sont remplacés, ceux de
         // l'utilisateur gardés.
         std::vector<std::string> kept = s.config.addDirs, denied;

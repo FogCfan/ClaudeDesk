@@ -1678,6 +1678,37 @@ const std::vector<std::string>& brainDocRules() {
     return v;
 }
 
+// Reconnaît les formes que brainReadCommandsFor fabrique, quel que soit le dossier ou le dépôt réglés.
+bool isBrainReadRule(const std::string& rule) {
+    for (const std::vector<std::string>* v : {&brainReadCommands(), &brainDocRules()})
+        if (std::find(v->begin(), v->end(), rule) != v->end()) return true;
+    // `Bash(git -C <dossier> <reste>` : le dossier peut contenir des espaces, donc on cherche la fin connue.
+    static const std::string gitC = "Bash(git -C ";
+    if (util::startsWith(rule, gitC)) {
+        for (const std::string& base : brainReadCommands()) {
+            if (!util::startsWith(base, "Bash(git ")) continue;
+            const std::string tail = " " + base.substr(9);  // « status:*) »
+            if (rule.size() > gitC.size() + tail.size() && util::endsWith(rule, tail)) return true;
+        }
+        return false;
+    }
+    // `Bash(gh <reste> -R <dépôt>:*)` : base `Bash(gh <reste>:*)`.
+    if (util::startsWith(rule, "Bash(gh ") && util::endsWith(rule, ":*)")) {
+        const std::size_t p = rule.find(" -R ");
+        if (p == std::string::npos || rule.size() - 3 <= p + 4) return false;
+        const std::string base = rule.substr(0, p) + ":*)";
+        return std::find(brainReadCommands().begin(), brainReadCommands().end(), base) != brainReadCommands().end();
+    }
+    return false;
+}
+
+std::vector<std::string> withoutBrainRules(const std::vector<std::string>& rules, const std::vector<std::string>& issued) {
+    std::vector<std::string> kept;
+    for (const std::string& r : rules)
+        if (!isBrainReadRule(r) && std::find(issued.begin(), issued.end(), r) == issued.end()) kept.push_back(r);
+    return kept;
+}
+
 // Conversation remplacée parce que trop chargée (et non froide ou changeant de modèle) : une friction.
 static bool overloaded(const OrchestratorSettings& s, const ParticipantStatus& st) {
     return s.rotateAtTokens > 0 && st.contextTokens >= s.rotateAtTokens;

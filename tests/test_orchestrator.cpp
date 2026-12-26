@@ -5706,6 +5706,121 @@ TEST_CASE("dossier du dépôt : consignes inchangées s'il est vide, commandes e
     CHECK(o.brainAllowRules(parent).front() == "Bash(git -C \"Mon dépôt\" status:*)");
 }
 
+// Réplique le calcul de OrchestratorPanel::openBrain : règles gardées, puis celles de ClaudeDesk, mémorisées.
+static std::vector<std::string> applyBrainRules(const std::vector<std::string>& config, std::vector<std::string>& issued,
+                                                const std::vector<std::string>& allowRules) {
+    std::vector<std::string> next = claude::withoutBrainRules(config, issued);
+    next.insert(next.end(), allowRules.begin(), allowRules.end());
+    for (const std::string& r : allowRules)
+        if (std::find(issued.begin(), issued.end(), r) == issued.end()) issued.push_back(r);
+    return next;
+}
+
+TEST_CASE("règles de consultation : reconnaissance de la forme posée par ClaudeDesk") {
+    CHECK(claude::isBrainReadRule("Bash(git status:*)"));
+    CHECK(claude::isBrainReadRule("Bash(git -C /depots/a status:*)"));
+    CHECK(claude::isBrainReadRule("Bash(git -C \"Mon dépôt\" log:*)"));
+    CHECK(claude::isBrainReadRule("Bash(gh run list -R compte/produit:*)"));
+    CHECK(claude::isBrainReadRule("Edit(docs/**)"));
+    CHECK(!claude::isBrainReadRule("Bash(git -C /autre push:*)"));
+    CHECK(!claude::isBrainReadRule("Bash(npm test:*)"));
+    CHECK(!claude::isBrainReadRule("Bash(gh pr create -R compte/produit:*)"));
+}
+
+TEST_CASE("règles de consultation : passer du dépôt A au dépôt B retire les règles de A") {
+    Orchestrator o;
+    o.settings.brainReadOnly = true;
+    const std::string proj = "/tmp/claudedesk-proj-consultation";
+    const std::vector<std::string> userRules = {"Bash(git -C /autre push:*)", "Bash(npm test:*)"};
+    o.settings.repoDir = "depot-a";
+    const std::vector<std::string> rulesA = o.brainAllowRules(proj);
+    o.settings.repoDir = "depot-b";
+    const std::vector<std::string> rulesB = o.brainAllowRules(proj);
+
+    std::vector<std::string> issued;
+    std::vector<std::string> conv = applyBrainRules(userRules, issued, rulesA);
+    conv = applyBrainRules(conv, issued, rulesB);
+    for (const std::string& r : conv) CHECK(r.find("depot-a") == std::string::npos);
+    std::vector<std::string> expected = userRules;
+    expected.insert(expected.end(), rulesB.begin(), rulesB.end());
+    CHECK(conv == expected);
+}
+
+TEST_CASE("règles de consultation : conversation enregistrée sans mémoire, dépôt A puis B") {
+    Orchestrator o;
+    o.settings.brainReadOnly = true;
+    const std::string proj = "/tmp/claudedesk-proj-consultation";
+    const std::vector<std::string> userRules = {"Bash(npm test:*)"};
+    o.settings.repoDir = "depot-a";
+    const std::vector<std::string> rulesA = o.brainAllowRules(proj);
+    o.settings.repoDir = "depot-b";
+    const std::vector<std::string> rulesB = o.brainAllowRules(proj);
+
+    std::vector<std::string> noMemory;  // ancienne sauvegarde : rien n'a été mémorisé
+    std::vector<std::string> conv = userRules;
+    conv.insert(conv.end(), rulesA.begin(), rulesA.end());
+    conv = claude::withoutBrainRules(conv, noMemory);
+    CHECK(conv == userRules);
+    conv.insert(conv.end(), rulesB.begin(), rulesB.end());
+    for (const std::string& r : conv) CHECK(r.find("depot-a") == std::string::npos);
+    CHECK(conv.size() == userRules.size() + rulesB.size());
+}
+
+TEST_CASE("règles de consultation : retour à « aucun dépôt » ne laisse plus de « git -C »") {
+    Orchestrator o;
+    o.settings.brainReadOnly = true;
+    const std::string proj = "/tmp/claudedesk-proj-consultation";
+    const std::vector<std::string> userRules = {"Bash(git -C /autre push:*)"};
+    o.settings.repoDir = "depot-a";
+    const std::vector<std::string> rulesA = o.brainAllowRules(proj);
+    o.settings.repoDir = "";
+    const std::vector<std::string> rulesVide = o.brainAllowRules(proj);
+
+    std::vector<std::string> issued;
+    std::vector<std::string> conv = applyBrainRules(userRules, issued, rulesA);
+    conv = applyBrainRules(conv, issued, rulesVide);
+    for (const std::string& r : conv) CHECK(r.find(" -C depot-a") == std::string::npos);
+    for (const std::string& r : rulesVide) CHECK(r.find(" -C ") == std::string::npos);
+    std::vector<std::string> expected = userRules;
+    expected.insert(expected.end(), rulesVide.begin(), rulesVide.end());
+    CHECK(conv == expected);
+}
+
+TEST_CASE("règles de consultation : chemin avec espaces retiré, sans mémoire et avec") {
+    Orchestrator o;
+    o.settings.brainReadOnly = true;
+    const std::string proj = "/tmp/claudedesk-proj-consultation";
+    o.settings.repoDir = "Mon dépôt";
+    const std::vector<std::string> rulesEspaces = o.brainAllowRules(proj);
+    o.settings.repoDir = "depot-b";
+    const std::vector<std::string> rulesB = o.brainAllowRules(proj);
+    CHECK(rulesEspaces.front() == "Bash(git -C \"Mon dépôt\" status:*)");
+
+    std::vector<std::string> noMemory;
+    CHECK(claude::withoutBrainRules(rulesEspaces, noMemory).empty());
+    std::vector<std::string> issued;
+    std::vector<std::string> conv = applyBrainRules({}, issued, rulesEspaces);
+    conv = applyBrainRules(conv, issued, rulesB);
+    for (const std::string& r : conv) CHECK(r.find("Mon dépôt") == std::string::npos);
+    CHECK(conv == rulesB);
+}
+
+TEST_CASE("règles de consultation : deux passages sans changement donnent la même liste") {
+    Orchestrator o;
+    o.settings.brainReadOnly = true;
+    const std::string proj = "/tmp/claudedesk-proj-consultation";
+    const std::vector<std::string> userRules = {"Bash(git -C /autre push:*)", "Bash(npm test:*)"};
+    o.settings.repoDir = "depot-a";
+    const std::vector<std::string> rulesA = o.brainAllowRules(proj);
+
+    std::vector<std::string> issued;
+    const std::vector<std::string> premier = applyBrainRules(userRules, issued, rulesA);
+    const std::vector<std::string> second = applyBrainRules(premier, issued, rulesA);
+    CHECK(second == premier);
+    std::vector<std::string> noMemory;
+    CHECK(applyBrainRules(premier, noMemory, rulesA) == premier);
+}
+
 TEST_CASE("dossier du dépôt : isolation et publication depuis un dossier parent non versionné") {
     PubRepo repo("parent");
     const std::string before = repo.remoteHead();
