@@ -118,6 +118,8 @@ void App::drawRequestBar() {
     const char* risk = nullptr;
     if (r.publish) {
         what = r.what;  // la version envoyée se lit sur la carte : pas d'accord depuis la ligne
+    } else if (r.access) {
+        what = r.what;  // chemin, raison et avertissement se lisent sur la carte : pas d'accord depuis la ligne
     } else if (const claude::Orchestrator* e = oc ? nullptr : orchEngine(r.orch); !oc && e) {
         const auto& qs = e->questions;
         what = qs.empty() ? util::firstLine(e->humanQuestion, 400)
@@ -438,6 +440,8 @@ void App::drawRequestDrawer() {
     ImGui::Separator();
     if (it->publish) {
         drawRunPublish(it->orch);
+    } else if (it->access) {
+        drawRunAccess(it->orch, it->access);
     } else if (it->convId.empty()) {
         if (orchList().size() > 1) ImGui::TextDisabled("%s", it->who.c_str());
         drawRunQuestion(it->orch);

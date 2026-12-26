@@ -22,6 +22,7 @@ struct DashRequest {
     std::string orch;
     int questionSeq = -1;
     bool publish = false;  // publication à valider (convId vide, `orch` désigne le projet)
+    int access = 0;        // lecture hors du projet à trancher : son numéro (convId vide)
 };
 
 // Nom affiché de l'agent qui pilote une orchestration (« Projet › Orchestrateur »).

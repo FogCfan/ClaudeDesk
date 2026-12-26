@@ -231,7 +231,19 @@ std::vector<DashRequest> App::dashRequests() {
     for (auto& s : orchList())
         if (const claude::Orchestrator* e = orchEngine(s.id); e && publishListedFor(s.id, *e))
             publications.push_back({s.id, s.name, publishListText(e->publishRequest())});
-    return listRequests(sources, chefs, publications);
+    std::vector<DashRequest> list = listRequests(sources, chefs, publications);
+    for (auto& s : orchList())
+        if (const claude::Orchestrator* e = orchEngine(s.id))
+            for (const claude::AccessEntry& a : e->access.pending()) {
+                DashRequest r;
+                r.key = "access|" + s.id + "|" + std::to_string(a.id);
+                r.orch = s.id;
+                r.who = s.name + " › " + kBrainLabel;
+                r.what = "Lire " + a.path;
+                r.access = a.id;
+                list.push_back(std::move(r));
+            }
+    return list;
 }
 
 void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>& works) {
@@ -265,6 +277,7 @@ void App::dashCollect(std::vector<DashRequest>& requests, std::vector<DashWork>&
         // Agents au repos mais tâche de fond en cours : la ligne ne doit pas ressembler à un travail terminé.
         const std::string bg = app::onlyJobsStatus(*e, util::nowUnix());
         if (!bg.empty()) w.state = bg, w.tone = 1, w.icon = "▶";
+        if (e->access.hasPending()) w.state = "Attend votre accord de lecture", w.tone = 2, w.icon = "?";
         if (s.budget >= 0) w.tail = "budget " + std::to_string((int)(s.budget * 100 + 0.5)) + " %";
         works.push_back(std::move(w));
     }

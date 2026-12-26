@@ -24,6 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "claude/AccessRequests.h"
 #include "claude/ProjectKind.h"
 #include "claude/LocalModes.h"
 #include "claude/LocalTask.h"
@@ -111,6 +112,7 @@ struct JobRequest {
 
 struct Directives {
     std::vector<Delegation> delegations;
+    std::vector<AccessAsk> access;           // @@ACCES : lecture hors du projet
     std::vector<JobRequest> jobs;            // @@TACHE_DE_FOND
     std::vector<AgentInterrupt> interrupts;  // @@INTERROMPRE
     std::vector<NewAgent> newAgents;
@@ -132,7 +134,7 @@ struct Directives {
     std::string brainModel, brainEffort, brainSwitchNote;
     bool empty() const {
         return delegations.empty() && newAgents.empty() && localTasks.empty() && localTaskErrors.empty() && !finished &&
-               !needHuman && !pause && !push && interrupts.empty() && jobs.empty() && !brainSwitch;
+               !needHuman && !pause && !push && interrupts.empty() && jobs.empty() && !brainSwitch && access.empty();
     }
 };
 
@@ -936,6 +938,12 @@ public:
     // Nouveaux agents proposés par le cerveau, en attente de l'accord de l'humain (une question chacun, après celles
     // du cerveau). Rien n'est créé sans réponse « Créer ».
     std::vector<NewAgent> pendingAgents;
+    // Lectures hors du projet demandées par le cerveau (@@ACCES) : en attente, accordées ou refusées.
+    AccessBook access;
+    // Choix de l'humain sur une demande en attente ; false : elle n'attend plus, ou la cible a changé.
+    bool decideAccess(OrchestratorHost& h, int id, AccessState choice);
+    // Plus rien ne tourne : seule la réponse à une demande de lecture fera avancer.
+    bool awaitsAccess() const;
     static std::string agentAcceptLabel(const std::string& name);  // « Créer l'agent « X » »
     static std::string agentRefuseLabel(const std::string& name);  // « Ne pas créer « X » »
     static HumanQuestion agentQuestion(const NewAgent& a);
@@ -1071,6 +1079,8 @@ public:
 private:
     bool sendBrain(OrchestratorHost& h, const std::string& text);
     void handleBrainAnswer(OrchestratorHost& h, const std::string& text);
+    void absorbAccess(OrchestratorHost& h, const Directives& d);      // @@ACCES
+    void syncAccess(OrchestratorHost& h);  // fin d'objectif, et réglages du cerveau tenus à jour
     void applyBrainSwitch(OrchestratorHost& h, const Directives& d);  // @@CERVEAU (brainSelfModel)
     void tickThinking(OrchestratorHost& h);
     void tickWorking(OrchestratorHost& h);

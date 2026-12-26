@@ -270,6 +270,26 @@ worktrees des agents (`brainDirs()` → `--add-dir <dépôt>.agents`, 5e argumen
 ⚠ Tout appel à `openBrain` et `replaceConversation` donne les mêmes consignes (`brainPrompt(dossier du projet)`), outils,
 règles et dossiers (`mergeBrainDirs`) : un écart relance la session et réécrit tout le contexte en cache.
 
+### Lecture hors du projet (`@@ACCES`, `AccessRequests.{h,cpp}`)
+`@@ACCES <chemin absolu>` / raison / `@@FIN`, plusieurs blocs par réponse. `AccessBook` (`Orchestrator::access`, clé
+`access` d'`orchestrator.json`) résout liens et `..` (`canonical`) avant d'afficher et d'accorder, et re-vérifie au clic.
+Chemin relatif, inexistant, déjà lisible ou déjà refusé : réponse directe au cerveau, sans rien demander. Jamais
+d'accord automatique. Carte commune `ui/AccessCard.cpp` (page Orchestrateur, tableau de bord, « À vous », mode simplifié).
+- **Dossier** accordé : `brainDirs()` → `--add-dir`. **Fichier seul** : règle `Read(//chemin)` dans `brainAllowRules()`
+  (Windows : `//c/…`). Vérifié avec le CLI 2.1.358 en `dontAsk` : le fichier voisin reste refusé.
+- ⚠ Le CLI découpe `--allowedTools` sur les virgules et les espaces hors parenthèses, sans compter leur profondeur : un
+  fichier dont le nom ne tient pas dans une règle (`, [ ] * ?`, espace après `)`) est refusé d'office, le cerveau doit
+  demander le dossier. Jamais de joker pour contourner : la règle s'élargirait.
+- « Pour cet objectif » et les refus tombent à la fin de l'objectif (terminé, arrêté ou nouveau lancement) ;
+  « toujours » reste, retirable dans Réglages › « Dossiers qu'il peut lire en plus du projet ».
+- ⚠ `AccessBook::issued` garde tout ce qui a été donné au CLI : l'hôte le retire de la conversation du cerveau quand
+  l'accord tombe (`syncAccess`, `openBrain`). Si le cerveau n'est pas en lecture seule, des règles `Edit(//…)` en
+  interdit empêchent d'écrire dans ce qui est ouvert.
+- Les agents au travail et les délégations continuent. Les réponses partent groupées, en tête du prochain message
+  (`sendBrain`), dès que plus aucune demande n'attend ; rien d'autre à faire : « Attend votre accord de lecture ».
+- ⚠ Le prompt système (`accessPrompt`) est un texte fixe : un accord n'y figure jamais (cache).
+- `--panel orchestrator:acces|dashboard:acces` : deux demandes inventées.
+
 ### Coûts, budget et comptes rendus
 
 coût du cerveau suivi à part (`brainSpentUsd`, `addBrainCost`) et annoncé dans `budgetNotes` avec les coûts

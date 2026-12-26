@@ -458,6 +458,10 @@ private:
     int barScriptStep_ = 0;
     double barScriptAt_ = 0;
     void answerFromBar(const DashRequest& r, const std::string& choice);
+    // Lectures hors du projet demandées (AccessCard.cpp) ; `only` : une seule demande, 0 : toutes.
+    void drawRunAccess(const std::string& id, int only = 0);
+    bool orchDecideAccess(const std::string& id, int accessId, claude::AccessState choice);
+    void demoAccess();  // --panel dashboard:acces | orchestrator:acces (captures)
     void drawRunQuestion(const std::string& id);  // formulaire de la question d'une orchestration donnée
     std::map<std::string, std::string> askError_;  // réponse refusée : la raison, par orchestration
     // Carte de publication (PublishCard.cpp), la même sur la page Orchestrateur, le volet « Voir » et le tableau.

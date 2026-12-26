@@ -99,7 +99,8 @@ void App::drawDashboard(bool detached) {
             it.project = i >= 0 ? projectOf(folderOf(*open_[i])) : r.orch;
             it.title = r.who;
             it.detail = firstLine(r.what);
-            it.side = std::string(r.publish ? "Publication à valider" : r.question ? "Question" : "Autorisation") +
+            it.side = std::string(r.publish ? "Publication à valider" : r.access ? "Accès en lecture" : r.question ? "Question"
+                                                                                       : "Autorisation") +
                       " · " + waited(dashQueue_.since(r.key));
             it.icon = r.question ? "?" : "⚠";
             it.tone = 2;
@@ -444,6 +445,13 @@ void App::drawDashboard(bool detached) {
                 drawRunPublish(r.orch);
                 if (const claude::Orchestrator* e = orchEngine(r.orch); !e || !publishListedFor(r.orch, *e))
                     dashQueue_.answered(r.key, now_);
+            } else if (r.access) {
+                drawRunAccess(r.orch, r.access);
+                const claude::Orchestrator* e = orchEngine(r.orch);
+                bool open = false;
+                if (e)
+                    for (auto& a : e->access.pending()) open |= a.id == r.access;
+                if (!open) dashQueue_.answered(r.key, now_);
             } else if (r.convId.empty()) {  // question du chef de projet : son formulaire
                 ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextUnformatted(r.who.c_str());

@@ -85,6 +85,7 @@ add_library(desk_core STATIC
     src/claude/UsageTracker.cpp
     src/claude/History.cpp
     src/claude/Orchestrator.cpp
+    src/claude/AccessRequests.cpp
     src/claude/Friction.cpp
     src/claude/TaskHistory.cpp
     src/claude/OrchArbiter.cpp
@@ -175,6 +176,7 @@ add_executable(ClaudeDesk
     src/ui/Attention.cpp
     src/ui/OrchControl.cpp
     src/ui/PublishCard.cpp
+    src/ui/AccessCard.cpp
     src/app/Scenario.cpp
     src/app/ClickProbe.cpp
     src/ui/OverflowProbe.cpp

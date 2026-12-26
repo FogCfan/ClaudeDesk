@@ -81,6 +81,10 @@ void App::drawStepAnswer(std::string& keys) {
         const int n = step::drawChoices({{1, "Ouvrir la page"}, {2, "Plus tard"}}, st.focus);
         if (armed && n == 1) leaveStepPage(2), orchShow(r.orch, false);
         if (armed && n == 2) st.request = next;
+    } else if (r.access) {
+        step::title(fontBold, "L'orchestrateur veut lire hors du projet");
+        drawRunAccess(r.orch, r.access);
+        if (requests.size() > 1 && bigButton("Plus tard", false)) st.request = next;
     } else if (r.convId.empty()) {  // question de l'orchestrateur
         if (const claude::Orchestrator* e = orchEngine(r.orch)) {
             step::title(fontBold, "L'orchestrateur demande");

@@ -5191,6 +5191,208 @@ TEST_CASE("tâche de fond : encadré de la discussion, toutes les écritures") {
 }
 
 // ---------------------------------------------------------------------------
+// Lecture hors du projet (@@ACCES)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Un projet et un « dehors » réels : les chemins sont contrôlés sur le disque.
+struct AccessDirs {
+    std::filesystem::path base, project, outside;
+    AccessDirs() {
+        namespace fs = std::filesystem;
+        static int n = 0;
+        base = fs::temp_directory_path() / ("desk-acces-" + std::to_string(::time(nullptr)) + "-" + std::to_string(n++));
+        fs::create_directories(base / "projet" / "src");
+        fs::create_directories(base / "dehors (rapports)" / "annexes");
+        base = fs::canonical(base);
+        project = base / "projet";
+        outside = base / "dehors (rapports)";
+        util::writeFileAtomic(outside / "rapport.md", "mesures");
+        util::writeFileAtomic(outside / "voisin.md", "autre");
+        util::writeFileAtomic(project / "src" / "a.cpp", "x");
+    }
+    ~AccessDirs() {
+        std::error_code ec;
+        std::filesystem::remove_all(base, ec);
+    }
+    std::string str(const std::filesystem::path& p) const { return util::pathToUtf8(p); }
+};
+
+std::string ask(const std::string& path) { return "@@ACCES " + path + "\nLire le rapport.\n@@FIN\n"; }
+
+}  // namespace
+
+TEST_CASE("accès en lecture : analyse des blocs @@ACCES") {
+    const Directives d = parseDirectives("@@ACCES `/tmp/un rapport.md`\nPour le bilan.\n@@FIN\n@@ACCÈS\n/tmp/dossier\n"
+                                         "Comparer\nles mesures.\n@@FIN\n@@ATTENDRE\n@@FIN");
+    REQUIRE(d.access.size() == 2);
+    CHECK(d.access[0].path == "/tmp/un rapport.md");
+    CHECK(d.access[0].reason == "Pour le bilan.");
+    CHECK(d.access[1].path == "/tmp/dossier");
+    CHECK(d.access[1].reason == "Comparer les mesures.");
+    CHECK(d.wait);
+}
+
+TEST_CASE("accès en lecture : chemin relatif, inexistant ou déjà lisible, sans déranger l'humain") {
+    AccessDirs f;
+    AccessBook b;
+    const std::vector<std::string> readable = {f.str(f.project)};
+    CHECK_FALSE(b.request({"rapport.md", ""}, readable, ""));
+    CHECK_FALSE(b.request({f.str(f.outside / "absent.md"), ""}, readable, ""));
+    CHECK_FALSE(b.request({f.str(f.project / "src" / "a.cpp"), ""}, readable, ""));
+    CHECK_FALSE(b.request({f.str(f.outside / ".." / "projet" / "src"), ""}, readable, ""));
+    CHECK(b.entries.empty());
+    const std::string r = b.takeReplies();
+    CHECK(r.find("chemin relatif") != std::string::npos);
+    CHECK(r.find("introuvable") != std::string::npos);
+    CHECK(r.find("déjà lisible") != std::string::npos);
+    CHECK(b.takeReplies().empty());
+}
+
+TEST_CASE("accès en lecture : « .. » et liens symboliques résolus avant l'affichage et l'accord") {
+    AccessDirs f;
+    AccessBook b;
+    REQUIRE(b.request({f.str(f.outside / "annexes" / ".." / "rapport.md"), ""}, {}, ""));
+    CHECK(b.entries.back().path == f.str(f.outside / "rapport.md"));
+    std::error_code ec;
+    std::filesystem::create_symlink(f.outside / "voisin.md", f.project / "lien.md", ec);
+    if (ec) return;  // Windows sans le droit de créer des liens
+    // Un lien rangé dans le projet ne rend pas sa cible « déjà lisible ».
+    REQUIRE(b.request({f.str(f.project / "lien.md"), ""}, {f.str(f.project)}, ""));
+    CHECK(b.entries.back().path == f.str(f.outside / "voisin.md"));
+    // Cible remplacée après la demande : rien n'est accordé.
+    std::filesystem::remove(f.outside / "voisin.md");
+    std::filesystem::create_symlink(f.project / "src" / "a.cpp", f.outside / "voisin.md", ec);
+    CHECK_FALSE(b.decide(b.entries.back().id, AccessState::Always));
+    CHECK(b.readRules().empty());
+}
+
+TEST_CASE("accès en lecture : un fichier seul n'ouvre que lui, un dossier passe par les dossiers lisibles") {
+    AccessDirs f;
+    AccessBook b;
+    REQUIRE(b.request({f.str(f.outside / "rapport.md"), ""}, {}, ""));
+    REQUIRE(b.request({f.str(f.outside / "annexes"), ""}, {}, ""));
+    CHECK(b.readRules().empty());  // rien avant la réponse de l'humain
+    CHECK(b.dirs().empty());
+    REQUIRE(b.decide(1, AccessState::Objective));
+    REQUIRE(b.decide(2, AccessState::Objective));
+    CHECK(b.readRules() == std::vector<std::string>{readRule(f.str(f.outside / "rapport.md"))});
+    CHECK(b.dirs() == std::vector<std::string>{f.str(f.outside / "annexes")});
+    CHECK(b.readRules()[0].rfind("Read(//", 0) == 0);
+    CHECK(b.denyEditRules().size() == 2);
+    CHECK_FALSE(fileRuleExpressible("/tmp/a, b.md"));
+    CHECK_FALSE(fileRuleExpressible("/tmp/notes [1].md"));
+    CHECK_FALSE(fileRuleExpressible("/tmp/x (1) bis.md"));
+    CHECK(fileRuleExpressible("/tmp/mes rapports (mars)/a.md"));
+}
+
+TEST_CASE("accès en lecture : emplacements sensibles signalés") {
+    AccessDirs f;
+    const std::string home = f.str(f.base);
+    CHECK_FALSE(sensitiveWarning(f.str(f.outside / "rapport.md"), home).size());
+    CHECK(sensitiveWarning(home, home).find("dossier personnel") != std::string::npos);
+    CHECK(sensitiveWarning(f.str(f.base.root_path()), home).find("Racine") != std::string::npos);
+    for (const char* p : {".ssh/id", ".aws/credentials", ".gnupg/x", "Library/Keychains/login", "app/.env",
+                          ".claude/.credentials.json"})
+        CHECK_MESSAGE(!sensitiveWarning(f.str(f.base / p), home).empty(), p);
+    util::writeFileAtomic(f.outside / ".env", "CLE=1");
+    CHECK(sensitiveWarning(f.str(f.outside), home).find(".env") != std::string::npos);
+}
+
+TEST_CASE("accès en lecture : objectif, toujours, refus, enregistrement et relecture") {
+    AccessDirs f;
+    FakeHost h;
+    h.projDir = f.str(f.project);
+    Orchestrator o;
+    o.settings.objective = "Bilan";
+    REQUIRE(o.start(h));
+    const std::string prompt = h.brainPrompt;
+    const std::vector<std::string> before = h.brainRules;
+    CHECK(prompt.find("@@ACCES") != std::string::npos);
+
+    h.answer("brain", ask(f.str(f.outside / "rapport.md")) + ask(f.str(f.outside / "annexes")) +
+                          ask(f.str(f.outside / "voisin.md")) + "@@DELEGUER 02\nInstalle.\n@@FIN");
+    o.tick(h);
+    // Les délégations de la même réponse partent sans attendre l'humain.
+    CHECK(h.convs["conv:02 Build"].received.size() == 1);
+    REQUIRE(o.access.pending().size() == 3);
+    CHECK(h.brainRules == before);
+
+    CHECK(o.decideAccess(h, 1, AccessState::Always));
+    CHECK(o.decideAccess(h, 2, AccessState::Objective));
+    CHECK_FALSE(o.decideAccess(h, 2, AccessState::Refused));  // déjà tranchée
+    o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 1);  // une demande attend encore : une seule réponse groupée
+
+    // Enregistrement et relecture, demande en attente comprise.
+    Orchestrator again;
+    again.fromJson(o.toJson());
+    REQUIRE(again.access.entries.size() == 3);
+    CHECK(again.access.pending().size() == 1);
+    CHECK(again.access.entries[0].state == AccessState::Always);
+    CHECK(again.access.entries[1].state == AccessState::Objective);
+    CHECK(again.access.replies.size() == 2);
+
+    CHECK(o.decideAccess(h, 3, AccessState::Refused));
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    const std::string reply = h.convs["brain"].received[1];
+    CHECK(reply.find("pour ce projet") != std::string::npos);
+    CHECK(reply.find("pour cet objectif") != std::string::npos);
+    CHECK(reply.find("REFUSÉ") != std::string::npos);
+    CHECK(h.brainPrompt == prompt);  // texte stable : les accords n'y figurent pas
+    CHECK(std::count(h.brainRules.begin(), h.brainRules.end(), readRule(f.str(f.outside / "rapport.md"))) == 1);
+    CHECK(std::count(h.brainDirs.begin(), h.brainDirs.end(), f.str(f.outside / "annexes")) == 1);
+    CHECK(std::count(h.brainDirs.begin(), h.brainDirs.end(), f.str(f.outside)) == 0);
+
+    // Un refus n'est pas redemandé.
+    h.answer("brain", ask(f.str(f.outside / "voisin.md")) + "@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    CHECK(o.access.pending().empty());
+    REQUIRE(o.access.replies.size() == 1);
+    CHECK(o.access.replies[0].find("déjà refusé") != std::string::npos);
+
+    // Fin de l'objectif : l'accord « pour cet objectif » tombe, « toujours » reste.
+    o.tick(h);  // la réponse part
+    h.answer("conv:02 Build", "**Fait** : installé. **Vérifié** : 3/3.");
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    for (int i = 0; i < 4; ++i) o.tick(h);
+    h.answer("brain", "@@TERMINE\nBilan.\n@@FIN");
+    for (int i = 0; i < 3; ++i) o.tick(h);
+    REQUIRE(o.state == OrchState::Finished);
+    REQUIRE(o.access.entries.size() == 1);
+    CHECK(o.access.entries[0].state == AccessState::Always);
+    CHECK(o.brainDirs(h.projDir).empty());
+    CHECK(o.access.revoke(o.access.entries[0].id));
+    CHECK(o.brainAllowRules(h.projDir) == before);
+}
+
+TEST_CASE("accès en lecture : demande seule, l'orchestration attend puis reprend ; pas de boucle") {
+    AccessDirs f;
+    FakeHost h;
+    h.projDir = f.str(f.project);
+    Orchestrator o;
+    o.settings.objective = "Bilan";
+    REQUIRE(o.start(h));
+    h.answer("brain", ask(f.str(f.outside / "rapport.md")) + "@@TERMINE\nPresque.\n@@FIN");
+    o.tick(h);
+    CHECK(o.state == OrchState::Working);
+    for (int i = 0; i < 3; ++i) o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 1);  // ni relance ni compte rendu vide
+    REQUIRE(o.decideAccess(h, 1, AccessState::Refused));
+    o.tick(h);
+    CHECK(h.convs["brain"].received.size() == 2);
+    CHECK(o.state == OrchState::Thinking);
+    for (int i = 0; i < 3; ++i) {
+        h.answer("brain", ask("relatif.md"));
+        o.tick(h);
+        o.tick(h);
+    }
+    CHECK(o.state == OrchState::WaitingHuman);
+}
+
+// ---------------------------------------------------------------------------
 // Dossier du dépôt réglé : projet ouvert sur un dossier parent non versionné
 // ---------------------------------------------------------------------------
 

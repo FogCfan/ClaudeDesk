@@ -174,20 +174,32 @@ public:
                 if (std::find(v->begin(), v->end(), r) != v->end()) return true;
             return false;
         };
+        claude::AccessBook& access = run.engine.access;
         for (auto& r : s.config.allowedTools)
-            if (!ours(r)) allowed.push_back(r);
+            if (!ours(r) && !access.wasIssued(r)) allowed.push_back(r);
         allowed.insert(allowed.end(), allowRules.begin(), allowRules.end());
         // Dossiers lisibles en plus (worktrees des agents, « <dépôt>.agents ») : ceux d'avant sont remplacés, ceux de
         // l'utilisateur gardés.
-        const std::vector<std::string> dirs = claude::Orchestrator::mergeBrainDirs(s.config.addDirs, addDirs);
+        std::vector<std::string> kept = s.config.addDirs, denied;
+        std::erase_if(kept, [&](const std::string& d) { return access.wasIssued(d); });
+        const std::vector<std::string> dirs = claude::Orchestrator::mergeBrainDirs(kept, addDirs);
+        // Lecture seulement : si le cerveau peut écrire, jamais dans ce qui vient d'être ouvert.
+        for (auto& r : s.config.disallowedTools)
+            if (!access.wasIssued(r)) denied.push_back(r);
+        if (!run.engine.settings.brainReadOnly)
+            for (auto& r : access.denyEditRules()) denied.push_back(r), access.noteIssued({r});
+        access.noteIssued(access.dirs());
+        access.noteIssued(access.readRules());
         if (s.config.systemPrompt != systemPrompt || s.config.systemPromptMode != claude::SystemPromptMode::Append ||
-            s.config.enabledTools != tools || s.config.allowedTools != allowed || s.config.addDirs != dirs) {
+            s.config.enabledTools != tools || s.config.allowedTools != allowed || s.config.addDirs != dirs ||
+            s.config.disallowedTools != denied) {
             claude::SessionConfig cfg = s.config;
             cfg.systemPromptMode = claude::SystemPromptMode::Append;
             cfg.systemPrompt = systemPrompt;
             cfg.enabledTools = tools;  // lecture seule : ni tests ni build sur le modèle le plus cher
             cfg.allowedTools = allowed;
             cfg.addDirs = dirs;
+            cfg.disallowedTools = denied;
             if (s.processRunning()) s.applyConfig(cfg);
             else s.config = cfg;
         }
@@ -836,6 +848,15 @@ void App::flushHeldBrainChat(const std::string& project) {
     if (!oc) return;
     if (run && target == run->engine.brainConvId) orchestratorRefreshBrain(*run);
     for (auto& m : held) sendText(*oc, m.text, m.images, false);  // la session met les suivants en file
+}
+
+bool App::orchDecideAccess(const std::string& id, int accessId, claude::AccessState choice) {
+    claude::OrchRun* run = orchRuns_.find(id);
+    if (!run) return false;
+    AppOrchHost h(*this, *run);
+    const bool ok = run->engine.decideAccess(h, accessId, choice);
+    saveOrchestrator(*run);
+    return ok;
 }
 
 bool App::orchestratorAnswer(const std::string& answer, claude::OrchRun* run) {
@@ -1870,7 +1891,9 @@ void App::drawOrchestratorHeaderLine(bool sub) {
                       : o.state == claude::OrchState::WaitingHuman || paused   ? pal.warn
                       : o.running()                                            ? pal.accent
                                                                                : pal.dim;
-    std::string state = o.brainPaused() ? "En pause" : claude::orchStateLabel(o.state);
+    std::string state = o.brainPaused()    ? "En pause"
+                        : o.awaitsAccess() ? "Attend votre accord de lecture"
+                                           : claude::orchStateLabel(o.state);
     // Plus aucun agent au travail mais une tâche de fond tourne : le dire, ce n'est pas terminé.
     const std::string background = app::onlyJobsStatus(o, nowT);
     const bool onlyJobs = !background.empty();
@@ -3247,6 +3270,21 @@ void App::drawOrchestratorSettings() {
                             if (!util::trim(l).empty()) o.settings.brainExtraDirs.push_back(util::trim(l));
                         o.changed = true;
                     }
+                    // Lectures accordées à sa demande : visibles et retirables.
+                    int remove = 0;
+                    for (const claude::AccessEntry& a : o.access.entries) {
+                        if (a.state != claude::AccessState::Always && a.state != claude::AccessState::Objective) continue;
+                        ImGui::PushID(a.id);
+                        if (ui::smallButton("Retirer")) remove = a.id;
+                        ImGui::SameLine();
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextUnformatted((a.path + (a.state == claude::AccessState::Always ? "  ·  toujours"
+                                                                                                  : "  ·  cet objectif"))
+                                                   .c_str());
+                        ImGui::PopTextWrapPos();
+                        ImGui::PopID();
+                    }
+                    if (remove && o.access.revoke(remove)) o.changed = true;
                 }
                 ui::endDisclosure();
             }
@@ -4114,6 +4152,7 @@ void App::drawOrchestratorPage() {
         // La question suit la ligne ; sa hauteur est bornée (défilement au-delà).
         if (orch_->state == claude::OrchState::WaitingHuman) drawRunQuestion(orchProject_);
         else if (orch_->cyclesExhausted() || orch_->directivesWaiting()) drawOrchestratorStalledNote();
+        drawRunAccess(orchProject_);
         drawRunPublish(orchProject_);
         drawOrchestratorHeaderNotes();
         // Demandes en attente : visibles quel que soit l'onglet ; rien à traiter, rien d'affiché.

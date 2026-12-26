@@ -347,6 +347,7 @@ int App::run(int argc, char** argv) {
         demoSeveral();
     if (optPanel_.rfind("publier:", 0) == 0) demoPublish(optPanel_.substr(8));
     if (optPanel_ == "autorisation") demoAuthorization();
+    if (optPanel_ == "dashboard:acces" || optPanel_ == "orchestrator:acces") demoAccess();
     if (optPanel_ == "apilimit") showApiLimit_ = true;  // fenêtre « Limite de dépenses API » (capture)
     if (optPanel_ == "orchestrator:discussion") orchShowDiscussion_ = true;
     // --panel orchestrator[:budget|:modeles|:execution|:discussion] : ouvre la page (et un groupe des réglages).

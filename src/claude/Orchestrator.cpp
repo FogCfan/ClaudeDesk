@@ -228,16 +228,17 @@ int indentOf(const std::string& line) {
 // Une réponse du cerveau qui change la suite (sinon : simple discussion avec l'humain).
 bool hasDirectives(const Directives& d) {
     return !d.delegations.empty() || !d.newAgents.empty() || !d.localTasks.empty() || !d.localTaskErrors.empty() ||
-           d.needHuman || d.finished || d.pause || d.push || !d.interrupts.empty() || !d.jobs.empty();
+           d.needHuman || d.finished || d.pause || d.push || !d.interrupts.empty() || !d.jobs.empty() || !d.access.empty();
 }
 
 // Réponse dont les seules directives sont des @@INTERROMPRE : l'état de l'orchestration ne change pas (une question
 // en attente reste posée).
 bool onlyInterrupts(const Directives& d) {
-    if (d.interrupts.empty() && d.jobs.empty()) return false;  // tâches de fond : même chose, rien ne change d'état
+    if (d.interrupts.empty() && d.jobs.empty() && d.access.empty()) return false;  // tâches de fond : même chose, rien ne change d'état
     Directives rest = d;
     rest.interrupts.clear();
     rest.jobs.clear();
+    rest.access.clear();
     return !hasDirectives(rest);
 }
 
@@ -524,7 +525,7 @@ void parseSuperHeader(const std::string& header, std::string& name, std::vector<
 
 Directives parseDirectives(const std::string& text) {
     Directives d;
-    enum class Mode { None, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt, Job, Brain } mode = Mode::None;
+    enum class Mode { None, Access, Delegate, Human, Done, Wait, Pause, Push, NewAgent, LocalTask, Interrupt, Job, Brain } mode = Mode::None;
     Delegation cur;
     JobRequest jobCur;
     AgentInterrupt stopCur;
@@ -578,6 +579,7 @@ Directives parseDirectives(const std::string& text) {
                     d.interrupts.push_back(stopCur);
                 }
                 break;
+            case Mode::Access: d.access.push_back(parseAccessAsk(b)); break;
             case Mode::Pause:
                 d.pause = true;
                 d.pauseNote += (d.pauseNote.empty() ? "" : "\n\n") + b;
@@ -698,6 +700,12 @@ Directives parseDirectives(const std::string& text) {
                 flush();
                 mode = Mode::Brain;
                 parseBrainSwitch(afterKeyword(t), d);
+                continue;
+            }
+            if (util::startsWith(k, "@@acces")) {
+                flush();
+                mode = Mode::Access;
+                body = afterKeyword(t) + "\n";
                 continue;
             }
             if (util::startsWith(k, "@@attendre")) {
@@ -2976,12 +2984,14 @@ std::vector<std::string> Orchestrator::brainTools() const {
 // mode, le classifieur du mode auto aurait pu laisser passer un build. Avant : l'orchestrateur de Harvest finissait
 // « à l'aveugle », sans savoir si un commit était poussé ni si la CI était verte.
 std::vector<std::string> Orchestrator::brainAllowRules(const std::string& projectDir) const {
-    if (!settings.brainReadOnly) return {};
+    const std::vector<std::string> files = access.readRules();  // fichiers accordés un à un
+    if (!settings.brainReadOnly) return files;
     const std::string set = repoDirSetting(settings.repoDir);
     std::vector<std::string> r =
         set.empty() ? brainReadCommands()
                     : brainReadCommandsFor(shellArg(set), githubRepo(joinRepoDir(projectDir, set)));
     if (brainWritesDocs()) r.insert(r.end(), brainDocRules().begin(), brainDocRules().end());
+    r.insert(r.end(), files.begin(), files.end());
     return r;
 }
 
@@ -2999,6 +3009,8 @@ std::vector<std::string> Orchestrator::brainDirs(const std::string& projectDir) 
         std::string t = util::trim(d);
         if (!t.empty() && std::find(dirs.begin(), dirs.end(), t) == dirs.end()) dirs.push_back(t);
     }
+    for (const std::string& d : access.dirs())
+        if (std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(d);
     return dirs;
 }
 
@@ -3099,6 +3111,17 @@ std::string deniedRulesNote(const std::string& projectDir) {
            "l'humain.";
 }
 
+// Texte fixe : les accords n'y figurent jamais, sinon le cache du prompt serait réécrit à chaque décision.
+std::string accessPrompt() {
+    return "\n\n## Lire hors du projet (@@ACCES)\n"
+           "Pour lire un fichier ou un dossier hors du projet, demande-le à l'humain, qui autorise ou refuse :\n"
+           "@@ACCES /chemin/absolu\nLa raison, en une phrase.\n@@FIN\n"
+           "Plusieurs blocs dans une même réponse : regroupe tes demandes. Ne demande que l'utile (un fichier plutôt que "
+           "son dossier). Lecture seulement. La réponse arrive dans un message suivant ; tes délégations partent sans "
+           "attendre. Un refus est définitif : ne le redemande pas, et ne le contourne ni par un autre outil ni par un "
+           "agent.";
+}
+
 }  // namespace
 
 std::string Orchestrator::brainPrompt(const std::string& projectDir) const {
@@ -3109,6 +3132,7 @@ std::string Orchestrator::brainPrompt(const std::string& projectDir) const {
     std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
                                  settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds,
                                  brainPushes(), repoArg, ghRepo);
+    p += accessPrompt();
     if (!set.empty())
         p += "\n\n## Dépôt git\nLe dépôt du projet est dans `" + joinRepoDir(projectDir, set) +
              "`, pas à la racine du dossier de travail : lance git avec `git -C " + repoArg + " …`" +
@@ -4329,6 +4353,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     humanQuestion.clear();
     questions.clear();
     pendingAgents.clear();
+    access.endObjective();
     teamNotes_.clear();
     publishCancel(h);
     publish_ = {};
@@ -4373,7 +4398,9 @@ bool Orchestrator::start(OrchestratorHost& h) {
     return sendBrain(h, first);
 }
 
-bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
+bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
+    std::string msg = access.takeReplies();
+    msg += (msg.empty() || body.empty() ? "" : "\n") + body;
     if (pauseIfNoQualityModel(h)) {  // le message est gardé : resume() le renverra
         lastBrainMessage_ = msg;
         brainTurnsAtSend_ = h.status(brainConvId).turns;
@@ -4932,6 +4959,7 @@ void Orchestrator::traceDoneTasks() {
 }
 
 void Orchestrator::tick(OrchestratorHost& h) {
+    syncAccess(h);
     // En sortie, quel que soit le chemin pris : les tâches finies pendant ce passage sont notées.
     struct Trace {
         Orchestrator& o;
@@ -5013,6 +5041,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
                 if (onlyInterrupts(rd)) {  // interruption décidée en discutant : la question reste posée
                     applyInterrupts(h, rd);
                     for (auto& jr : rd.jobs) startJob(h, jr);
+                    absorbAccess(h, rd);
                     brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
                     brainCostAtSend_ = st.costUsd;
                     break;
@@ -5166,7 +5195,8 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     if (!st.exists || st.busy || st.turns <= brainTurnsAtSend_) return;
     addBrainCost(st.costUsd - brainCostAtSend_);
     Directives d = parseDirectives(st.lastText);
-    if (!d.needHuman && d.delegations.empty() && d.localTasks.empty() && d.localTaskErrors.empty()) {
+    if (!d.needHuman && d.delegations.empty() && d.localTasks.empty() && d.localTaskErrors.empty() &&
+        d.access.empty()) {
         if (d.push) startPush(h, d.pushNote);
         applyBrainSwitch(h, d);
         applyInterrupts(h, d);
@@ -5181,6 +5211,42 @@ void Orchestrator::tickFinished(OrchestratorHost& h) {
     nudges_ = 0;
     state = OrchState::Thinking;
     handleBrainAnswer(h, st.lastText);
+}
+
+void Orchestrator::absorbAccess(OrchestratorHost& h, const Directives& d) {
+    if (d.access.empty()) return;
+    std::vector<std::string> readable = brainDirs(h.projectDir());
+    readable.push_back(h.projectDir());
+    for (const AccessAsk& a : d.access)
+        if (access.request(a, readable, userHome()))
+            addLog(&h, "Accès en lecture demandé : " + access.entries.back().path, true);
+    changed = true;
+}
+
+bool Orchestrator::awaitsAccess() const {
+    return state == OrchState::Working && access.hasPending() && tasksInFlight() == 0 && jobsRunning() == 0;
+}
+
+bool Orchestrator::decideAccess(OrchestratorHost& h, int id, AccessState choice) {
+    std::string path;
+    for (const AccessEntry& e : access.entries)
+        if (e.id == id) path = e.path;
+    const bool ok = access.decide(id, choice);
+    changed = true;
+    if (!path.empty())
+        addLog(&h, (!ok ? "Accès non accordé (demande dépassée) : "
+                    : choice == AccessState::Refused ? "Vous avez refusé la lecture de "
+                    : choice == AccessState::Always ? "Lecture autorisée pour ce projet : "
+                                                    : "Lecture autorisée pour cet objectif : ") + path,
+               true);
+    return ok;
+}
+
+void Orchestrator::syncAccess(OrchestratorHost& h) {
+    if (state == OrchState::Finished || state == OrchState::Idle) access.endObjective();
+    if (!access.dirty || brainConvId.empty() || h.status(brainConvId).busy || !h.ensureOpen(brainConvId)) return;
+    access.dirty = false;
+    h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(h.projectDir()), brainDirs(h.projectDir()));
 }
 
 void Orchestrator::applyBrainSwitch(OrchestratorHost& h, const Directives& d) {
@@ -5216,6 +5282,7 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     applyInterrupts(h, d);
     for (auto& jr : d.jobs) startJob(h, jr);
     absorbLocalTasks(h, d);
+    absorbAccess(h, d);
     brainSeenTurns_ = h.status(brainConvId).turns;
     // Propositions restées sans décision par le formulaire (l'humain a répondu dans la conversation) : caduques.
     for (auto& a : pendingAgents)
@@ -5236,7 +5303,10 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     if (!agentQs.empty()) d.questions.insert(d.questions.end(), agentQs.begin(), agentQs.end());
     // « J'ai fini… voulez-vous en plus … ? » : la question l'emporte (le bilan est gardé), sinon elle serait perdue.
     if (d.finished && d.needHuman && !util::trim(d.summary).empty()) finalSummary = d.summary;
-    if (d.finished && !d.needHuman) {
+    // « Terminé » avec une demande d'accès dans la même réponse : la suite dépend de sa réponse.
+    const bool accessOpen = !d.access.empty() && (access.hasPending() || !access.replies.empty());
+    if (d.finished && accessOpen && !util::trim(d.summary).empty()) finalSummary = d.summary;
+    if (d.finished && !d.needHuman && !accessOpen) {
         state = OrchState::Finished;
         finalSummary = d.summary;
         {  // la réponse est traitée : tickFinished ne doit pas la relire
@@ -5272,6 +5342,17 @@ void Orchestrator::handleBrainAnswer(OrchestratorHost& h, const std::string& tex
     if (d.pause) {
         nudges_ = 0;
         brainPause(h, d.pauseNote);
+        return;
+    }
+    if (d.delegations.empty() && accessOpen) {
+        state = OrchState::Working;
+        // Réponses toutes données d'office, sans rien d'autre : pas de boucle sans fin.
+        if (access.hasPending() || tasksInFlight() > 0 || jobsRunning() > 0) nudges_ = 0;
+        else if (++nudges_ > 2) {
+            HumanQuestion q;
+            q.title = q.text = "L'orchestrateur redemande des accès impossibles. Que doit-il faire ?";
+            askHuman(h, q.text, {q}, "");
+        }
         return;
     }
     if (d.delegations.empty() && !d.newAgents.empty()) {
@@ -7114,12 +7195,20 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
     if (state != OrchState::Working) return;
     if (h.status(brainConvId).busy) return;  // l'utilisateur discute avec l'orchestrateur
     if (brainChatReply(h)) return;
+    // Toutes les demandes d'accès sont tranchées : la réponse part sans attendre les agents.
+    if (!access.replies.empty() && !access.hasPending() && usageOk(h)) {
+        sendBrain(h, "");
+        return;
+    }
     if (tasksInFlight() > 0) {
         // Au fil de l'eau : un agent a fini, d'autres travaillent encore — le cerveau peut relancer les agents libres.
         if (partialReportUseful(h) && usageOk(h)) sendReport(h, true);
         return;
     }
     if (pubJob_) return;                // son résultat part avec ce compte rendu
+    if (access.hasPending() && jobsRunning() == 0 && !jobNews() && teamNotes_.empty() &&
+        std::none_of(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && !t.reported && !t.forParent; }))
+        return;  // rien à raconter : la suite attend la réponse de l'humain
     if (publishHold_ && publish_.state == PublishState::Pending) return;  // rien à dire avant la réponse de l'humain
     // Plus aucun agent au travail, mais une tâche de fond tourne : le compte rendu attend sa fin, sauf s'il y a du neuf
     // (tâche d'agent terminée, tâche de fond finie) — le cerveau peut alors relancer l'équipe pendant qu'elle tourne.
@@ -7406,6 +7495,7 @@ json Orchestrator::toJson() const {
             {"questionSeq", questionSeq},
             {"qaHistory", jh},
             {"pendingAgents", ja},
+            {"access", access.toJson()},
             {"teamNotes", teamNotes_},
             {"preparedNote", preparedNote_},
             {"publishRequest", publishToJson(publish_)},
@@ -7722,6 +7812,7 @@ void Orchestrator::fromJson(const json& j) {
         questions.push_back(std::move(q));
     }
     questionSeq = j.value("questionSeq", 0);
+    access.fromJson(j.value("access", json::object()));
     pendingAgents.clear();
     for (auto& ja : j.value("pendingAgents", json::array()))
         if (ja.is_object()) {
