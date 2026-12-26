@@ -147,6 +147,20 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   `gh repo create <remoteRepoName> --private --source <dir> --remote origin` ; jamais public.
 - `IsolationSettings::pushTarget` reste à part : `git push` après chaque avance, sans demande ni contrôle.
 
+### Dossier du dépôt (`repoDir`, 2026-12-26)
+Réglage par projet pour un dossier de travail qui n'est pas le dépôt (projet ouvert sur un dossier parent). Relatif ou
+absolu ; vide = le dossier du projet, consignes et règles inchangées.
+- **Une seule résolution** : `resolveRepoDir`. Chemin introuvable : erreur affichée, jamais de repli sur le projet.
+- Passent par le dépôt : intégrateur, publication, consultations du cerveau (`git -C <dépôt>`, `gh … -R compte/dépôt`
+  lu dans `.git/config`, aucune règle `gh` sans dépôt GitHub) et consignes des agents. `_fond/`, `.claudedesk/` et les
+  fichiers de contexte restent dans le projet.
+- ⚠ `integ.repoSetting` est le réglage **appliqué** : `syncRepoDir` attend que les agents et l'envoi en cours aient fini
+  (aucune nouvelle tâche isolée entre-temps), puis `Integrator::switchRepo` met l'état de l'ancien dépôt de côté
+  (`integrator.parked`) au lieu de l'effacer. La publication en attente est abandonnée.
+- ⚠ `brainPrompt` et `brainAllowRules` écrivent la même forme de commande ; toute nouvelle commande de consultation citée
+  dans les consignes doit suivre (remplacements en fin de `systemPrompt`).
+- Non vérifié avec le vrai CLI : la reconnaissance d'une règle dont le chemin est entre guillemets ou contient `(`.
+
 ### Orchestrations chargées (`OrchRuns`)
 
 `OrchRuns` (`src/claude/OrchRuns.{h,cpp}`, dans `desk_core`) possède les orchestrations chargées, une par projet (identité :

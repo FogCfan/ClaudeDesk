@@ -780,7 +780,7 @@ void App::orchestratorRefreshBrain(claude::OrchRun& run) {
     if (o.brainConvId.empty()) return;
     AppOrchHost h(*this, run);
     // Sans effet si rien n'a changé ; sinon la session repart (--resume, historique gardé) au prochain message.
-    h.openBrain(o.brainConvId, o.brainPrompt(h.projectDir()), o.brainTools(), o.brainAllowRules(), o.brainDirs());
+    h.openBrain(o.brainConvId, o.brainPrompt(h.projectDir()), o.brainTools(), o.brainAllowRules(h.projectDir()), o.brainDirs(h.projectDir()));
 }
 
 bool App::orchestratorHoldChat(claude::OrchRun& run, OpenConversation& oc, const std::string& text,
@@ -2485,6 +2485,68 @@ void App::drawOrchestratorStalledNote() {
 }
 
 // Réglages : page simple (niveaux de budget) ou avancée (onglets).
+// « Dossier du dépôt » : appliqué à la sortie du champ (pas à chaque frappe, qui changerait de dépôt à mi-chemin).
+void App::drawRepoDirField(claude::OrchRun& run) {
+    namespace page = app::orchpage;
+    claude::Orchestrator& o = run.engine;
+    OrchUiState& ui = orchUi_[run.project];
+    const std::string projectDir = orchProjectDir(run);
+    auto apply = [](claude::Orchestrator& engine, const std::string& value) {
+        const std::string v = claude::repoDirSetting(value);
+        if (v != engine.settings.repoDir) engine.settings.repoDir = v, engine.changed = true;
+    };
+
+    ImGui::TextUnformatted("Dossier du dépôt");
+    ImGui::SameLine();
+    ui::helpMarker(page::entry("repoDir").help);
+    if (!ui.repoEditing) ui.repoEdit = o.settings.repoDir;
+    const char* browse = "Choisir…";
+    const float button = ImGui::CalcTextSize(browse).x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SetNextItemWidth(std::max(ImGui::GetFontSize() * 6,
+                                     std::min(ImGui::GetContentRegionAvail().x - button - ImGui::GetStyle().ItemSpacing.x,
+                                              ImGui::GetFontSize() * 22)));
+    ImGui::InputTextWithHint("##repoDir", "dossier du projet", &ui.repoEdit);
+    ui.repoEditing = ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivatedAfterEdit()) apply(o, ui.repoEdit);
+    ui::sameLineIfFits(button);
+    if (ImGui::Button(browse) && !projectDir.empty()) {
+        const std::string project = run.project;
+        openFolderDialog(
+            [this, project, projectDir, apply](const std::string& picked) {
+                claude::OrchRun* target = orchRuns_.find(project);
+                if (!target) return;
+                const std::filesystem::path rel =
+                    util::pathFromUtf8(picked).lexically_relative(util::pathFromUtf8(projectDir));
+                const std::string r = util::pathToUtf8(rel);
+                apply(target->engine, r.empty() || util::startsWith(r, "..") ? picked : r);
+            },
+            projectDir);
+    }
+
+    // Disque : au plus une fois toutes les 2 s (ou quand le réglage change), jamais à chaque image.
+    const std::string key = projectDir + "\n" + o.settings.repoDir;
+    if (key != ui.repoCheckedFor || ImGui::GetTime() - ui.repoCheckedAt > 2.0) {
+        ui.repoCheckedFor = key;
+        ui.repoCheckedAt = ImGui::GetTime();
+        const std::string dir = claude::resolveRepoDir(projectDir, o.settings.repoDir, ui.repoError);
+        ui.repoMissingRepo = !dir.empty() && !claude::insideGitRepo(dir);
+        ui.repoCandidates = ui.repoMissingRepo && o.settings.repoDir.empty() ? claude::repoSubfolders(projectDir)
+                                                                             : std::vector<std::string>();
+    }
+    ImGui::PushTextWrapPos(0);
+    if (!ui.repoError.empty())
+        ImGui::TextColored(ui::palette().warn, "%s", ui.repoError.c_str());
+    else if (ui.repoMissingRepo)
+        ImGui::TextColored(ui::palette().warn, "Ce dossier n'est pas un dépôt git.");
+    ImGui::PopTextWrapPos();
+    for (const std::string& c : ui.repoCandidates) {
+        const std::string label = "Utiliser « " + c + " »##repo";
+        if (&c != &ui.repoCandidates.front()) ui::sameLineIfFits(ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
+                                                                ImGui::GetStyle().FramePadding.x * 2);
+        if (ui::chip(label.c_str())) apply(o, c);
+    }
+}
+
 void App::drawOrchestratorSettings() {
     namespace page = app::orchpage;
     const auto& pal = ui::palette();
@@ -3298,6 +3360,7 @@ void App::drawOrchestratorSettings() {
             }
             endSection();
             if (section("git", "Git", page::Sub::Git)) {
+                if (show("repoDir")) drawRepoDirField(*shownRun());
                 if (show("agentGit")) {
                     static const char* const kGit[] = {"Ni commit ni push", "Commit", "Commit + push"};
                     int g = o.settings.agentGit == "push" ? 2 : o.settings.agentGit == "commit" ? 1 : 0;

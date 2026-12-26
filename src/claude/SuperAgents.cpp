@@ -94,7 +94,7 @@ OrchTask Orchestrator::taskFrom(const Delegation& del, int cycle) {
     return t;
 }
 
-SendOptions Orchestrator::superSendOptions(const OrchTask& m) const {
+SendOptions Orchestrator::superSendOptions(const OrchTask& m, const std::string& projectDir) const {
     SendOptions o;
     o.permissionMode = brainPermissionMode();
     o.model = effectiveModel(m.model);
@@ -103,7 +103,7 @@ SendOptions Orchestrator::superSendOptions(const OrchTask& m) const {
     o.lane = m.lane;
     o.coordinator = true;
     o.tools = brainTools();
-    o.allowRules = brainAllowRules();
+    o.allowRules = brainAllowRules(projectDir);
     return o;
 }
 
@@ -158,7 +158,12 @@ std::string Orchestrator::missionMessage(OrchestratorHost& h, const OrchTask& m)
     return "[Mission de l'orchestrateur — cycle " + std::to_string(m.cycle) +
            "]\n\nTu es **super agent** : tu ne fais pas le travail toi-même, tu le fais faire par ta sous-équipe, puis "
            "tu rends UN compte rendu de mission à l'orchestrateur.\n\n## Mission\n" + util::trim(m.task) + "\n\n" +
-           superProtocol(h, def ? *def : none) + "\n\nCommence par examiner brièvement l'état utile, puis donne tes "
+           superProtocol(h, def ? *def : none) +
+           (repoDirSetting(settings.repoDir).empty()
+                ? std::string()
+                : "\n\nLe dépôt git n'est pas à la racine du dossier de travail : lance git avec `git -C " +
+                      shellArg(repoDirSetting(settings.repoDir)) + " …`.") +
+           "\n\nCommence par examiner brièvement l'état utile, puis donne tes "
            "premières délégations.";
 }
 
@@ -185,7 +190,7 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
         msg += "\n\n**Remarques de ClaudeDesk**\n" + m.superNote;
         m.superNote.clear();
     }
-    if (!sendTo(h, m.convId, msg, superSendOptions(m))) {
+    if (!sendTo(h, m.convId, msg, superSendOptions(m, h.projectDir()))) {
         endMission(h, m, "Envoi impossible au super agent (Claude Code introuvable ?).", true);
         return true;
     }

@@ -302,6 +302,19 @@ struct SendOptions {
     bool claudeOnly = false;
 };
 
+// --- Dossier du dépôt git -----------------------------------------------------------------------------------------
+// Réglage normalisé (espaces, antislashs, barre finale).
+std::string repoDirSetting(const std::string& raw);
+// Chemin tel qu'on l'écrit dans une commande : entre guillemets au besoin.
+std::string shellArg(const std::string& s);
+// Seul endroit qui résout le dossier où parler à git : le projet si le réglage est vide, sinon le chemin réglé.
+// Introuvable : "" et `error` dit pourquoi (jamais de repli sur le projet).
+std::string resolveRepoDir(const std::string& projectDir, const std::string& setting, std::string& error);
+// Le dossier, ou l'un de ses parents, contient un `.git`.
+bool insideGitRepo(const std::string& dir);
+// Sous-dossiers directs qui contiennent un `.git` (noms triés), à proposer quand le projet n'est pas versionné.
+std::vector<std::string> repoSubfolders(const std::string& projectDir);
+
 class OrchestratorHost {
 public:
     virtual ~OrchestratorHost() = default;
@@ -505,6 +518,9 @@ struct OrchestratorSettings {
     // (gh repo create --private), relié sous « origin ». Non par défaut : c'est une action sur le compte de l'humain.
     bool createRemote = false;
     std::string remoteName;  // nom du dépôt à créer ("" = nom du dossier de travail)
+    // Dépôt git du projet quand ce n'est pas son dossier de travail (projet ouvert sur un dossier parent) : chemin
+    // relatif à ce dossier, ou absolu. "" = le dossier de travail.
+    std::string repoDir;
     // Isolation des agents : un worktree git par agent, fusion vérifiée dans orch/integration, avance de la branche
     // de l'humain quand son arbre est propre (docs/worktrees/00-spec.md). Prime sur agentGit pour les agents.
     IsolationSettings isolation;
@@ -995,7 +1011,8 @@ public:
 
     static std::string systemPrompt(bool brainReadOnly = true, bool canCreateAgents = false, bool visualChecks = false,
                                     const std::string& projectKind = "software", const std::string& agentGit = "",
-                                    bool isolation = false, int maxFixRounds = 2, bool publication = false);
+                                    bool isolation = false, int maxFixRounds = 2, bool publication = false,
+                                    const std::string& repoArg = {}, const std::string& ghRepo = {});
     // `projectDir` non vide : les interdits de ses réglages (permissions.deny) sont joints.
     std::string brainPrompt(const std::string& projectDir) const;  // systemPrompt(…) + agents équipés du navigateur
     // Bilan des modes d'économie depuis le départ (tableau Markdown + décisions de routage), vide en mode standard.
@@ -1031,10 +1048,10 @@ public:
     bool brainWritesDocs() const {
         return settings.brainReadOnly && settings.brainEditDocs && !settings.isolation.enabled;
     }
-    std::vector<std::string> brainAllowRules() const;
+    std::vector<std::string> brainAllowRules(const std::string& projectDir) const;
     // Dossiers lisibles par le cerveau en plus du projet : les worktrees des agents (isolation), pour voir ce qu'ils
     // produisent hors de git (captures, PDF, journaux).
-    std::vector<std::string> brainDirs() const;
+    std::vector<std::string> brainDirs(const std::string& projectDir) const;
     // Dossiers de la session du cerveau : ceux de l'utilisateur, puis `brain`. Stable d'un appel à l'autre (sinon la
     // session repart et tout le contexte est réécrit en cache).
     static std::vector<std::string> mergeBrainDirs(const std::vector<std::string>& current, const std::vector<std::string>& brain);
@@ -1120,6 +1137,11 @@ private:
     bool publishHold_ = false;  // il a redemandé la même publication sans rien d'autre : on attend l'humain
     bool publishAsked_ = false; // la préparation en cours vient d'un @@POUSSER (et non d'un réexamen)
     std::string remoteRepoName(const std::string& dir) const;
+    // Dossier git de l'état en cours (celui de l'intégrateur : un changement de réglage attend la fin des agents).
+    std::string gitDir(const std::string& projectDir, std::string& error) const;
+    void syncRepoDir(OrchestratorHost& h);
+    void beginIntegrator(OrchestratorHost& h);
+    bool repoSwitchNoted_ = false;
     void startPush(OrchestratorHost& h, const std::string& reason);
     void tickPush(OrchestratorHost& h);
     void publishStart(bool send);
@@ -1159,7 +1181,7 @@ private:
     std::string missionMessage(OrchestratorHost& h, const OrchTask& m) const;
     std::string superProtocol(OrchestratorHost& h, const SuperAgentDef& def) const;
     std::string superReport(OrchestratorHost& h, OrchTask& m, bool partial);
-    SendOptions superSendOptions(const OrchTask& m) const;
+    SendOptions superSendOptions(const OrchTask& m, const std::string& projectDir) const;
     // Seul point d'envoi à une conversation : applique la qualité demandée (modèle, compte Claude).
     bool sendTo(OrchestratorHost& h, const std::string& convId, const std::string& text, SendOptions opt);
     // Excellence sans modèle utilisable : pause avec la raison. Vrai = rien ne doit partir.

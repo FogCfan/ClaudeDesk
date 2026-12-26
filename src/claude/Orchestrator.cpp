@@ -1137,6 +1137,105 @@ bool taskNeedsShell(const std::string& task) {
     return false;
 }
 
+std::string repoDirSetting(const std::string& raw) {
+    std::string s = util::trim(raw);
+    std::replace(s.begin(), s.end(), '\\', '/');
+    while (s.size() > 1 && s.back() == '/' && !(s.size() == 3 && s[1] == ':')) s.pop_back();
+    return s == "." ? std::string() : s;
+}
+
+// Chemin du réglage rapporté au projet, sans regarder le disque (les consignes doivent rester stables).
+static std::string joinRepoDir(const std::string& projectDir, const std::string& setting) {
+    std::filesystem::path p = util::pathFromUtf8(setting);
+    if (p.is_relative()) {
+        if (projectDir.empty()) return {};
+        p = util::pathFromUtf8(projectDir) / p;
+    }
+    std::string s = util::pathToUtf8(p.lexically_normal());
+    std::replace(s.begin(), s.end(), '\\', '/');
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+std::string resolveRepoDir(const std::string& projectDir, const std::string& setting, std::string& error) {
+    error.clear();
+    const std::string set = repoDirSetting(setting);
+    if (set.empty()) return projectDir;
+    const std::string dir = joinRepoDir(projectDir, set);
+    std::error_code ec;
+    if (!dir.empty() && std::filesystem::is_directory(util::pathFromUtf8(dir), ec)) return dir;
+    error = "Dossier du dépôt introuvable : « " + (dir.empty() ? set : dir) +
+            " ». Corrigez « Dossier du dépôt » (Réglages › Exécution).";
+    return {};
+}
+
+bool insideGitRepo(const std::string& dir) {
+    if (dir.empty()) return false;
+    std::error_code ec;
+    for (std::filesystem::path p = util::pathFromUtf8(dir); !p.empty(); p = p.parent_path()) {
+        if (std::filesystem::exists(p / ".git", ec)) return true;
+        if (p == p.parent_path()) break;
+    }
+    return false;
+}
+
+std::vector<std::string> repoSubfolders(const std::string& projectDir) {
+    std::vector<std::string> out;
+    if (projectDir.empty()) return out;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(util::pathFromUtf8(projectDir), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        if (it->is_directory(e2) && std::filesystem::exists(it->path() / ".git", e2))
+            out.push_back(util::pathToUtf8(it->path().filename()));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// Chemin tel qu'on l'écrit dans une commande : entre guillemets s'il contient autre chose que des caractères sûrs.
+std::string shellArg(const std::string& s) {
+    for (unsigned char c : s)
+        if (c < 128 && !std::isalnum(c) && std::string("_-./:").find((char)c) == std::string::npos)
+            return "\"" + s + "\"";
+    return s;
+}
+
+// « compte/dépôt » du dépôt GitHub d'origine, lu dans .git/config ("" = aucun) : `gh` le reçoit par -R.
+static std::string githubRepo(const std::string& dir) {
+    std::error_code ec;
+    for (std::filesystem::path p = util::pathFromUtf8(dir); !p.empty(); p = p.parent_path()) {
+        if (std::filesystem::exists(p / ".git", ec)) {
+            std::string text, section, first;
+            util::readFile(p / ".git" / "config", text);
+            for (const std::string& raw : util::splitLines(text)) {
+                const std::string line = util::trim(raw);
+                if (util::startsWith(line, "[")) {
+                    section = line;
+                    continue;
+                }
+                const size_t eq = line.find('=');
+                if (!util::startsWith(section, "[remote ") || eq == std::string::npos ||
+                    util::trim(line.substr(0, eq)) != "url")
+                    continue;
+                const std::string url = util::trim(line.substr(eq + 1));
+                const size_t at = url.find("github.com");
+                if (at == std::string::npos || at + 11 >= url.size()) continue;
+                std::string slug = url.substr(at + 11);
+                while (!slug.empty() && slug.back() == '/') slug.pop_back();
+                if (util::endsWith(slug, ".git")) slug.resize(slug.size() - 4);
+                bool ok = std::count(slug.begin(), slug.end(), '/') == 1;
+                for (unsigned char c : slug) ok = ok && (std::isalnum(c) || std::string("_-./").find((char)c) != std::string::npos);
+                if (!ok) continue;
+                if (section == "[remote \"origin\"]") return slug;
+                if (first.empty()) first = slug;
+            }
+            return first;
+        }
+        if (p == p.parent_path()) break;
+    }
+    return {};
+}
+
 std::vector<ContextFile> autoLoadedFiles(const std::string& projectDir) {
     std::vector<ContextFile> out;
     if (projectDir.empty()) return out;
@@ -1533,10 +1632,25 @@ const std::vector<std::string>& brainReadCommands() {
     return v;
 }
 
+// Les mêmes, sous la forme qui vise le dépôt réglé : `git -C <dépôt>` et `gh … -R <compte/dépôt>` (rien sans GitHub).
+static std::vector<std::string> brainReadCommandsFor(const std::string& repoArg, const std::string& ghRepo) {
+    if (repoArg.empty()) return brainReadCommands();
+    std::vector<std::string> out;
+    for (std::string r : brainReadCommands()) {
+        if (util::startsWith(r, "Bash(git ")) r.insert(9, "-C " + repoArg + " ");
+        else if (util::startsWith(r, "Bash(gh ")) {
+            if (ghRepo.empty()) continue;
+            r.insert(r.size() - 3, " -R " + ghRepo);
+        }
+        out.push_back(r);
+    }
+    return out;
+}
+
 // « `git status`, `git log`, … » : la liste exacte des commandes permises, pour le prompt du cerveau.
-static std::string brainCommandList() {
+static std::string brainCommandList(const std::string& repoArg, const std::string& ghRepo) {
     std::string s;
-    for (const std::string& r : brainReadCommands()) {
+    for (const std::string& r : brainReadCommandsFor(repoArg, ghRepo)) {
         std::string c = r;
         if (util::startsWith(c, "Bash(")) c = c.substr(5);
         if (util::endsWith(c, ":*)")) c.resize(c.size() - 3);
@@ -2294,8 +2408,10 @@ void Orchestrator::tickPush(OrchestratorHost& h) {
         pubJob_->op = -1;
         pubJob_->results.push_back(std::move(res));
     }
-    const std::string dir = h.projectDir();
-    if (dir.empty()) return;
+    if (h.projectDir().empty()) return;
+    std::string error;
+    const std::string dir = gitDir(h.projectDir(), error);
+    if (!error.empty()) return publishFail(h, PublishFailure::Other, "", error);
     PublishRun run{*r, dir, *pubJob_};
     if (pubJob_->send) publishSend(h, run);
     else publishInspect(h, run);
@@ -2331,6 +2447,10 @@ void Orchestrator::publishInspect(OrchestratorHost& h, PublishRun& run) {
     auto text = [&] { return util::trim(r->output); };
 
     // Branche et sha à publier.
+    const std::string noRepo = "« " + run.dir + " » n'est pas un dépôt git : indiquez le « Dossier du dépôt » "
+                               "(Réglages › Exécution).";
+    if (!(r = run.git({"rev-parse", "--git-dir"}))) return;
+    if (!r->ok()) return publishFail(h, PublishFailure::Other, r->output, noRepo);
     if (isolated) {
         d.branch = integ.target;
         if (d.branch.empty()) {
@@ -2339,7 +2459,7 @@ void Orchestrator::publishInspect(OrchestratorHost& h, PublishRun& run) {
         }
     } else {
         if (!(r = run.git({"symbolic-ref", "--short", "-q", "HEAD"}))) return;
-        if (!r->ok()) return publishFail(h, PublishFailure::Other, r->output, "Le projet n'est sur aucune branche git : rien à publier.");
+        if (!r->ok()) return publishFail(h, PublishFailure::Other, r->output, "Le dépôt n'est sur aucune branche (HEAD détachée) : rien à publier.");
         d.branch = text();
     }
     if (!(r = run.git({"rev-parse", "--verify", "-q", "refs/heads/" + d.branch + "^{commit}"}))) return;
@@ -2620,7 +2740,10 @@ void Orchestrator::publishSend(OrchestratorHost& h, PublishRun& run) {
     p.at = h.now();
     publishNote_ = "Publication faite : « " + p.branch + " » → « " + p.remote + " » (" + p.sha.substr(0, 8) + ")." +
                    (create ? " Dépôt GitHub privé « " + p.repoName + " » créé et relié sous « origin »." : "") +
-                   " Si le dépôt a une CI, consulte-la dans quelques minutes (`gh run list -L 3`).";
+                   " Si le dépôt a une CI, consulte-la dans quelques minutes (`gh run list" +
+                   (integ.repoSetting.empty() || githubRepo(run.dir).empty() ? std::string()
+                                                                            : " -R " + githubRepo(run.dir)) +
+                   " -L 3`).";
     publishHold_ = false;
     changed = true;
     pubJob_.reset();
@@ -2852,18 +2975,24 @@ std::vector<std::string> Orchestrator::brainTools() const {
 // autre commande est refusée sans question (vérifié : `git status` passe, `cmake --version` est refusé). Sans ce
 // mode, le classifieur du mode auto aurait pu laisser passer un build. Avant : l'orchestrateur de Harvest finissait
 // « à l'aveugle », sans savoir si un commit était poussé ni si la CI était verte.
-std::vector<std::string> Orchestrator::brainAllowRules() const {
-    if (brainWritesDocs()) {
-        std::vector<std::string> r = brainReadCommands();
-        r.insert(r.end(), brainDocRules().begin(), brainDocRules().end());
-        return r;
-    }
-    if (settings.brainReadOnly) return brainReadCommands();
-    return {};
+std::vector<std::string> Orchestrator::brainAllowRules(const std::string& projectDir) const {
+    if (!settings.brainReadOnly) return {};
+    const std::string set = repoDirSetting(settings.repoDir);
+    std::vector<std::string> r =
+        set.empty() ? brainReadCommands()
+                    : brainReadCommandsFor(shellArg(set), githubRepo(joinRepoDir(projectDir, set)));
+    if (brainWritesDocs()) r.insert(r.end(), brainDocRules().begin(), brainDocRules().end());
+    return r;
 }
 
-std::vector<std::string> Orchestrator::brainDirs() const {
+std::vector<std::string> Orchestrator::brainDirs(const std::string& projectDir) const {
     std::vector<std::string> dirs;
+    // Dépôt réglé hors du dossier du projet : il faut pouvoir le lire.
+    if (const std::string set = repoDirSetting(settings.repoDir); !set.empty() && !projectDir.empty()) {
+        const std::string repo = joinRepoDir(projectDir, set);
+        const std::string rel = util::pathToUtf8(util::pathFromUtf8(repo).lexically_relative(util::pathFromUtf8(projectDir)));
+        if (rel.empty() || util::startsWith(rel, "..")) dirs.push_back(repo);
+    }
     if (settings.isolation.enabled)
         if (std::string root = integ.worktreeRoot(); !root.empty()) dirs.push_back(root);
     for (const std::string& d : settings.brainExtraDirs) {
@@ -2973,9 +3102,18 @@ std::string deniedRulesNote(const std::string& projectDir) {
 }  // namespace
 
 std::string Orchestrator::brainPrompt(const std::string& projectDir) const {
+    const std::string set = repoDirSetting(settings.repoDir);
+    const std::string repoArg = set.empty() ? std::string() : shellArg(set);
+    const std::string ghRepo = set.empty() ? std::string() : githubRepo(joinRepoDir(projectDir, set));
+    const std::string ghList = "gh run list" + (ghRepo.empty() ? std::string() : " -R " + ghRepo);
     std::string p = systemPrompt(settings.brainReadOnly, settings.allowNewAgents, settings.visualChecks, settings.projectKind,
                                  settings.agentGit, settings.isolation.enabled, settings.isolation.maxFixRounds,
-                                 brainPushes());
+                                 brainPushes(), repoArg, ghRepo);
+    if (!set.empty())
+        p += "\n\n## Dépôt git\nLe dépôt du projet est dans `" + joinRepoDir(projectDir, set) +
+             "`, pas à la racine du dossier de travail : lance git avec `git -C " + repoArg + " …`" +
+             (ghRepo.empty() ? std::string(". Aucun dépôt GitHub distant connu : `gh` ne s'applique pas ici.")
+                             : ", et `gh` avec `-R " + ghRepo + "`.");
     // Retours de l'audit d'AIDGE (176 cycles) : preuves comparables, suites sans relais, ressources matérielles,
     // modèle de l'orchestrateur par phase, produit sans traces de pilotage.
     p += "\n\n## Preuves\n"
@@ -3072,13 +3210,13 @@ std::string Orchestrator::brainPrompt(const std::string& projectDir) const {
              " (jamais forcé) ; tu apprends le résultat avec ton message suivant, sans avoir à l'attendre. Seul ce qui "
              "est enregistré dans un commit" +
              (settings.isolation.enabled ? ", vérifié et arrivé sur la branche de l'humain" : "") +
-             " part. Propose aussi un jalon intermédiaire quand sa publication est utile (CI du dépôt, `gh run list -L "
-             "3`), jamais un état cassé ni chaque commit. Ne demande jamais aux agents de pousser, et ne redemande pas "
+             " part. Propose aussi un jalon intermédiaire quand sa publication est utile (CI du dépôt, `" + ghList +
+             " -L 3`), jamais un état cassé ni chaque commit. Ne demande jamais aux agents de pousser, et ne redemande pas "
              "une publication refusée ou déjà en attente. " +
              (settings.createRemote
                   ? "S'il n'existe encore aucun dépôt distant, la première publication le crée (l'humain l'autorise) : "
                     "dépôt GitHub PRIVÉ " +
-                        (util::trim(settings.remoteName).empty() ? std::string("nommé d'après le dossier de travail")
+                        (util::trim(settings.remoteName).empty() ? std::string(set.empty() ? "nommé d'après le dossier de travail" : "nommé d'après le dossier du dépôt")
                                                                  : "« " + remoteRepoName("") + " »") +
                         ", relié sous « origin »."
                   : std::string("S'il n'y a pas de dépôt distant, ClaudeDesk te le dira : ne le redemande pas."));
@@ -3143,15 +3281,20 @@ bool Orchestrator::isBrowserAgent(const std::string& agent) const {
 
 std::string Orchestrator::systemPrompt(bool brainReadOnly, bool canCreateAgents, bool visualChecks,
                                       const std::string& projectKind, const std::string& agentGit, bool isolation,
-                                      int maxFixRounds, bool publication) {
+                                      int maxFixRounds, bool publication,
+                                      const std::string& repoArg, const std::string& ghRepo) {
     const ProjectKind kind = projectKindFromId(projectKind);
     const std::string folder = projectFolderWord(kind);
     std::string role = brainReadOnly
         ? "Tu ne réalises pas le travail toi-même : tu planifies, tu délègues, tu contrôles et tu décides de la suite. Tes outils sont en "
           "LECTURE SEULE (Read, Glob, Grep) : tu ne lances ni tests, ni build. Seules exceptions, ces commandes de "
-          "consultation (liste exacte) : @@COMMANDS@@ (`gh run view` sans --log) ; toute autre commande est refusée. Tu "
+          "consultation (liste exacte) : @@COMMANDS@@ (`gh run view` sans --log) ; toute autre commande est refusée. " +
+          (repoArg.empty() ? std::string("Tu "
           "es DÉJÀ à la racine du dépôt : lance-les telles quelles, UNE par appel — jamais enchaînées par `;` ou `&&`, "
-          "ni précédées de `cd … &&`, ni sous la forme `git -C <dossier>` : la commande entière serait refusée "
+          "ni précédées de `cd … &&`, ni sous la forme `git -C <dossier>` : la commande entière serait refusée ")
+                           : "Ton dossier de travail n'est pas le dépôt git, qui est dans `" + repoArg +
+                                 "` : lance ces commandes telles quelles, avec ce `-C`, UNE par appel — jamais enchaînées "
+                                 "par `;` ou `&&`, ni précédées de `cd … &&` : la commande entière serait refusée ") +
           "(`| head -n 5` ou `| tail -n 20` derrière passe). Pour un autre dossier, donne son chemin à la commande "
           "(`ls <dossier>`, `tail -n 20 <fichier>`) ou utilise Read / Glob. Sers-t'en pour constater toi-même "
           "l'état du dépôt (commit fait, fichiers modifiés) et de la CI, avec des sorties courtes (`-n 5`, `--oneline`, "
@@ -3399,6 +3542,11 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
               "- Abandonner une expérience : ne rien faire (la branche reste, pour mémoire) ; note le verdict et ses "
               "chiffres dans les documents de coordination.\n"
               "- Lister les expériences : `git branch --list \"exp/*\" -v`.\n";
+    if (!repoArg.empty()) {
+        for (const char* c : {"log", "status", "show", "branch --list"})
+            util::replaceAll(git, std::string("`git ") + c, "`git -C " + repoArg + " " + c);
+        if (!ghRepo.empty()) util::replaceAll(git, "`gh run list", "`gh run list -R " + ghRepo);
+    }
     util::replaceAll(p, "@@SHARED_TREE@@",
                      isolation ? ""
                                : "- Les agents partagent le même arbre de travail. Deux agents qui compilent en même temps "
@@ -3407,7 +3555,7 @@ Pourquoi : <le besoin, pourquoi aucun agent actuel ne le couvre, ce que ce nouve
                                  "`build-<agent>`, ignoré par git), ou ne fais pas compiler en parallèle.\n");
     util::replaceAll(p, "@@HUMAN_RULE@@", humanRule);
     util::replaceAll(p, "@@GIT@@", git);
-    util::replaceAll(role, "@@COMMANDS@@", brainCommandList());
+    util::replaceAll(role, "@@COMMANDS@@", brainCommandList(repoArg, ghRepo));
     util::replaceAll(p, "@@ROLE@@", role);
     util::replaceAll(p, "@@VERIFY@@", verify);
     util::replaceAll(p, "@@TEAM@@", team);
@@ -3486,9 +3634,21 @@ std::string Orchestrator::firstMessage(const std::vector<AgentInfo>& agents, con
     return m;
 }
 
+// Dépôt réglé ailleurs que le dossier du projet : l'agent doit savoir où est git.
+static std::string repoNote(const std::string& projectDir, const std::string& setting, bool isolated) {
+    if (setting.empty() || projectDir.empty()) return {};
+    const std::string repo = joinRepoDir(projectDir, setting);
+    if (isolated)
+        return "\n\n**Dépôt git** : ton dossier de travail est une copie du dépôt `" + repo +
+               "`. Le dossier du projet (`" + projectDir + "`) n'en fait pas partie : les chemins cités depuis lui sont à "
+               "rapporter à ta copie.";
+    return "\n\n**Dépôt git** : il est dans `" + repo + "`, pas à la racine du dossier de travail. Lance git avec "
+           "`git -C " + shellArg(setting) + " …`.";
+}
+
 static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browser, ProjectKind kind,
                                const std::string& agentGit, const std::string& isolationBranch = {},
-                               bool backgroundJobs = false, bool cleanProduct = false) {
+                               bool backgroundJobs = false, bool cleanProduct = false, const std::string& repoNote = {}) {
     const bool isolated = !isolationBranch.empty();
     const bool commits = !isolated && (agentGit == "commit" || agentGit == "push");
     const bool push = !isolated && agentGit == "push";
@@ -3535,7 +3695,7 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                          "échantillon), puis donne dans **Reste** la commande exacte, son dossier et sa durée estimée : "
                          "l'orchestrateur la fera tourner en tâche de fond, sans t'immobiliser."
                        : std::string();
-    return "[Tâche de l'orchestrateur — cycle " + std::to_string(t.cycle) + "]\n\n" + t.task + reserved +
+    return "[Tâche de l'orchestrateur — cycle " + std::to_string(t.cycle) + "]\n\n" + t.task + reserved + repoNote +
            "\n\n---\nTravaille en autonomie jusqu'au bout de cette tâche (pas de question à l'humain sauf décision "
            "irréversible ; " +
            std::string(isolated ? "ni commit, ni push, ni envoi). Tu travailles dans ton propre worktree git (ton dossier de "
@@ -4077,6 +4237,46 @@ void Orchestrator::pauseFrom(OrchState from, const std::string& reason, Orchestr
     addLog(h, "Pause : " + reason, true);
 }
 
+std::string Orchestrator::gitDir(const std::string& projectDir, std::string& error) const {
+    return resolveRepoDir(projectDir, integ.repoSetting, error);
+}
+
+// Dossier du dépôt changé : l'état git connu (intégrateur, publication) appartient à l'ancien. Tant que des agents
+// travaillent dans leurs copies, on reste sur l'ancien et aucune nouvelle tâche isolée ne part.
+void Orchestrator::syncRepoDir(OrchestratorHost& h) {
+    const std::string wanted = repoDirSetting(settings.repoDir);
+    if (wanted == integ.repoSetting) {
+        repoSwitchNoted_ = false;
+        return;
+    }
+    bool busy = !integ.idle() || !integ.queue.empty() || (pubJob_ && pubJob_->send);
+    for (auto& t : tasks) busy = busy || (t.isolated && t.sent && !t.done);
+    if (busy) {
+        if (!repoSwitchNoted_)
+            addLog(&h, "Dossier du dépôt modifié : il s'appliquera quand les agents et l'envoi en cours auront fini.", true);
+        repoSwitchNoted_ = true;
+        return;
+    }
+    publishCancel(h);
+    publish_ = {};
+    publishNote_.clear();
+    publishHold_ = false;
+    isolationPaused_ = false;
+    repoSwitchNoted_ = false;
+    integ.switchRepo(wanted);
+    changed = true;
+    addLog(&h, "Dossier du dépôt : " + (wanted.empty() ? std::string("le dossier du projet") : "« " + wanted + " »") + ".");
+}
+
+void Orchestrator::beginIntegrator(OrchestratorHost& h) {
+    std::string error;
+    const std::string dir = gitDir(h.projectDir(), error);
+    if (error.empty()) return integ.begin(dir);
+    integ.repo = Integrator::Repo::Error;
+    integ.repoError = error;
+    addLog(&h, "Isolation des agents impossible : " + error, true);
+}
+
 bool Orchestrator::start(OrchestratorHost& h) {
     if (!settings.hasRunObjective()) {
         addLog(&h, "Indiquez d'abord l'objectif de l'orchestration.", true);
@@ -4100,7 +4300,8 @@ bool Orchestrator::start(OrchestratorHost& h) {
         } else {
             integ.settings = settings.isolation;
     integ.settings.neutralCommits = settings.cleanProduct;
-            integ.begin(h.projectDir());
+            syncRepoDir(h);
+            beginIntegrator(h);
         }
     }
     if (settings.localModes.mode == EconomyMode::UltraLow) {
@@ -4143,7 +4344,7 @@ bool Orchestrator::start(OrchestratorHost& h) {
     subscription = resolveSubscription(settings, h.isSubscription());
     lastFiveHour_ = h.utilization("five_hour");
     if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
-    std::string id = h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(), brainDirs());
+    std::string id = h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(h.projectDir()), brainDirs(h.projectDir()));
     if (id.empty()) {
         addLog(&h, "Impossible d'ouvrir la conversation de l'orchestrateur.", true);
         return false;
@@ -4186,7 +4387,7 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& msg) {
     // pendant une pause), il repart d'une conversation neuve — le message attend la fin du récap (voir tick).
     // Réglages du cerveau (prompt, outils en lecture seule) tenus à jour : sans effet s'ils n'ont pas changé.
     if (!brainConvId.empty() && h.ensureOpen(brainConvId))
-        h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(), brainDirs());
+        h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(h.projectDir()), brainDirs(h.projectDir()));
     ParticipantStatus st = h.status(brainConvId);
     if (!st.busy) {
         std::string why = rotationReasonFor(st, brainConvId, h.now(), opt.model, opt.effort);
@@ -4550,7 +4751,7 @@ void Orchestrator::resume(OrchestratorHost& h) {
     // Conversation du cerveau perdue (identifiant vide ou fichier disparu) : une neuve prend la suite, avec le rappel de
     // l'objectif et l'état des tâches. Sans cela chaque « Reprendre » retombait aussitôt en pause.
     if (brainConvId.empty() || !h.ensureOpen(brainConvId)) {
-        if (std::string id = h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(), brainDirs()); !id.empty()) {
+        if (std::string id = h.openBrain(brainConvId, brainPrompt(h.projectDir()), brainTools(), brainAllowRules(h.projectDir()), brainDirs(h.projectDir())); !id.empty()) {
             brainConvId = id;
             brainRefresh_ = true;
             brainRotating_ = false;
@@ -4763,6 +4964,7 @@ void Orchestrator::tick(OrchestratorHost& h) {
     }
     commonCeiling_ = h.commonCeiling("five_hour");
     collectStopped(h);
+    syncRepoDir(h);
     if (state != OrchState::Idle) tickIsolation(h);
     tickPush(h);
     tickJobs(h);
@@ -5704,6 +5906,12 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         }
         std::string cwd;
         if (iso && !t.mission) {  // super agent : pas de worktree, il lit le dépôt principal
+            if (const AgentLane* l = integ.findLane(t.agent);
+                integ.repoSetting != repoDirSetting(settings.repoDir) &&
+                !(l && (l->stage == AgentStage::Preparing || l->stage == AgentStage::Ready))) {
+                t.waitReason = "attend la fin des agents pour changer de dossier du dépôt";
+                continue;
+            }
             if (!integ.ready()) {
                 t.waitReason = integ.repo == Integrator::Repo::Error ? "isolation impossible : " + integ.repoError
                                                                        : "vérifie le dépôt git (isolation)";
@@ -5813,7 +6021,8 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             msg = taskMessage(t, settings.visualChecks, browser, projectKindFromId(settings.projectKind),
                               settings.agentGit,
                               iso ? (t.branch.empty() ? integ.lane(t.agent).branch : t.branch) : std::string(),
-                              settings.backgroundJobs, settings.cleanProduct);
+                              settings.backgroundJobs, settings.cleanProduct,
+                              repoNote(h.projectDir(), integ.repoSetting, !cwd.empty()));
         }
         if (iso && !t.branch.empty())  // (jamais pour une mission : branche retirée à la délégation)
             msg += "\n\n**Branche d'expérience** : cette tâche travaille sur `" + t.branch +
@@ -5840,7 +6049,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         if (t.mission) {
             t.model = model;  // (superSendOptions lit le modèle de la mission)
             t.effort = effort;
-            opt = superSendOptions(t);
+            opt = superSendOptions(t, h.projectDir());
         }
         if (!sendTo(h, id, msg, opt)) {
             t.done = t.failed = true;
@@ -6082,7 +6291,7 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
     if (!runner) return;
     integ.settings = settings.isolation;
     integ.settings.neutralCommits = settings.cleanProduct;
-    if (integ.repo == Integrator::Repo::Unknown) integ.begin(h.projectDir());
+    if (integ.repo == Integrator::Repo::Unknown) beginIntegrator(h);
     integ.tick(*runner, h.now(), [&h] {
         if (h.verifySlot()) return std::string();
         std::string why = h.verifyReason();
@@ -7116,6 +7325,7 @@ json Orchestrator::toJson() const {
               {"publish", s.publish},
               {"createRemote", s.createRemote},
               {"remoteName", s.remoteName},
+              {"repoDir", s.repoDir},
               {"workerMode", s.workerMode},
               {"agentApprovals", s.agentApprovals},
               {"brainMode", s.brainMode},
@@ -7275,6 +7485,7 @@ void Orchestrator::fromJson(const json& j) {
     st.agentGit = s.value("agentGit", st.agentGit);
     st.createRemote = s.value("createRemote", st.createRemote);
     st.remoteName = s.value("remoteName", st.remoteName);
+    st.repoDir = repoDirSetting(s.value("repoDir", st.repoDir));
     st.workerMode = s.value("workerMode", st.workerMode);
     st.agentApprovals = s.value("agentApprovals", st.agentApprovals);
     // Version 5 : « tout accepter » par défaut. L'ancien défaut (« edits », ou rien) suit ; « ask », choix explicite,

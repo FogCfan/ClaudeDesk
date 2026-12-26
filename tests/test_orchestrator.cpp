@@ -3944,7 +3944,7 @@ TEST_CASE("orchestrateur : commandes de consultation listées, worktrees lisible
     CHECK(h.brainDirs.empty());  // sans isolation, rien de plus
     o.settings.isolation.enabled = true;
     o.integ.repoDir = "C:/Dev/Projet";
-    CHECK(o.brainDirs() == std::vector<std::string>{"C:/Dev/Projet.agents"});
+    CHECK(o.brainDirs("") == std::vector<std::string>{"C:/Dev/Projet.agents"});
     CHECK(o.brainPrompt("").find("`_captures/`") != std::string::npos);
 }
 
@@ -5188,4 +5188,129 @@ TEST_CASE("tâche de fond : encadré de la discussion, toutes les écritures") {
     auto segs = splitDirectiveSegments("@@TACHE_DE_FOND\nmake\n@@FIN");
     REQUIRE(segs.size() == 1);
     CHECK(parseJobBlock(segs[0].header, segs[0].body).agent.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Dossier du dépôt réglé : projet ouvert sur un dossier parent non versionné
+// ---------------------------------------------------------------------------
+
+TEST_CASE("dossier du dépôt : résolution, chemin introuvable, enregistrement") {
+    PubRepo repo("resolution", false);
+    const std::string parent = repo.root.generic_string();
+    std::string error;
+    CHECK(resolveRepoDir(parent, "", error) == parent);
+    CHECK(resolveRepoDir(parent, "projet/", error) == repo.work.generic_string());
+    CHECK(resolveRepoDir(parent, repo.work.string(), error) == repo.work.generic_string());
+    CHECK(error.empty());
+    CHECK(resolveRepoDir(parent, "absent", error).empty());
+    CHECK(error.find("introuvable") != std::string::npos);
+    CHECK(error.find("absent") != std::string::npos);
+    CHECK_FALSE(insideGitRepo(parent));
+    CHECK(insideGitRepo(repo.work.string()));
+    CHECK(repoSubfolders(parent) == std::vector<std::string>{"projet"});
+
+    Orchestrator o;
+    o.settings.repoDir = "projet";
+    Orchestrator back;
+    back.fromJson(o.toJson());
+    CHECK(back.settings.repoDir == "projet");
+
+    // L'état de chaque dépôt est mis de côté, pas effacé, et survit à l'enregistrement.
+    o.integ.target = "main";
+    o.integ.verifiedHead = "abc";
+    o.integ.switchRepo("projet");
+    CHECK(o.integ.target.empty());
+    back.integ.fromJson(o.integ.toJson());
+    CHECK(back.integ.repoSetting == "projet");
+    back.integ.switchRepo("");
+    CHECK(back.integ.target == "main");
+    CHECK(back.integ.verifiedHead == "abc");
+}
+
+TEST_CASE("dossier du dépôt : consignes inchangées s'il est vide, commandes en « git -C » sinon") {
+    PubRepo repo("consignes", false);
+    repo.git({"remote", "add", "origin", "git@github.com:compte/produit.git"});
+    const std::string parent = repo.root.generic_string();
+    Orchestrator o;
+    o.settings.isolation.enabled = true;
+    const std::string plain = o.brainPrompt(parent);
+    CHECK(plain.find("## Dépôt git") == std::string::npos);
+    CHECK(plain.find("ni sous la forme `git -C <dossier>`") != std::string::npos);
+    CHECK(plain.find("Tu es DÉJÀ à la racine du dépôt") != std::string::npos);
+    CHECK(o.brainAllowRules(parent).front() == "Bash(git status:*)");
+
+    o.settings.repoDir = "projet";
+    const std::string set = o.brainPrompt(parent);
+    CHECK(set == o.brainPrompt(parent));  // stable d'un message à l'autre
+    CHECK(set.find("`git -C projet status`") != std::string::npos);
+    CHECK(set.find("`git -C projet log --oneline -n 5 orch/integration`") != std::string::npos);
+    CHECK(set.find("`gh run list -R compte/produit`") != std::string::npos);
+    CHECK(set.find("Tu es DÉJÀ") == std::string::npos);
+    const std::vector<std::string> rules = o.brainAllowRules(parent);
+    CHECK(rules.front() == "Bash(git -C projet status:*)");
+    for (const std::string& r : rules) {
+        if (r.rfind("Bash(git", 0) == 0) CHECK(r.rfind("Bash(git -C projet ", 0) == 0);
+        if (r.rfind("Bash(gh", 0) == 0) CHECK(r.find(" -R compte/produit:*)") != std::string::npos);
+    }
+    CHECK(rules.size() == 14);
+    CHECK(o.brainDirs(parent).empty());  // dépôt sous le projet : déjà lisible
+    o.settings.repoDir = "Mon dépôt";
+    CHECK(o.brainAllowRules(parent).front() == "Bash(git -C \"Mon dépôt\" status:*)");
+}
+
+TEST_CASE("dossier du dépôt : isolation et publication depuis un dossier parent non versionné") {
+    PubRepo repo("parent");
+    const std::string before = repo.remoteHead();
+    FakeHost h;
+    h.git = &repo.runner;
+    h.projDir = repo.root.generic_string();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.repoDir = "projet";
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle | modele=haiku\nfaire A\n@@FIN");
+    REQUIRE(spin(o, h, [&] { return h.convs["conv:01 Modèle"].received.size() == 1; }));
+    CHECK(o.integ.ready());
+    CHECK(h.lastAgentCwd.find("projet.agents/01-modele") != std::string::npos);
+    CHECK(h.convs["conv:01 Modèle"].received[0].find("copie du dépôt") != std::string::npos);
+
+    // Un changement de réglage attend la fin de l'agent.
+    o.settings.repoDir = "autre";
+    o.tick(h);
+    CHECK(o.integ.repoSetting == "projet");
+    o.settings.repoDir = "projet";
+
+    util::writeFileAtomic(util::pathFromUtf8(h.lastAgentCwd) / "zones.txt", "zones\n");
+    h.answer("conv:01 Modèle", "**Fait** : zones");
+    REQUIRE(spin(o, h, [&] { return fs::exists(repo.work / "zones.txt") && h.convs["brain"].received.size() == 2; }));
+    h.answer("brain", "@@POUSSER\nLes zones\n@@FIN");
+    o.tick(h);
+    REQUIRE(settle(o, h));
+    INFO(o.publishRequest().message);
+    CHECK(o.publishRequest().state == PublishState::Pending);
+    REQUIRE(o.publishAccept(h));
+    REQUIRE(settle(o, h));
+    CHECK(o.publishRequest().state == PublishState::Published);
+    CHECK(repo.remoteHead() != before);
+    CHECK(repo.remoteHead() == repo.git({"rev-parse", "main"}));
+}
+
+TEST_CASE("dossier du dépôt : introuvable ou non versionné, l'erreur dit où le régler") {
+    PubRepo repo("erreur");
+    for (const char* setting : {"absent", ""}) {
+        FakeHost h;
+        h.git = &repo.runner;
+        h.projDir = repo.root.generic_string();
+        Orchestrator o;
+        o.settings.objective = "x";
+        o.settings.repoDir = setting;
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@POUSSER\nx\n@@FIN");
+        o.tick(h);
+        REQUIRE(settle(o, h));
+        CHECK(o.publishRequest().state == PublishState::Failed);
+        CHECK(o.publishRequest().message.find("Dossier du dépôt") != std::string::npos);
+    }
 }

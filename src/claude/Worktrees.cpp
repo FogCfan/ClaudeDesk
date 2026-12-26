@@ -534,7 +534,7 @@ void Integrator::runRepo(Op& op, const CommandResult* r) {
         switch (op.step) {
             case 0:
                 if (!r) return startGit(op, projectDir, {"rev-parse", "--show-toplevel"});
-                if (!r->ok()) return fail("« " + projectDir + " » n'est pas dans un dépôt git");
+                if (!r->ok()) return fail("« " + projectDir + " » n'est pas dans un dépôt git (réglage « Dossier du dépôt », Réglages › Exécution)");
                 repoDir = util::trim(r->output);
                 op.step = 1, r = nullptr;
                 continue;
@@ -1205,6 +1205,43 @@ void Integrator::runTarget(Op& op, const CommandResult* r) {
 // ---------------------------------------------------------------------------------------------------------------
 
 json Integrator::toJson() const {
+    json j = stateJson();
+    if (!repoSetting.empty()) j["repoSetting"] = repoSetting;
+    if (!parked_.empty()) j["parked"] = parked_;
+    return j;
+}
+
+void Integrator::fromJson(const json& j) {
+    if (!j.is_object()) return;
+    repoSetting = j.value("repoSetting", "");
+    parked_ = j.contains("parked") && j["parked"].is_object() ? j["parked"] : json::object();
+    loadState(j);
+}
+
+void Integrator::switchRepo(const std::string& setting) {
+    if (setting == repoSetting) return;
+    parked_[repoSetting] = stateJson();
+    repoSetting = setting;
+    target.clear();
+    verifiedHead.clear();
+    lanes.clear();
+    queue.clear();
+    projectDir.clear();
+    repoDir.clear();
+    commonDir_.clear();
+    targetNote.clear();
+    targetBlocked = false;
+    pendingForTarget = 0;
+    lastTargetCheck = 0;
+    repoError.clear();
+    repo = Repo::Unknown;
+    if (parked_.contains(setting)) {
+        loadState(parked_[setting]);
+        parked_.erase(setting);
+    }
+}
+
+json Integrator::stateJson() const {
     json jl = json::object();
     for (auto& [name, l] : lanes)
         jl[name] = {{"stage", agentStageId(l.stage)}, {"since", l.since},     {"title", l.title},
@@ -1217,7 +1254,7 @@ json Integrator::toJson() const {
     return {{"target", target}, {"verifiedHead", verifiedHead}, {"lanes", jl}, {"queue", q}};
 }
 
-void Integrator::fromJson(const json& j) {
+void Integrator::loadState(const json& j) {
     if (!j.is_object()) return;
     target = j.value("target", target);
     verifiedHead = j.value("verifiedHead", verifiedHead);

@@ -101,6 +101,11 @@ public:
     std::string target;             // branche de l'humain (détectée au départ)
     std::string integBranch = "orch/integration";
     std::string gitExe = "git";
+    // Réglage « Dossier du dépôt » auquel appartient l'état ci-dessous (cible, tête vérifiée, copies) ; "" = le projet.
+    std::string repoSetting;
+    // Passe à un autre dépôt : l'état courant est mis de côté (retrouvé si on y revient). Rien n'est supprimé sur disque.
+    // À n'appeler qu'au repos (aucune opération, file vide).
+    void switchRepo(const std::string& setting);
     enum class Repo { Unknown, Checking, Ready, Error };
     Repo repo = Repo::Unknown;
     std::string repoError;
@@ -171,6 +176,9 @@ private:
         bool done = false;
     };
     std::vector<std::unique_ptr<Op>> ops_;
+    nlohmann::json parked_ = nlohmann::json::object();  // état des autres dépôts, par réglage
+    nlohmann::json stateJson() const;
+    void loadState(const nlohmann::json& j);
     bool gitBusy_ = false;
     int64_t now_ = 0;
     CommandRunner* runner_ = nullptr;

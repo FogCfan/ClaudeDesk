@@ -228,6 +228,13 @@ const std::vector<Entry>& entries() {
          "Orchestrateur en lecture seule : toujours « Ne pas demander » (seules ses commandes de\n"
          "consultation passent).",
          ""},
+        {"repoDir", Group::Exec, Sub::Git, "Dossier du dépôt",
+         "Le dépôt git du projet, quand ce n'est pas le dossier de travail lui-même (projet ouvert sur un\n"
+         "dossier parent). Chemin relatif au dossier du projet, ou absolu. Isolation, publication et\n"
+         "commandes git passent par ce dossier ; le reste (_fond/, .claudedesk/) reste dans le projet.\n"
+         "Un changement attend que les agents au travail aient fini.\n\n"
+         "Défaut : vide, le dossier du projet.",
+         ""},
         {"agentGit", Group::Exec, Sub::Git, "Git des agents",
          "Ce que les agents peuvent faire de leur propre travail dans ce projet. Les consignes de\n"
          "l'orchestrateur et celles de chaque tâche suivent ce réglage : jamais de contradiction\n"
@@ -595,6 +602,7 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
             add(s.brainMode != d.brainMode && !s.brainReadOnly, "orchestrateur : " + modeName(s.brainMode));
             break;
         case Sub::Git:
+            add(s.repoDir != d.repoDir, "dépôt : " + s.repoDir);
             add(s.agentGit != d.agentGit, s.agentGit == "push"     ? "agents : commit + push"
                                           : s.agentGit == "commit" ? "agents : commit"
                                                                    : "agents : ni commit ni push");

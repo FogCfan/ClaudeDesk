@@ -527,6 +527,7 @@ private:
     void drawOrchestratorStalledNote();
     void drawCycleCounter();  // « cycle 18 / 20 », en alerte au dernier cycle
     void drawOrchestratorSettings();
+    void drawRepoDirField(claude::OrchRun& run);
     // Modes d'économie (LocalModesPanel.cpp) : choix du mode, carte « Pilotage », réglages ; bilan de l'orchestration.
     void drawLocalModesChoice(bool settingsLink = true);
     void drawPilotage();
@@ -1223,6 +1224,11 @@ private:
         double rotateSince = -1;              // début du récap de rotation observé (-1 : aucun)
         double brainSwitchedAt = -1;          // moment de la dernière bascule vue (mise en évidence)
         bool showPrevRecap = false;           // récap de la conversation précédente déplié
+        // Champ « Dossier du dépôt » : saisie en cours (appliquée à la sortie du champ) et état du disque en cache.
+        std::string repoEdit, repoError, repoCheckedFor;
+        std::vector<std::string> repoCandidates;  // sous-dossiers avec .git, si le projet n'est pas dans un dépôt
+        double repoCheckedAt = -10;
+        bool repoEditing = false, repoMissingRepo = false;
     };
     std::map<std::string, OrchUiState> orchUi_;
     OrchUiState& orchUi() { return orchUi_[orchProject_]; }  // de celle affichée
