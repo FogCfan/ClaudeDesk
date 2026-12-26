@@ -5095,6 +5095,15 @@ TEST_CASE("preuve : toute la rubrique compte, pas seulement la ligne qui suit") 
     CHECK_FALSE(reportHasProof("**Fait** : x\n## Non vérifié\n- `ctest` non lancé"));
     CHECK_FALSE(reportHasProof("**Fait** : x\n**Ce qui n'est pas vérifié** : la release"));
     CHECK_FALSE(reportHasProof("**Fait** : x\n**Tests** :\n\n**Fichiers** : a.cpp"));
+    // Une ligne « Libellé : x » sans gras ne ferme la rubrique que si c'est une rubrique habituelle.
+    CHECK(reportHasProof("**Fait** : x\n**Vérifié** :\nRésultat : 502/502, 0 échec"));
+    CHECK(reportHasProof("**Fait** : x\n**Vérifié** :\ncmake --build build/mac-debug : 0 avertissement"));
+    // Un sous-titre plus profond que la rubrique ouverte ne la ferme pas.
+    CHECK(reportHasProof("**Fait** : x\n## Vérifié\n### Commandes\nctest --preset mac-debug → 502/502"));
+    // Rubrique vide suivie d'une autre rubrique : toujours sans preuve.
+    CHECK_FALSE(reportHasProof("**Fait** : x\nVérifié :\nReste : 3 tests à écrire"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n**Vérifié** :\n**Fichiers** : src/a.cpp"));
+    CHECK_FALSE(reportHasProof("**Fait** : x\n## Vérifié\n## Fichiers\nsrc/a.cpp"));
 }
 
 TEST_CASE("nom de fichier : accents français translittérés, forme composée ou décomposée") {

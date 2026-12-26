@@ -1012,8 +1012,22 @@ namespace {
 struct RubricLine {
     bool isRubric = false;
     bool heading = false;  // titre qui ferme la rubrique précédente (une puce ne ferme rien)
+    int level = 0;         // nombre de « # » d'un titre Markdown (0 = pas un titre #)
     std::string label, rest;
 };
+
+// Rubriques habituelles des comptes rendus (celles demandées aux agents, et leurs variantes). Une ligne « Libellé : x »
+// sans gras ni « # » ne ferme une rubrique que si elle en est une : « Résultat : 502/502 » reste dans le contenu.
+bool knownRubric(const std::string& label) {
+    const std::string k = util::toLower(util::foldAccents(util::trim(label)));
+    static const char* const known[] = {"commit", "message de commit", "fait", "verifie", "preuve", "commandes lancees",
+                                        "tests", "resultats des tests", "verification", "fichiers", "reste",
+                                        "reste / bloquant", "bloquant", "limites", "besoins", "non verifie",
+                                        "ce qui n'est pas verifie", "decisions"};
+    for (const char* p : known)
+        if (k == p) return true;
+    return false;
+}
 
 RubricLine parseRubricLine(const std::string& raw) {
     RubricLine r;
@@ -1021,7 +1035,10 @@ RubricLine parseRubricLine(const std::string& raw) {
     if (s.empty()) return r;
     if (s[0] == '#') {
         size_t k = 0;
-        while (k < s.size() && (s[k] == '#' || s[k] == ' ')) ++k;
+        while (k < s.size() && (s[k] == '#' || s[k] == ' ')) {
+            if (s[k] == '#') ++r.level;
+            ++k;
+        }
         r.label = util::trim(s.substr(k));
         while (!r.label.empty() && (r.label.back() == ':' || r.label.back() == '*')) r.label.pop_back();
         r.label = util::trim(r.label);
@@ -1057,7 +1074,7 @@ RubricLine parseRubricLine(const std::string& raw) {
     r.label = label;
     r.rest = s.substr(colon + 1);
     r.isRubric = true;
-    r.heading = !bullet;
+    r.heading = !bullet && knownRubric(label);
     return r;
 }
 
@@ -1096,9 +1113,12 @@ bool reportHasProof(const std::string& report) {
         const RubricLine r = parseRubricLine(lines[i]);
         if (!r.isRubric || !proofLabel(r.label)) continue;
         // Toute la rubrique : le reste de la ligne, puis les lignes suivantes jusqu'au titre suivant (vides comprises).
+        // Un titre « # » ne ferme que s'il est de même niveau ou plus haut que le sien ; un titre en gras, non.
+        const int openLevel = r.level > 0 ? r.level : 99;
         std::string body = r.rest;
         for (size_t j = i + 1; j < lines.size(); ++j) {
-            if (parseRubricLine(lines[j]).heading) break;
+            const RubricLine next = parseRubricLine(lines[j]);
+            if (next.heading && (next.level == 0 || next.level <= openLevel)) break;
             body += "\n" + lines[j];
         }
         if (bodyIsProof(body)) return true;
