@@ -351,7 +351,7 @@ règles et dossiers (`mergeBrainDirs`) : un écart relance la session et réécr
 
 ### Lecture hors du projet (`@@ACCES`, `AccessRequests.{h,cpp}`)
 `@@ACCES <chemin absolu>` / raison / `@@FIN`, plusieurs blocs par réponse. `AccessBook` (`Orchestrator::access`, clé
-`access` d'`orchestrator.json`) résout liens et `..` (`canonical`) avant d'afficher et d'accorder, et re-vérifie au clic.
+`access` d'`orchestrator.json`) résout liens et `..` (`canonical` ; Windows : `GetFinalPathNameByHandleW`, et à défaut tout lien est refusé) avant d'afficher et d'accorder, et re-vérifie au clic.
 Chemin relatif, inexistant, déjà lisible ou déjà refusé : réponse directe au cerveau, sans rien demander. Jamais
 d'accord automatique. Carte commune `ui/AccessCard.cpp` (page Orchestrateur, tableau de bord, « À vous », mode simplifié).
 - **Dossier** accordé : `brainDirs()` → `--add-dir`. **Fichier seul** : règle `Read(//chemin)` dans `brainAllowRules()`
@@ -363,7 +363,9 @@ d'accord automatique. Carte commune `ui/AccessCard.cpp` (page Orchestrateur, tab
   « toujours » reste, retirable dans Réglages › « Dossiers qu'il peut lire en plus du projet ».
 - ⚠ `AccessBook::issued` garde tout ce qui a été donné au CLI : l'hôte le retire de la conversation du cerveau quand
   l'accord tombe (`syncAccess`, `openBrain`). Si le cerveau n'est pas en lecture seule, des règles `Edit(//…)` en
-  interdit empêchent d'écrire dans ce qui est ouvert.
+  interdit empêchent d'écrire dans ce qui est ouvert. Elles n'arrêtent pas un script : une commande Bash ou PowerShell du
+  cerveau qui cite un chemin accordé (`commandCitesGrant`) n'est donc pas acceptée d'office. ⚠ Repérage sur le texte de
+  la commande, pas un verrou : la carte ne promet rien de plus.
 - Les agents au travail et les délégations continuent. Les réponses partent groupées, en tête du prochain message
   (`sendBrain`), dès que plus aucune demande n'attend ; rien d'autre à faire : « Attend votre accord de lecture ».
   ⚠ Une réponse **d'office** (chemin introuvable, déjà lisible ou refusé) ne réveille pas le cerveau tant qu'un compte

@@ -55,6 +55,10 @@ struct AccessBook {
     std::vector<std::string> dirs() const;       // dossiers accordés
     std::vector<std::string> readRules() const;  // un fichier accordé = une règle
     std::vector<std::string> denyEditRules() const;  // si l'orchestrateur peut écrire : jamais dans ce qui est accordé
+    // Commande Bash ou PowerShell qui cite un chemin accordé : les règles « Edit » n'arrêtent pas un script, elle ne doit
+    // pas être acceptée d'office. Repère le texte de la commande seulement : ce n'est pas un verrou.
+    bool commandCitesGrant(const std::string& tool, const nlohmann::json& input, const std::string& cwd,
+                           const std::string& home) const;
     bool wasIssued(const std::string& s) const;
     void noteIssued(const std::vector<std::string>& values);
     std::string takeReplies();  // message pour l'orchestrateur, vide s'il n'y a rien à dire

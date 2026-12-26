@@ -6,6 +6,7 @@
 
 #include "app/DashModel.h"
 #include "app/DashSaved.h"
+#include "claude/Orchestrator.h"
 
 using claude::OrchState;
 using nlohmann::json;
@@ -42,6 +43,19 @@ void check(const json& j) {
 void write(const fs::path& p, const std::string& text) { std::ofstream(p, std::ios::binary) << text; }
 
 }  // namespace
+
+TEST_CASE("tableau de bord : une pause reste visible quand une lecture est demandée") {
+    claude::Orchestrator o;
+    o.state = OrchState::Paused;
+    REQUIRE(o.access.request({"/etc/hosts", "x"}, {}, "/nulle"));
+    CHECK_FALSE(o.awaitsAccess());
+    CHECK(app::dashSaved(app::dashRecord(o), 0).state == claude::orchStateLabel(OrchState::Paused));
+    json j = saved("paused");
+    j["access"] = o.access.toJson();
+    CHECK(app::dashSaved(app::dashRecord(j), 0).state == claude::orchStateLabel(OrchState::Paused));
+    o.state = OrchState::Working;  // plus rien d'autre en cours : la demande est bien ce qu'on attend
+    CHECK(app::dashSaved(app::dashRecord(o), 0).waiting);
+}
 
 TEST_CASE("tableau de bord : mêmes valeurs qu'un chargement complet") {
     for (const char* state : {"idle", "thinking", "working", "waitingHuman", "paused", "usagePause", "finished", "inconnu"})

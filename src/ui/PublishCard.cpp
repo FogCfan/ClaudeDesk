@@ -33,7 +33,14 @@ bool ghInstalled() {
     constexpr char sep = ':';
     const char* exe = "gh";
 #endif
-    if (const char* path = std::getenv("PATH"))
+#ifdef _WIN32
+    const wchar_t* wide = _wgetenv(L"PATH");  // getenv rendrait la page de code locale, pas l'UTF-8
+    const std::string utf8 = wide ? util::narrow(wide) : std::string();
+    const char* path = wide ? utf8.c_str() : nullptr;
+#else
+    const char* path = std::getenv("PATH");
+#endif
+    if (path)
         for (const auto& dir : util::split(path, sep))
             if (!dir.empty() && std::filesystem::is_regular_file(util::pathFromUtf8(dir) / exe, ec)) return true;
     return false;

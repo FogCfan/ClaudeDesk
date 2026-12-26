@@ -44,9 +44,6 @@ DashRecord dashRecord(const nlohmann::json& j) {
     }
     if (r.state == OrchState::Thinking || r.state == OrchState::Working || (r.state == OrchState::UsagePause && !brainPause))
         r.state = OrchState::Paused;
-    // Une lecture à autoriser attend aussi une réponse.
-    for (const auto& x : j.value("access", nlohmann::json::object()).value("entries", nlohmann::json::array()))
-        if (x.value("state", std::string()) == "pending") r.state = OrchState::WaitingHuman;
 
     const auto log = j.find("log");
     if (log != j.end())
@@ -56,7 +53,7 @@ DashRecord dashRecord(const nlohmann::json& j) {
 
 DashRecord dashRecord(const claude::Orchestrator& o) {
     DashRecord r;
-    r.state = o.access.hasPending() ? OrchState::WaitingHuman : o.state;
+    r.state = o.awaitsAccess() ? OrchState::WaitingHuman : o.state;
     r.cycle = o.cycle;
     r.maxCycles = o.settings.maxCycles;
     for (auto& e : o.log) addEvent(r, e.time, e.text);

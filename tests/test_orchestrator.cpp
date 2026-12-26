@@ -6328,6 +6328,47 @@ TEST_CASE("accès en lecture : un fichier seul n'ouvre que lui, un dossier passe
     CHECK(fileRuleExpressible("/tmp/mes rapports (mars)/a.md"));
 }
 
+TEST_CASE("accès en lecture : une commande qui cite un chemin accordé demande l'utilisateur") {
+    AccessDirs f;
+    AccessBook b;
+    const std::string cwd = f.str(f.project), home = f.str(f.base), dir = f.str(f.outside / "annexes"),
+                      file = f.str(f.outside / "rapport.md");
+    auto cites = [&](const std::string& command, const char* tool = "Bash") {
+        return b.commandCitesGrant(tool, {{"command", command}}, cwd, home);
+    };
+    REQUIRE(b.request({dir, ""}, {}, ""));
+    REQUIRE(b.request({file, ""}, {}, ""));
+    CHECK_FALSE(cites("python3 w.py \"" + dir + "/d.txt\""));  // rien d'accordé
+    REQUIRE(b.decide(1, AccessState::Objective));
+    REQUIRE(b.decide(2, AccessState::Always));
+    CHECK(cites("python3 w.py \"" + dir + "/d.txt\""));
+    CHECK(cites("python3 w.py '" + file + "'", "PowerShell"));
+    CHECK(cites("python3 w.py ~/'dehors (rapports)'/rapport.md"));
+    CHECK(cites("python3 w.py \"$HOME/dehors (rapports)/rapport.md\""));
+    CHECK(cites("python3 w.py \"../dehors (rapports)/annexes\""));
+#ifndef _WIN32
+    CHECK(cites("python3 w.py " + f.str(f.base) + "/dehors\\ \\(rapports\\)/rapport.md"));
+#endif
+    CHECK_FALSE(cites("python3 w.py src/a.cpp"));
+    CHECK_FALSE(cites("cat \"" + f.str(f.outside / "voisin.md") + "\""));  // seul l'autre fichier est accordé
+    CHECK_FALSE(cites("python3 w.py \"" + dir + "\"", "Read"));           // les lectures ne sont pas concernées
+    CHECK_FALSE(b.commandCitesGrant("Bash", nlohmann::json::object(), cwd, home));
+}
+
+TEST_CASE("accès en lecture : un lien de dossier montre sa cible, et son remplacement retire l'accord") {
+    AccessDirs f;
+    std::filesystem::create_directories(f.base / "prive");
+    REQUIRE(util::linkDirectory(f.outside / "annexes", f.base / "raccourci"));
+    AccessBook b;
+    REQUIRE(b.request({f.str(f.base / "raccourci"), ""}, {}, ""));
+    CHECK(b.entries.back().path == f.str(f.outside / "annexes"));
+    REQUIRE(b.decide(b.entries.back().id, AccessState::Always));
+    std::filesystem::remove(f.outside / "annexes");
+    REQUIRE(util::linkDirectory(f.base / "prive", f.outside / "annexes"));
+    CHECK(b.dirs().empty());
+    CHECK(b.takeReplies().find("accord est retiré") != std::string::npos);
+}
+
 TEST_CASE("accès en lecture : emplacements sensibles signalés") {
     AccessDirs f;
     const std::string home = f.str(f.base);

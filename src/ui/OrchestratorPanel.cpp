@@ -658,6 +658,8 @@ void App::autoApproveAgents(OpenConversation* only, claude::OrchRun* run) {
         if (brain ? policy != "all" || !o.running() : !o.agentAtWork(s.localId)) continue;
         const auto reqs = s.permissions;  // répondre retire la demande de la liste
         for (auto& p : reqs) {
+            // Un dossier ouvert en lecture : une commande qui le cite reste à l'appréciation de l'utilisateur.
+            if (brain && o.access.commandCitesGrant(p.toolName, p.input, s.cwd, claude::userHome())) continue;
             claude::AgentApproval a = claude::agentApprovalFor(policy, p.toolName);
             if (a == claude::AgentApproval::Allow) {
                 answerRequest(*oc, p.requestId, true, p.toolName == "ExitPlanMode");

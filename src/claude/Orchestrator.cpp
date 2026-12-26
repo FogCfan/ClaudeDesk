@@ -7691,7 +7691,7 @@ static void jobShell(const std::string& command, const std::string& outAbs, std:
     std::replace(out.begin(), out.end(), '\\', '/');
 #ifdef _WIN32
     std::vector<std::string> candidates;
-    if (const char* e = std::getenv("CLAUDE_CODE_GIT_BASH_PATH")) candidates.push_back(e);
+    if (const wchar_t* e = _wgetenv(L"CLAUDE_CODE_GIT_BASH_PATH")) candidates.push_back(util::narrow(e));
     candidates.push_back("C:/Program Files/Git/bin/bash.exe");
     candidates.push_back("C:/Program Files (x86)/Git/bin/bash.exe");
     for (auto& c : candidates) {

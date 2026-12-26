@@ -34,7 +34,9 @@ void App::drawRunAccess(const std::string& id, int only) {
         ImGui::TextUnformatted(a.path.c_str());
         ImGui::PopFont();
         if (!a.reason.empty()) ImGui::TextUnformatted(a.reason.c_str());
-        ImGui::TextDisabled("%s", a.dir ? "Tout son contenu, en lecture seule." : "Ce seul fichier, en lecture seule.");
+        ImGui::TextDisabled("%s Les outils de modification y sont refusés, mais ce n'est pas un verrou : un script peut "
+                            "encore y écrire.",
+                            a.dir ? "Tout son contenu, pour le lire." : "Ce seul fichier, pour le lire.");
         if (!a.warning.empty()) ImGui::TextColored(pal.err, "⚠ %s", a.warning.c_str());
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, fs * 0.2f));

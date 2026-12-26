@@ -5,6 +5,12 @@
 #include <cstdlib>
 #include <filesystem>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 #include "util/Paths.h"
 #include "util/Strings.h"
 
@@ -21,10 +27,55 @@ std::string lower(std::string s) {
 }
 
 // Chemin réel d'une cible existante ; vide sinon.
+#ifdef _WIN32
+// La bibliothèque de GCC ne suit aucun lien sous Windows (ni lien symbolique ni jonction) : c'est le système qui répond.
+std::string realPath(const std::string& p) {
+    const fs::path path = util::pathFromUtf8(p);
+    const HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        std::wstring buf(32768, L'\0');
+        const DWORD n = GetFinalPathNameByHandleW(h, buf.data(), (DWORD)buf.size(), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        CloseHandle(h);
+        if (n > 0 && n < buf.size()) {
+            buf.resize(n);
+            if (buf.starts_with(L"\\\\?\\UNC\\")) buf.replace(0, 8, L"\\\\");
+            else if (buf.starts_with(L"\\\\?\\")) buf.erase(0, 4);
+            return util::narrow(buf);
+        }
+    }
+    // Résolution impossible : le doute profite au refus, aucun élément du chemin ne doit être un lien.
+    std::error_code ec;
+    const fs::path r = fs::canonical(path, ec);
+    if (ec) return {};
+    for (fs::path q = r; q.has_relative_path(); q = q.parent_path()) {
+        const DWORD a = GetFileAttributesW(q.c_str());
+        if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return {};
+    }
+    return util::pathToUtf8(r);
+}
+#else
 std::string realPath(const std::string& p) {
     std::error_code ec;
     const fs::path r = fs::canonical(util::pathFromUtf8(p), ec);
     return ec ? std::string() : util::pathToUtf8(r);
+}
+#endif
+
+// Forme comparable d'un texte de commande ou d'un chemin : guillemets et échappements retirés, casse ignorée.
+std::string shellText(const std::string& s) {
+    std::string r;
+    for (char c : s) {
+        if (c == '"' || c == '\'') continue;
+        if (c == '\\') {
+#ifdef _WIN32
+            r += '/';
+#endif
+            continue;
+        }
+        r += (char)std::tolower((unsigned char)c);
+    }
+    return r;
 }
 
 bool within(const fs::path& child, const fs::path& root) {
@@ -67,11 +118,12 @@ const char* stateKey(AccessState s) {
 
 std::string userHome() {
 #ifdef _WIN32
-    const char* h = std::getenv("USERPROFILE");
+    const wchar_t* h = _wgetenv(L"USERPROFILE");  // getenv rendrait la page de code locale, pas l'UTF-8
+    return h ? util::narrow(h) : std::string();
 #else
     const char* h = std::getenv("HOME");
-#endif
     return h ? std::string(h) : std::string();
+#endif
 }
 
 AccessAsk parseAccessAsk(const std::string& body) {
@@ -267,6 +319,37 @@ std::vector<std::string> AccessBook::denyEditRules() const {
         v.push_back(std::move(r));
     }
     return v;
+}
+
+bool AccessBook::commandCitesGrant(const std::string& tool, const json& input, const std::string& cwd,
+                                   const std::string& home) const {
+    if (tool != "Bash" && tool != "PowerShell") return false;
+    if (!input.is_object() || !input.contains("command") || !input["command"].is_string()) return false;
+    const std::string command = shellText(input["command"].get<std::string>());
+    auto cited = [&](const std::string& form) {
+        const std::string f = shellText(form);
+        return !f.empty() && command.find(f) != std::string::npos;
+    };
+    const std::string realHome = home.empty() ? std::string() : realPath(home);
+    for (const AccessEntry& e : entries) {
+        if (!granted(e)) continue;
+        const fs::path p = util::pathFromUtf8(e.path);
+        const std::string full = util::pathToUtf8(p.generic_string());
+        if (cited(full)) return true;
+        // macOS : /tmp, /var et /etc sont des liens vers /private/….
+        if (full.starts_with("/private/") && cited(full.substr(8))) return true;
+#ifdef _WIN32
+        if (full.size() > 1 && full[1] == ':' && cited("/" + full.substr(0, 1) + full.substr(2))) return true;  // Git Bash
+#endif
+        if (!realHome.empty() && within(p, util::pathFromUtf8(realHome))) {
+            const std::string rest = full.substr(util::pathToUtf8(util::pathFromUtf8(realHome).generic_string()).size());
+            for (const char* h : {"~", "$HOME", "${HOME}", "$env:USERPROFILE"})
+                if (cited(h + rest)) return true;
+        }
+        const std::string rel = util::pathToUtf8(p.lexically_relative(util::pathFromUtf8(cwd)).generic_string());
+        if (rel.starts_with("..") && cited(rel)) return true;
+    }
+    return false;
 }
 
 bool AccessBook::wasIssued(const std::string& s) const {
