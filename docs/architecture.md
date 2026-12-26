@@ -139,9 +139,14 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
   n'est pas conclu ou pas dit ; un changement de « Dossier du dépôt » l'abandonne.
 - **Contrôle après l'envoi** : `git ls-remote` relit la branche ; une autre version en ligne = échec. Relecture
   impossible alors que l'envoi a réussi : « envoyée, non confirmée », relue toutes les 60 s, 5 fois au plus (`tickConfirm`).
+  Si la branche a avancé, `fetch` (objets seuls, aucune référence déplacée) puis `merge-base --is-ancestor` : la
+  version envoyée y est = publiée ; sinon elle reste « non confirmée », jamais « échec » (2026-12-26).
+- **Distant** : celui de la branche courante, sinon `origin`, sinon le premier ; le dépôt cité au cerveau
+  (`githubRepo`) suit le même choix, figé pour l'orchestration.
 - **Tests en ligne** (`tickCi`) : si l'adresse configurée du distant est sur GitHub, `gh run list --commit <sha> -R …`
   toutes les 60 s, sans bloquer. Aucune exécution, ou toutes ignorées, après 5 min : « pas de tests en ligne » (un
-  succès exige au moins un `success`) ; abandon à 60 min. Suivi indisponible, avec sa raison, et publication toujours
+  succès exige au moins un `success`, deux relevés identiques et 2 min depuis l'envoi ; un échec est dit aussitôt) ;
+  abandon à 60 min. Suivi indisponible, avec sa raison, et publication toujours
   faite : `gh` absent ou non connecté (aussitôt), erreur définitive (3 de suite), réseau coupé (15 de suite). Un `gh`
   sans `--commit` liste tout et trie sur `headSha`. L'état (`PublishRequest::ci`) est enregistré, survit à la
   demande suivante jusqu'au prochain envoi, et l'orchestration reste chargée tant qu'il est suivi.

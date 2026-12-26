@@ -4452,6 +4452,193 @@ TEST_CASE("publication : dépôt réglé sur un worktree, le distant GitHub est 
     CHECK(o.brainPrompt(repo.root.generic_string()).find("exemple/projet") != std::string::npos);
 }
 
+// La suite de vrais tests n'est parfois inscrite qu'après une première exécution déjà réussie.
+TEST_CASE("publication : un succès attend deux relevés identiques, un échec arrivé ensuite est vu") {
+    PubRepo repo("ci_tot");
+    asGitHub(repo);
+    repo.commit("a.txt", "a\n", "a");
+    GhRunner gh;
+    gh.reply(R"([{"name":"Lint","status":"completed","conclusion":"success","url":"u"}])");
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    const int64_t sent = h.t;
+    REQUIRE(tickUntil(o, h, [&] { return o.publishRequest().ci.state != CiState::Watching || h.t++ > sent + 90; }));
+    CHECK(o.publishRequest().ci.state == CiState::Watching);
+    gh.reply(kRunsKo);
+    for (int i = 0; i < 50; ++i) h.t += 10, o.tick(h);
+    CHECK(o.publishRequest().ci.state == CiState::Failure);
+}
+
+static void ciStep(Orchestrator& o, FakeHost& h) {  // un relevé
+    h.t += kCiPollSeconds;
+    for (int i = 0; i < 3; ++i) o.tick(h);
+}
+
+TEST_CASE("publication : le succès est conclu peu après l'envoi, sur une liste qui ne change plus") {
+    PubRepo repo("ci_stable");
+    asGitHub(repo);
+    repo.commit("a.txt", "a\n", "a");
+    GhRunner gh;
+    gh.reply(kRunsOk);
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    const int64_t sent = h.t;
+    const auto& ci = o.publishRequest().ci;
+    ciStep(o, h);
+    gh.reply(R"([{"name":"Lint","status":"completed","conclusion":"success","url":"l"},
+{"name":"Tests","status":"completed","conclusion":"success","url":"t"}])");
+    ciStep(o, h);
+    CHECK(ci.state == CiState::Watching);  // la liste vient de changer
+    ciStep(o, h);
+    CHECK(ci.state == CiState::Success);
+    CHECK(h.t - sent <= 3 * kCiPollSeconds);
+}
+
+TEST_CASE("publication : suivi des tests en ligne, secret masqué, erreurs non cumulées, exécutions ignorées attendues") {
+    PubRepo repo("ci_releves");
+    asGitHub(repo);
+    repo.commit("a.txt", "a\n", "a");
+    GhRunner gh;
+    gh.reply(kRunsBusy);
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    const auto& ci = o.publishRequest().ci;
+    ciStep(o, h);  // le relevé parti avec l'envoi
+    SUBCASE("secret") {
+        const std::string secret = "ghp_" + std::string(36, 'a');
+        gh.reply(R"([{"name":"Clé )" + secret + R"(","status":"completed","conclusion":"failure","url":"u"}])");
+        ciStep(o, h);
+        CHECK(ci.state == CiState::Failure);
+        CHECK(ci.detail.find(secret) == std::string::npos);
+    }
+    SUBCASE("deux erreurs, un relevé correct, deux erreurs") {
+        for (int round = 0; round < 2; ++round) {
+            gh.reply("HTTP 404: Not Found", 1);
+            ciStep(o, h);
+            ciStep(o, h);
+            gh.reply(kRunsBusy);
+            ciStep(o, h);
+        }
+        CHECK(ci.state == CiState::Watching);
+    }
+    SUBCASE("tout ignoré au premier relevé") {
+        gh.reply(R"([{"name":"x","status":"completed","conclusion":"skipped","url":"u"}])");
+        ciStep(o, h);
+        CHECK(ci.state == CiState::Watching);
+    }
+}
+
+TEST_CASE("publication : les erreurs d'un envoi ne comptent pas pour le suivant") {
+    PubRepo repo("ci_suivant");
+    asGitHub(repo);
+    repo.commit("a.txt", "a\n", "a");
+    GhRunner gh;
+    gh.reply("HTTP 404: Not Found", 1);
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    ciStep(o, h);
+    ciStep(o, h);  // deux erreurs : une de plus arrêterait le suivi
+    REQUIRE(o.publishRequest().ci.state == CiState::Watching);
+    const size_t polls = gh.calls.size();
+    REQUIRE(polls == 2);
+    const std::string sha = repo.commit("b.txt", "b\n", "b");
+    h.answer("brain", "@@POUSSER\nLa suite\n@@FIN");
+    o.tick(h);
+    REQUIRE(settle(o, h));
+    REQUIRE(o.publishRequest().ci.sha == sha);
+    for (int i = 0; i < 3; ++i) o.tick(h);
+    CHECK(gh.calls.size() > polls);
+    CHECK(o.publishRequest().ci.state == CiState::Watching);
+}
+
+// Envoi non confirmé, puis la branche en ligne change avant la relecture.
+static void confirmLater(Orchestrator& o, FakeHost& h) {
+    for (int i = 0; i < 400; ++i) {
+        h.t += 30;
+        o.tick(h);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+}
+
+TEST_CASE("publication : envoi non confirmé puis recouvert par un collègue, la version est bien en ligne") {
+    PubRepo repo("collegue");
+    asGitHub(repo);
+    const std::string sha = repo.commit("a.txt", "a\n", "a");
+    CutAfterPush gh;
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    REQUIRE(repo.remoteHead() == sha);
+    const fs::path other = repo.root / "collegue";
+    repo.git({"clone", "-q", repo.bare.string(), other.string()}, repo.root);
+    repo.git({"config", "user.name", "Autre"}, other);
+    repo.git({"config", "user.email", "autre@example.invalid"}, other);
+    repo.git({"config", "commit.gpgsign", "false"}, other);
+    repo.commit("b.txt", "b\n", "b", other);
+    repo.git({"push", "-q", "origin", "main"}, other);
+    repo.write("a.txt", "en cours\n");  // travail non validé de l'utilisateur
+    const std::string refs = repo.git({"for-each-ref"});
+    gh.back = true;
+    confirmLater(o, h);
+    INFO(o.publishRequest().message);
+    CHECK(o.publishRequest().state == PublishState::Published);
+    CHECK_FALSE(o.publishRequest().unconfirmed);
+    CHECK(repo.git({"for-each-ref"}) == refs);  // ni branche ni référence déplacée
+    CHECK(repo.git({"status", "--porcelain"}) == "M a.txt");
+}
+
+TEST_CASE("publication : envoi non confirmé, branche en ligne réécrite, reste non confirmée") {
+    PubRepo repo("reecrite");
+    asGitHub(repo);
+    const std::string before = repo.remoteHead();
+    repo.commit("a.txt", "a\n", "a");
+    CutAfterPush gh;
+    FakeHost h;
+    Orchestrator o;
+    startGh(repo, h, o, gh, "@@POUSSER\nLe travail\n@@FIN");
+    repo.git({"update-ref", "refs/heads/main", before}, repo.bare);
+    gh.back = true;
+    confirmLater(o, h);
+    const PublishRequest& p = o.publishRequest();
+    CHECK(p.state == PublishState::Published);
+    CHECK(p.unconfirmed);
+    CHECK(p.message.find("ne contient pas") != std::string::npos);
+    h.answer("brain", "@@ATTENDRE");  // il répond à son message en cours : la raison part avec le suivant
+    for (int i = 0; i < 4; ++i) o.tick(h);
+    CHECK(h.convs["brain"].received.back().find("ne contient pas") != std::string::npos);
+}
+
+TEST_CASE("publication : plusieurs distants, le cerveau regarde le dépôt où la version part") {
+    PubRepo repo("fork");
+    const fs::path fork = repo.root / "fork.git";
+    repo.git({"init", "-q", "--bare", "-b", "main", fork.string()}, repo.root);
+    repo.git({"remote", "add", "fork", "https://github.com/moi/projet.git"});
+    repo.git({"config", "url." + fork.string() + ".insteadOf", "https://github.com/moi/projet.git"});
+    asGitHub(repo);
+    repo.git({"push", "-q", "-u", "fork", "main"});
+    repo.commit("a.txt", "a\n", "a");
+    GhRunner gh;
+    gh.reply(kRunsBusy);
+    FakeHost h;
+    h.git = &gh;
+    h.projDir = repo.root.string();
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.repoDir = "projet";
+    o.settings.publish = kPublishAuto;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@POUSSER\nLe travail\n@@FIN");
+    o.tick(h);
+    REQUIRE(settle(o, h));
+    REQUIRE(o.publishRequest().state == PublishState::Published);
+    CHECK(o.publishRequest().ci.repo == "moi/projet");
+    CHECK(h.brainPrompt.find("-R " + o.publishRequest().ci.repo) != std::string::npos);
+}
+
 TEST_CASE("publication : reprise des anciens réglages") {
     auto load = [](bool push, bool isolation) {
         auto j = Orchestrator().toJson();

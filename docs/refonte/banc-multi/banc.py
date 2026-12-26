@@ -587,7 +587,9 @@ def scenario_r():
     for name, conclusion, state, heard in (("r-verte", "success", 2, "tests en ligne réussis"),
                                            ("r-rouge", "failure", 3, "tests en ligne en échec")):
         b = publication(name, conclusion)
-        b.start([launch("Alpha"), finished("Alpha"), {"fin": True}]).wait_exit()
+        # Un succès n'est conclu que 2 min après l'envoi : plus que l'attente d'une étape du scénario.
+        settle = [{"pause": 60}] if conclusion == "success" else []
+        b.start([launch("Alpha"), *settle, finished("Alpha"), {"fin": True}]).wait_exit(240)
         sha = git_out(b.repos["Alpha"], "rev-parse", "HEAD")[0]
         check(git_out(b.bare, "rev-parse", "HEAD") == [sha], name + " : le distant n'a pas la version")
         pub = b.saved("Alpha").get("publishRequest", {})

@@ -451,6 +451,7 @@ struct PublishCi {
 };
 inline constexpr int64_t kCiPollSeconds = 60;
 inline constexpr int64_t kCiNoRunSeconds = 5 * 60;   // aucune exécution : pas de tests en ligne
+inline constexpr int64_t kCiSettleSeconds = 2 * 60;  // pas de succès avant : d'autres exécutions peuvent s'inscrire
 inline constexpr int64_t kCiTimeoutSeconds = 60 * 60;
 inline constexpr int kCiErrorTries = 3;              // `gh` refuse (option inconnue, 404…) : relevés de suite
 inline constexpr int kCiNetworkTries = 15;           // coupure réseau : relevés de suite
@@ -1242,8 +1243,12 @@ private:
     bool ciAnnounced_ = false;  // il sait que les tests tournent
     int ciErrors_ = 0;          // relevés en erreur de suite
     bool ciNoCommit_ = false;   // `gh` sans `--commit` : tri sur `headSha`
+    std::string ciSeen_;        // exécutions du relevé précédent
     void tickConfirm(OrchestratorHost& h);
-    int confirmOp_ = -1;        // `git ls-remote` d'un envoi non confirmé
+    enum class ConfirmStep { Read, Fetch, Ancestor };
+    int confirmOp_ = -1;        // commande git en cours pour un envoi non confirmé
+    ConfirmStep confirmStep_ = ConfirmStep::Read;
+    std::string confirmOnline_;  // version lue en ligne, différente de celle envoyée
     std::string confirmSha_;
     int64_t confirmNext_ = 0;
     // Dépôt GitHub cité dans les consignes et les règles : figé pour l'orchestration (cache), {dossier, « compte/dépôt »}.

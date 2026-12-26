@@ -1301,13 +1301,34 @@ static std::filesystem::path gitConfigDir(const std::filesystem::path& dotGit) {
     return resolve(dir, util::trim(common));
 }
 
-// « compte/dépôt » du dépôt GitHub d'origine, lu dans la configuration git ("" = aucun) : `gh` le reçoit par -R.
+// Branche courante ("" = HEAD détaché) : HEAD est propre à chaque worktree, pas dans le dossier commun.
+static std::string currentBranch(const std::filesystem::path& dotGit) {
+    std::filesystem::path dir = dotGit;
+    std::string text;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(dotGit, ec) && util::readFile(dotGit, text)) {
+        text = util::trim(text);
+        if (util::startsWith(text, "gitdir:")) {
+            const std::filesystem::path to = util::pathFromUtf8(util::trim(text.substr(7)));
+            dir = to.is_absolute() ? to : (dotGit.parent_path() / to).lexically_normal();
+        }
+    }
+    std::string head;
+    util::readFile(dir / "HEAD", head);
+    head = util::trim(head);
+    return util::startsWith(head, "ref: refs/heads/") ? head.substr(16) : std::string();
+}
+
+// « compte/dépôt » GitHub du distant où la publication envoie ("" = pas sur GitHub) : `gh` le reçoit par -R.
+// Même choix qu'elle : le distant de la branche courante, sinon « origin », sinon le premier.
 static std::string githubRepo(const std::string& dir) {
     std::error_code ec;
     for (std::filesystem::path p = util::pathFromUtf8(dir); !p.empty(); p = p.parent_path()) {
         if (std::filesystem::exists(p / ".git", ec)) {
-            std::string text, section, first;
+            std::string text, section, upstream;
+            std::vector<std::pair<std::string, std::string>> remotes;  // nom, adresse
             util::readFile(gitConfigDir(p / ".git") / "config", text);
+            const std::string branchSection = "[branch \"" + currentBranch(p / ".git") + "\"]";
             for (const std::string& raw : util::splitLines(text)) {
                 const std::string line = util::trim(raw);
                 if (util::startsWith(line, "[")) {
@@ -1315,15 +1336,16 @@ static std::string githubRepo(const std::string& dir) {
                     continue;
                 }
                 const size_t eq = line.find('=');
-                if (!util::startsWith(section, "[remote ") || eq == std::string::npos ||
-                    util::trim(line.substr(0, eq)) != "url")
-                    continue;
-                const std::string slug = githubSlug(util::trim(line.substr(eq + 1)));
-                if (slug.empty()) continue;
-                if (section == "[remote \"origin\"]") return slug;
-                if (first.empty()) first = slug;
+                if (eq == std::string::npos) continue;
+                const std::string key = util::trim(line.substr(0, eq)), value = util::trim(line.substr(eq + 1));
+                if (section == branchSection && key == "remote") upstream = value;
+                if (util::startsWith(section, "[remote \"") && util::endsWith(section, "\"]") && key == "url")
+                    remotes.emplace_back(section.substr(9, section.size() - 11), value);
             }
-            return first;
+            for (const std::string& wanted : {upstream, std::string("origin")})
+                for (auto it = remotes.rbegin(); it != remotes.rend(); ++it)
+                    if (it->first == wanted) return githubSlug(it->second);
+            return remotes.empty() ? std::string() : githubSlug(remotes.front().second);
         }
         if (p == p.parent_path()) break;
     }
@@ -3077,37 +3099,60 @@ void Orchestrator::tickConfirm(OrchestratorHost& h) {
         confirmNext_ = 0;
     }
     if (!due) return;
-    if (confirmOp_ < 0) {
-        if (h.now() < confirmNext_ || h.projectDir().empty()) return;
+    // Trois commandes au plus : relire la branche, puis, si elle a changé, la rapatrier et y chercher la version envoyée.
+    auto run = [&](ConfirmStep step, const std::vector<std::string>& args) {
         std::string error;
         const std::string dir = gitDir(h.projectDir(), error);
         if (!error.empty()) return;
-        confirmOp_ = r->startWithEnv("git", {"ls-remote", "--heads", p.remote, "refs/heads/" + p.remoteBranch}, dir, 90,
-                                     quietGitEnv(false));
+        confirmStep_ = step;
+        confirmOp_ = r->startWithEnv("git", args, dir, 90, quietGitEnv(false));
+    };
+    if (confirmOp_ < 0) {
+        if (h.now() < confirmNext_ || h.projectDir().empty()) return;
         confirmSha_ = p.sha;
+        run(ConfirmStep::Read, {"ls-remote", "--heads", p.remote, "refs/heads/" + p.remoteBranch});
         return;
     }
     CommandResult res;
     if (!r->poll(confirmOp_, res)) return;
     confirmOp_ = -1;
+    if (confirmStep_ == ConfirmStep::Read && res.ok()) {
+        const std::string online = onlineHead(res.output, p.remoteBranch, p.sha.size());
+        if (!online.empty() && online != p.sha) {
+            confirmOnline_ = online;
+            // Objets seuls : ni branche, ni référence de suivi, ni fichier touché.
+            run(ConfirmStep::Fetch, {"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+                                     "--refmap=", p.remote, "refs/heads/" + p.remoteBranch});
+            return;
+        }
+    } else if (confirmStep_ == ConfirmStep::Fetch && res.ok()) {
+        run(ConfirmStep::Ancestor, {"merge-base", "--is-ancestor", p.sha, confirmOnline_});
+        return;
+    }
     confirmNext_ = h.now() + kConfirmSeconds;
     changed = true;
     --p.rechecks;
-    if (!res.ok()) {
-        if (p.rechecks > 0) return;
-        p.message = "Envoyée, non confirmée : la version en ligne n'a pas pu être relue.";
+    bool online = false, absent = false;  // ni l'un ni l'autre : relecture impossible
+    if (confirmStep_ == ConfirmStep::Read && res.ok()) {
+        online = onlineHead(res.output, p.remoteBranch, p.sha.size()) == p.sha;
+        absent = !online;
+    } else if (confirmStep_ == ConfirmStep::Ancestor) {
+        online = res.ok();
+        absent = res.exitCode == 1;
+    }
+    if (online) {
+        p.unconfirmed = false;
+        p.told = false;
+        p.message = publishedText(p);
         addLog(&h, p.message, true);
         return;
     }
-    p.unconfirmed = false;
-    p.told = false;
-    const std::string online = onlineHead(res.output, p.remoteBranch, p.sha.size());
-    if (online != p.sha) {
-        publishFail(h, PublishFailure::Other, "", mismatchText(p.remoteBranch, online, p.sha));
-        publishWake_ = true;
-        return;
-    }
-    p.message = publishedText(p);
+    // Jamais un échec : l'envoi a réussi.
+    if (p.rechecks > 0) return;
+    p.message = absent ? "Envoyée, non confirmée : la branche « " + p.remoteBranch +
+                             " » en ligne ne contient pas la version envoyée."
+                       : std::string("Envoyée, non confirmée : la version en ligne n'a pas pu être relue.");
+    if (absent) p.told = false, publishWake_ = true, publishNote_ = p.message;  // la raison, au cerveau aussi
     addLog(&h, p.message, true);
 }
 
@@ -3123,7 +3168,7 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
     if (ci.state != CiState::Watching) return;
     if (ciOp_ < 0) {
         if (h.now() < ciNext_ || h.projectDir().empty()) return;
-        if (ciOpSha_ != ci.sha) ciErrors_ = 0, ciNoCommit_ = false;
+        if (ciOpSha_ != ci.sha) ciErrors_ = 0, ciNoCommit_ = false, ciSeen_.clear();
         std::vector<std::string> args = {"run", "list", "-R", ci.repo, "--json", "name,status,conclusion,url", "-L", "50"};
         if (ciNoCommit_) args[5] += ",headSha", args[7] = "100";
         else args.insert(args.begin() + 2, {"--commit", ci.sha});
@@ -3177,6 +3222,7 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
 
     bool any = false, unfinished = false, succeeded = false;
     std::string names, detail;
+    std::vector<std::string> listed;  // pour comparer deux relevés, quel que soit leur ordre
     if (runs.is_array())
         for (const json& run : runs) {
             if (!run.is_object()) continue;
@@ -3188,6 +3234,7 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
             };
             if (ciNoCommit_ && field("headSha") != ci.sha) continue;
             any = true;
+            listed.push_back(field("name") + "\t" + field("url") + "\t" + field("status") + "\t" + field("conclusion"));
             if (field("status") != "completed") {
                 unfinished = true;
                 continue;
@@ -3198,6 +3245,11 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
             names += (names.empty() ? "" : ", ") + field("name");
             detail += (detail.empty() ? "- " : "\n- ") + field("name") + " : " + field("url");
         }
+    std::sort(listed.begin(), listed.end());
+    std::string seen;
+    for (const std::string& line : listed) seen += line + "\n";
+    const bool stable = seen == ciSeen_;
+    ciSeen_ = seen;
     const bool pending = !any || unfinished;
     if (runs.is_array() && !any && elapsed >= kCiNoRunSeconds)
         return conclude(CiState::NoRuns, "", "Pas de tests en ligne pour la version publiée.");
@@ -3210,6 +3262,8 @@ void Orchestrator::tickCi(OrchestratorHost& h) {
         if (elapsed < kCiNoRunSeconds) return;
         return conclude(CiState::NoRuns, "", "Pas de tests en ligne pour la version publiée : toutes les exécutions sont ignorées.");
     }
+    // Un échec se dit tout de suite ; un succès attend que la liste ne bouge plus.
+    if ((!stable || elapsed < kCiSettleSeconds) && elapsed < kCiTimeoutSeconds) return;
     conclude(CiState::Success, "", "Tests en ligne réussis.");
 }
 
