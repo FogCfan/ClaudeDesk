@@ -4594,7 +4594,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
                       ? " · repartira d'une conversation neuve (récap) à sa prochaine tâche"
                       : "") +
                  "_\n";
-        if (t.calls > 0 && t.contextEnd > kContextStop) r += std::string("_⚠ ") + kTooBig + "._\n";
+        if (t.calls > 0 && t.contextEnd - t.contextAtSend > kContextStop) r += std::string("_⚠ ") + kTooBig + "._\n";
         if (!t.guardNote.empty())
             r += "**⚠ Interrompue par ClaudeDesk : " + t.guardNote +
                  ".** Le travail est partiel : vérifie l'état, puis confie la suite en tâches plus petites et plus ciblées.\n";
@@ -4685,7 +4685,7 @@ std::string Orchestrator::progressSection(int64_t now) const {
             if (t.calls > 0)
                 running += " (" + callsSummary(t.calls, t.tools) + ", contexte " + kTokens(t.contextEnd) +
                            (t.cost > 0 ? ", ≈ " + util::formatUsd(t.cost) + " jusqu'ici" : std::string()) + ")";
-            if (t.contextEnd > kContextStop) running += std::string(" — ⚠ ") + kTooBig;
+            if (t.contextEnd - t.contextAtSend > kContextStop) running += std::string(" — ⚠ ") + kTooBig;
         } else {
             running += "en file, position " + std::to_string(++queued) + (t.waitReason.empty() ? "" : " : " + t.waitReason);
         }
@@ -4988,8 +4988,9 @@ bool Orchestrator::start(OrchestratorHost& h) {
     return sendBrain(h, first);
 }
 
-// `told` : consignes déjà reçues par ce destinataire ; `due` : à redire (départ, reprise, conversation neuve).
-std::string Orchestrator::liveNotes(int64_t now, const std::string& told, bool due) const {
+// `told` : consignes déjà reçues par ce destinataire ; `due` : à redire (départ, reprise, conversation neuve) ;
+// `quietTold` : fin de « ne pas déranger » qui lui a été annoncée.
+std::string Orchestrator::liveNotes(int64_t now, const std::string& told, bool due, int64_t quietTold) const {
     const std::string rules = util::trim(settings.standingRules);
     std::string out;
     if (!rules.empty() && (due || rules != told))
@@ -5002,6 +5003,8 @@ std::string Orchestrator::liveNotes(int64_t now, const std::string& told, bool d
         out += "\n\nL'utilisateur ne veut pas être dérangé jusqu'à " + hourLabel(settings.quietUntil) +
                " : ne pose pas de question, tranche avec l'option prudente et réversible et note ton choix pour le "
                "bilan ; ce qui est irréversible ou externe attend.";
+    else if (quietTold > now)  // arrêté avant l'heure annoncée
+        out += "\n\nL'utilisateur est de nouveau disponible : la consigne « ne pas déranger » est levée.";
     return out;
 }
 
@@ -5089,13 +5092,14 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     brainHumanNotified_ = false;
     // Joints à l'envoi seulement, hors du message gardé : renvoyé plus tard, il reçoit l'heure et les consignes du moment.
     const std::string rules = util::trim(settings.standingRules);
-    const std::string wire = text + liveNotes(h.now(), rulesTold_, rulesDue_ || refreshed || st.turns == 0);
+    const std::string wire = text + liveNotes(h.now(), rulesTold_, rulesDue_ || refreshed || st.turns == 0, quietTold_);
     if (!sendTo(h, brainConvId, wire, opt)) {
         pauseFrom(OrchState::Thinking, "envoi impossible à l'orchestrateur (Claude Code introuvable ?)", &h);
         return false;
     }
     logDeliveries(h);
     rulesTold_ = rules;
+    quietTold_ = quiet(h.now()) ? settings.quietUntil : 0;
     rulesDue_ = false;
     lastActiveAt_ = (double)h.now();
     state = OrchState::Thinking;
@@ -5113,9 +5117,9 @@ void Orchestrator::tickQuiet(OrchestratorHost& h) {
     settings.quietUntil = 0;
     changed = true;
     std::vector<std::string> waiting;
-    if (state == OrchState::WaitingHuman || (state == OrchState::Paused && !humanQuestion.empty())) {
-        if (!humanQuestion.empty()) waiting.push_back("une question (« " + util::firstLine(humanQuestion, 100) + " »)");
-    }
+    const bool halted = state == OrchState::Paused || state == OrchState::UsagePause;
+    if ((state == OrchState::WaitingHuman || halted) && !humanQuestion.empty())
+        waiting.push_back("une question (« " + util::firstLine(humanQuestion, 100) + " »)");
     if (!pendingAgents.empty()) waiting.push_back(std::to_string(pendingAgents.size()) + " nouvel agent à accepter ou refuser");
     if (const int n = h.pendingPermissions(); n > 0) waiting.push_back(std::to_string(n) + " autorisation(s) d'outil");
     if (access.hasPending()) waiting.push_back("une demande d'accès hors du projet");
@@ -5137,7 +5141,7 @@ bool Orchestrator::nudgeQuiet(OrchestratorHost& h) {
     const std::string asked = util::trim(humanQuestion);
     if (quietNudged_.count(asked) || !h.ensureOpen(brainConvId)) return false;
     ParticipantStatus st = h.status(brainConvId);
-    if (!st.exists || st.busy || !usageOk(h)) return false;
+    if (!st.exists || st.busy || saturatedWindow(h)) return false;  // quota : la question reste ouverte
     std::string msg = "# Ne pas déranger : décide sans l'utilisateur\n\nTu as posé cette question alors que plus aucun "
                       "agent ne travaille :\n\n" + asked +
                       "\n\nTranche avec l'option prudente et réversible et note ton choix pour le bilan, ou avance sur un "
@@ -5183,6 +5187,24 @@ void Orchestrator::noteStandingRules(OrchestratorHost& h) {
             all += line;
             addLog(&h, "Consigne permanente notée : " + util::firstLine(line, 150), true);
         }
+}
+
+std::string mergeStandingRules(const std::string& base, const std::string& edited, const std::string& current) {
+    auto lines = [](const std::string& s) {
+        std::set<std::string> out;
+        for (const std::string& l : util::splitLines(s)) out.insert(util::trim(l));
+        return out;
+    };
+    std::set<std::string> known = lines(base);
+    known.merge(lines(edited));
+    std::string out = edited;
+    for (const std::string& raw : util::splitLines(current)) {
+        const std::string line = util::trim(raw);
+        if (line.empty() || !known.insert(line).second) continue;
+        if (!out.empty() && out.back() != '\n') out += '\n';
+        out += line;
+    }
+    return out;
 }
 
 std::string Orchestrator::brainModelNow() const {
@@ -5573,31 +5595,36 @@ double Orchestrator::pauseLimit(const std::string& window) const {
     return limit;
 }
 
-bool Orchestrator::usageOk(OrchestratorHost& h) {
+const char* Orchestrator::saturatedWindow(OrchestratorHost& h) {
     // Clé API : les fenêtres de 5 h et de la semaine sont celles de l'abonnement, elles ne limitent plus rien (la
     // dernière mesure reste affichée, et elle bloquait tout : vu sur AIDGE, quota hebdomadaire à 98 %).
-    if (h.apiKeyBilling()) return true;
+    if (h.apiKeyBilling()) return nullptr;
     commonCeiling_ = h.commonCeiling("five_hour");
     for (const char* win : {"five_hour", "seven_day"}) {
         double limit = pauseLimit(win);
         if (limit <= 0) continue;
         int64_t r = h.resetsAt(win);
         if (r > 0 && h.now() > r) continue;  // mesure périmée : la fenêtre a été réinitialisée
-        double u = h.utilization(win);
-        if (u >= limit) {
-            if (state != OrchState::UsagePause) resumeState_ = state;
-            state = OrchState::UsagePause;
-            usageWindow_ = win;
-            std::string w = std::string(win) == "five_hour" ? "limite de 5 h" : "quota hebdomadaire";
-            pauseDeadline = r > h.now() ? r : 0;
-            pauseReason = w + " à " + pct(u) + " (limite " + pct(limit) + ") : reprise automatique à sa réinitialisation" +
-                          (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());
-            changed = true;
-            addLog(&h, "Pause : " + pauseReasonAt(h.now()), true);
-            return false;
-        }
+        if (h.utilization(win) >= limit) return win;
     }
-    return true;
+    return nullptr;
+}
+
+bool Orchestrator::usageOk(OrchestratorHost& h) {
+    const char* win = saturatedWindow(h);
+    if (!win) return true;
+    const double limit = pauseLimit(win), u = h.utilization(win);
+    const int64_t r = h.resetsAt(win);
+    if (state != OrchState::UsagePause) resumeState_ = state;
+    state = OrchState::UsagePause;
+    usageWindow_ = win;
+    std::string w = std::string(win) == "five_hour" ? "limite de 5 h" : "quota hebdomadaire";
+    pauseDeadline = r > h.now() ? r : 0;
+    pauseReason = w + " à " + pct(u) + " (limite " + pct(limit) + ") : reprise automatique à sa réinitialisation" +
+                  (pauseDeadline ? std::string(" (dans ") + kRemaining + ")" : std::string());
+    changed = true;
+    addLog(&h, "Pause : " + pauseReasonAt(h.now()), true);
+    return false;
 }
 
 bool Orchestrator::windowStale(int64_t currentResetsAt, int64_t now) const {
@@ -6846,6 +6873,8 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         }
         t.callsAtSend = st.apiCalls;
         t.warned = contextLevel(st.contextTokens);
+        // Reprise : le départ d'origine, sauf conversation allégée depuis.
+        t.contextAtSend = t.sentAt > 0 ? std::min(t.contextAtSend, st.contextTokens) : st.contextTokens;
         t.toolsAtSend = st.toolCalls;
         t.readAtSend = st.cacheReadTokens;
         t.writeAtSend = st.cacheWriteTokens;
@@ -6892,14 +6921,17 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             t.effort = effort;
             opt = superSendOptions(t, h.projectDir());
         }
-        const std::string notes = t.mission ? liveNotes(h.now(), t.rulesTold, true) : std::string();
+        const std::string notes = t.mission ? liveNotes(h.now(), t.rulesTold, true, t.quietTold) : std::string();
         if (!sendTo(h, id, msg + notes, opt)) {
             t.done = t.failed = true;
             t.report = "Envoi impossible (Claude Code introuvable ?).";
             addLog(&h, t.agent + " : envoi impossible.", true);
             continue;
         }
-        if (t.mission) t.rulesTold = util::trim(settings.standingRules);
+        if (t.mission) {
+            t.rulesTold = util::trim(settings.standingRules);
+            t.quietTold = quiet(h.now()) ? settings.quietUntil : 0;
+        }
         t.sent = true;
         t.isolated = !cwd.empty();
         t.sentAt = h.now();
@@ -7618,7 +7650,7 @@ void Orchestrator::warnContext(OrchestratorHost& h, OrchTask& t, const Participa
     const int level = contextLevel(st.contextTokens);
     if (level <= t.warned || t.mission || !t.stopNote.empty() || !st.toolRunning) return;
     const std::string msg =
-        "[Message automatique — taille de la tâche]\n\nTon contexte dépasse " +
+        "[Message automatique — taille de la tâche]\n\nLe contexte total de ta conversation (travail antérieur compris) dépasse " +
         kTokens(level == 2 ? kContextStop : kContextWarn) + " jetons. " +
         (level == 2 ? "Arrête-toi à un état qui compile et rends ton compte rendu, avec ce qui reste à faire."
                     : "Termine l'essentiel, n'ouvre pas de nouveau sujet.") +
@@ -8188,6 +8220,8 @@ json Orchestrator::toJson() const {
         if (!t.resources.empty()) jt.back()["resources"] = t.resources;
         if (t.afterId) jt.back().update({{"after", t.after}, {"afterId", t.afterId}});
         if (!t.rulesTold.empty()) jt.back()["rulesTold"] = t.rulesTold;
+        if (t.quietTold) jt.back()["quietTold"] = t.quietTold;
+        if (t.contextAtSend) jt.back()["contextAtSend"] = t.contextAtSend;
         if (t.retries) jt.back()["retries"] = t.retries;
         if (t.traceFix) jt.back()["traceFix"] = true;
         if (t.retouching) jt.back()["retouching"] = true;
@@ -8325,6 +8359,7 @@ json Orchestrator::toJson() const {
             {"brainConvId", brainConvId},
             {"brainRefresh", brainRefresh_},
             {"rulesTold", rulesTold_},
+            {"quietTold", quietTold_},
             {"rulesDue", rulesDue_},
             {"rulesSeen", rulesSeen_},
             {"quietSpent", quietSpent_},
@@ -8533,6 +8568,7 @@ void Orchestrator::fromJson(const json& j) {
     brainConvId = j.value("brainConvId", std::string());
     brainRefresh_ = j.value("brainRefresh", false);
     rulesTold_ = j.value("rulesTold", std::string());
+    quietTold_ = j.value("quietTold", (int64_t)0);
     rulesDue_ = j.value("rulesDue", false);
     rulesSeen_ = j.value("rulesSeen", std::string());
     quietSpent_ = j.value("quietSpent", false);
@@ -8622,6 +8658,8 @@ void Orchestrator::fromJson(const json& j) {
         t.committed = jt.value("committed", std::vector<std::string>{});
         t.afterId = jt.value("afterId", 0);
         t.rulesTold = jt.value("rulesTold", std::string());
+        t.quietTold = jt.value("quietTold", (int64_t)0);
+        t.contextAtSend = jt.value("contextAtSend", (int64_t)0);
         t.retries = jt.value("retries", 0);
         t.traceFix = jt.value("traceFix", false);
         t.retouching = jt.value("retouching", false);

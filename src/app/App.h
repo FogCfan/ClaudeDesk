@@ -1236,6 +1236,7 @@ private:
         bool repoEditing = false, repoMissingRepo = false;
         std::string rulesEdit;      // « Consignes permanentes » : saisie en cours, appliquée à la sortie du champ
         bool rulesEditing = false;
+        std::string rulesBase;      // consignes au début de la saisie
     };
     std::map<std::string, OrchUiState> orchUi_;
     OrchUiState& orchUi() { return orchUi_[orchProject_]; }  // de celle affichée

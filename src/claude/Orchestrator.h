@@ -496,6 +496,8 @@ std::string maskSecrets(std::string text);                  // remplace les vale
 std::string sensitiveFileKind(const std::string& path);     // "" = fichier ordinaire
 PublishFailure classifyPublishFailure(const std::string& output);
 const char* publishFailureText(PublishFailure f);           // phrase simple
+// Consignes permanentes : `edited` (saisie partie de `base`) complétée des lignes apparues entre-temps dans `current`.
+std::string mergeStandingRules(const std::string& base, const std::string& edited, const std::string& current);
 std::vector<EnvOverride> quietGitEnv(bool sshBatch);        // jamais de question dans un terminal invisible
 
 // Objectif composé pour « Me proposer des améliorations » : examen en lecture seule, propositions soumises une à une,
@@ -831,6 +833,8 @@ struct OrchTask {
     std::string after;          // `apres=<agent>` tel qu'écrit par le cerveau
     int afterId = 0;            // tâche dont elle dépend (0 = aucune, ou déjà résolue)
     std::string rulesTold;      // mission : consignes permanentes telles que le chef d'équipe les a reçues
+    int64_t quietTold = 0;      // mission : fin de « ne pas déranger » annoncée au chef d'équipe (0 = rien)
+    int64_t contextAtSend = 0;  // contexte déjà présent au départ : « trop grosse » juge ce que la tâche ajoute
     int retries = 0;            // relances automatiques pour compte rendu vide
     bool traceFix = false;      // renvoyée une fois à l'agent pour retirer des traces de pilotage
     std::vector<std::string> traces;  // traces de pilotage trouvées dans ce qu'elle a ajouté (produit propre)
@@ -1151,7 +1155,7 @@ public:
 private:
     bool sendBrain(OrchestratorHost& h, const std::string& text);
     // Fin de tout message automatique (cerveau, chef d'équipe) : consignes permanentes, heure, « ne pas déranger ».
-    std::string liveNotes(int64_t now, const std::string& told, bool due) const;
+    std::string liveNotes(int64_t now, const std::string& told, bool due, int64_t quietTold) const;
     void linkAfter(OrchTask& t, const std::string& after, const std::vector<std::string>& names, const std::string& who,
                    const std::function<bool(const OrchTask&)>& eligible,
                    const std::function<void(const char*, const std::string&)>& refuse) const;  // `apres=`
@@ -1203,6 +1207,7 @@ private:
     // Arrêt ferme : cible + tolérance. Entre les deux, on termine proprement ce qui est en cours.
     bool exhausted() const { double f = budgetFraction(); return f >= 1.0 + tolerance(); }
     bool usageOk(OrchestratorHost& h);
+    const char* saturatedWindow(OrchestratorHost& h);  // fenêtre à la limite (ou nullptr), sans changer d'état
     // Plafond qui met l'orchestration en pause (et qu'il faut repasser pour reprendre) : fenêtre de 5 h = plafond
     // visé moins la marge en ultra low, sinon usagePause ; semaine = weeklyPause. 0 = aucun.
     double pauseLimit(const std::string& window) const;
@@ -1374,6 +1379,7 @@ private:
     std::string chatRotateFrom_;             // message direct de l'humain retenu : conversation du cerveau à remplacer
     std::string brainRefresher(bool withObjective) const;      // rappel de l'objectif et de l'équipe pour un cerveau tout neuf
     std::string rulesTold_;                  // consignes permanentes telles que le cerveau les a reçues
+    int64_t quietTold_ = 0;                  // fin de « ne pas déranger » annoncée au cerveau (0 = rien)
     bool rulesDue_ = false;                  // démarrage ou reprise : à joindre au prochain message
     bool quietSpent_ = false;                // relance faite, aucune tâche finie depuis
     std::set<std::string> quietNudged_;      // questions déjà renvoyées : jamais deux fois la même

@@ -128,6 +128,8 @@ std::string Orchestrator::superProtocol(OrchestratorHost& h, const SuperAgentDef
          "Plusieurs blocs = tâches en parallèle (" + std::to_string(std::max(1, settings.maxParallel)) +
          " agents au plus en même temps pour tout le projet ; une tâche de plus pour un membre occupé attend la "
          "précédente). Tu reçois ensuite les comptes rendus de ta sous-équipe.\n"
+         "Après « modele=… effort=… », au besoin : `apres=<membre>` (part quand sa tâche en cours ou en file a réussi) "
+         "et `ressource=<nom>` (matériel qu'une seule tâche à la fois peut utiliser).\n"
          "@@ATTENDRE\n@@FIN — quand d'autres membres travaillent encore et que tu n'as rien à relancer.\n"
          "@@TERMINE\n<compte rendu de mission pour l'orchestrateur, 15 lignes au plus : **Fait**, **Vérifié** (comment), "
          "**Fichiers**, **Reste / bloquant**>\n@@FIN — quand la mission est accomplie, ou qu'elle ne peut pas l'être "
@@ -193,7 +195,7 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
         msg += "\n\n**Remarques de ClaudeDesk**\n" + m.superNote;
         m.superNote.clear();
     }
-    const std::string notes = liveNotes(h.now(), m.rulesTold, fresh);
+    const std::string notes = liveNotes(h.now(), m.rulesTold, fresh, m.quietTold);
     if (!sendTo(h, m.convId, msg + notes, superSendOptions(m, h.projectDir()))) {
         endMission(h, m, "Envoi impossible au super agent (Claude Code introuvable ?).", true);
         return true;
@@ -202,6 +204,7 @@ bool Orchestrator::sendToSuper(OrchestratorHost& h, OrchTask& m, const std::stri
     m.interruptsAtSend = h.status(m.convId).interrupts;
     m.superMsg = msg;
     m.rulesTold = util::trim(settings.standingRules);
+    m.quietTold = quiet(h.now()) ? settings.quietUntil : 0;
     m.awaiting = false;
     lastActiveAt_ = (double)h.now();
     changed = true;

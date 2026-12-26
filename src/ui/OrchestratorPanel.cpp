@@ -2805,12 +2805,16 @@ void App::drawOrchestratorSettings() {
                 OrchUiState& edit = orchUi();
                 ImGui::TextUnformatted("Consignes permanentes");
                 help("standingRules");
-                if (!edit.rulesEditing) edit.rulesEdit = o.settings.standingRules;
+                if (!edit.rulesEditing) edit.rulesEdit = edit.rulesBase = o.settings.standingRules;
                 ImGui::InputTextMultiline("##standingRules", &edit.rulesEdit,
                                           ImVec2(-1, ImGui::GetTextLineHeight() * 4.6f), ImGuiInputTextFlags_WordWrap);
                 edit.rulesEditing = ImGui::IsItemActive();
-                if (ImGui::IsItemDeactivatedAfterEdit() && edit.rulesEdit != o.settings.standingRules)
-                    o.settings.standingRules = edit.rulesEdit, o.changed = true;
+                if (ImGui::IsItemDeactivatedAfterEdit()) {
+                    // Une ligne notée par @@CONSIGNE pendant la saisie n'est pas écrasée.
+                    const std::string merged =
+                        claude::mergeStandingRules(edit.rulesBase, edit.rulesEdit, o.settings.standingRules);
+                    if (merged != o.settings.standingRules) o.settings.standingRules = merged, o.changed = true;
+                }
             }
             if (show("quietUntil")) {
                 ImGui::TextUnformatted("Ne pas déranger");

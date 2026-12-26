@@ -2108,6 +2108,25 @@ TEST_CASE("taille de tâche : signalée au cerveau au-delà de 150 k, en cours e
     }
 }
 
+TEST_CASE("taille de tâche : petite tâche dans une conversation déjà chargée, pas jugée trop grosse") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.contextRotation = false;
+    REQUIRE(o.start(h));
+    const std::string conv = "conv:01 Modèle";
+    h.convs[conv].st.contextTokens = 148000;
+    h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+    o.tick(h);
+    grow(h, o, conv, 153000);  // 5 k ajoutés
+    REQUIRE(h.steered.size() == 1);  // le contexte total, lui, coûte : averti
+    CHECK(h.steered[0].second.find("travail antérieur compris") != std::string::npos);
+    h.answer(conv, "Fait : A.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(h.convs["brain"].received[1].find("tâche trop grosse") == std::string::npos);
+}
+
 TEST_CASE("taille de tâche : les consignes du cerveau ne donnent qu'un seuil de redécoupage") {
     Orchestrator o;
     o.settings.objective = "x";
@@ -5296,6 +5315,19 @@ TEST_CASE("super agents : apres= enchaîne la sous-équipe sans réveiller le ch
     CHECK(rep.find("## 02 Build") != std::string::npos);
 }
 
+TEST_CASE("super agents : le protocole du chef d'équipe annonce apres= et ressource=") {
+    FakeHost h;
+    Orchestrator o;
+    withPilot(h, o);
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    REQUIRE(h.convs["conv:10 Pilote"].received.size() == 1);
+    const std::string& mission = h.convs["conv:10 Pilote"].received[0];
+    CHECK(mission.find("apres=<membre>") != std::string::npos);
+    CHECK(mission.find("ressource=<nom>") != std::string::npos);
+}
+
 TEST_CASE("super agents : apres= annulé si la tâche attendue échoue ou est interrompue") {
     FakeHost h;
     Orchestrator o;
@@ -6728,6 +6760,20 @@ TEST_CASE("accès en lecture : chemin remplacé par un lien, l'accord est retir�
 #endif
 }
 
+TEST_CASE("accès en lecture : cible remplacée par un lien cassé, l'accord est retiré") {
+    AccessDirs f;
+    AccessBook b;
+    const std::filesystem::path file = f.outside / "rapport.md";
+    REQUIRE(b.request({f.str(file), ""}, {}, "/nulle"));
+    REQUIRE(b.decide(1, AccessState::Always));
+    std::filesystem::remove(file);
+    std::error_code ec;
+    std::filesystem::create_symlink(f.outside / "absent", file, ec);
+    if (ec) return;  // liens non permis sur cette machine
+    b.recheck();
+    CHECK(b.entries.empty());
+}
+
 TEST_CASE("accès en lecture : chemin momentanément absent, non transmis mais accord gardé") {
     namespace fs = std::filesystem;
     AccessDirs f;
@@ -7223,6 +7269,14 @@ TEST_CASE("consignes : @@CONSIGNE ajoute sans doublon") {
     CHECK(o.settings.standingRules == "Répondre en français.\nPas de calcul avant 19 h.");
 }
 
+TEST_CASE("consignes : la saisie en cours et la ligne notée entre-temps sont gardées") {
+    CHECK(mergeStandingRules("alpha", "alphaZ", "alpha\nbeta") == "alphaZ\nbeta");
+    CHECK(mergeStandingRules("alpha", "alphaZ", "alpha") == "alphaZ");
+    CHECK(mergeStandingRules("alpha", "", "alpha\nbeta") == "beta");
+    CHECK(mergeStandingRules("", "gamma\n", "beta") == "gamma\nbeta");
+    CHECK(mergeStandingRules("alpha", "alpha\nbeta", "alpha\nbeta") == "alpha\nbeta");  // jamais en double
+}
+
 TEST_CASE("consignes : @@CONSIGNE seule ne fait rien avancer") {
     CHECK(parseDirectives("@@CONSIGNE\nA\n@@FIN").empty());
 
@@ -7539,6 +7593,160 @@ TEST_CASE("ne pas déranger : s'éteint à l'heure dite, une seule notification 
     REQUIRE(h.notified.size() == 1);
     CHECK(has(h.notified[0], "Quelle couleur ?"));
     CHECK(has(h.notified[0], "2 autorisation"));
+}
+
+namespace {
+struct QuotaHost : FakeHost {
+    int64_t reset = 0;
+    int64_t resetsAt(const std::string& w) override { return w == "five_hour" ? reset : 0; }
+};
+}  // namespace
+
+TEST_CASE("ne pas déranger : quota atteint, la question reste ouverte, est annoncée à la fin et accepte une réponse") {
+    for (bool quietMode : {false, true}) {
+        CAPTURE(quietMode);
+        QuotaHost h;
+        h.t = localStamp(2026, 12, 26, 14, 5);
+        h.reset = localStamp(2026, 12, 27, 9, 0);
+        Orchestrator o;
+        o.settings.objective = "x";
+        if (quietMode) o.settings.quietUntil = localStamp(2026, 12, 27, 8, 0);
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@HUMAIN\nQuelle couleur ?\n@@FIN");
+        h.usage = 0.99;
+        o.tick(h);
+        o.tick(h);
+        CHECK(o.state == OrchState::WaitingHuman);
+        h.t = localStamp(2026, 12, 27, 8, 0);
+        for (int i = 0; i < 3; ++i) o.tick(h);
+        if (quietMode) {
+            CHECK(h.notified.size() == 1);
+            CHECK((!h.notified.empty() && has(h.notified[0], "Quelle couleur ?")));
+        }
+        CHECK(o.answerHuman(h, "Bleu"));
+    }
+}
+
+TEST_CASE("ne pas déranger : après la réinitialisation du quota, la question revient sans nouvelle notification") {
+    QuotaHost h;
+    h.t = localStamp(2026, 12, 26, 14, 5);
+    h.reset = localStamp(2026, 12, 27, 9, 0);
+    Orchestrator o;
+    startQuiet(h, o);
+    h.answer("brain", "@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    h.usage = 0.99;
+    o.tick(h);
+    const int seq = o.questionSeq;
+    o.tick(h);
+    h.t = localStamp(2026, 12, 27, 8, 0);
+    o.tick(h);
+    h.t = localStamp(2026, 12, 27, 9, 1);
+    h.usage = 0.0;
+    for (int i = 0; i < 3; ++i) o.tick(h);
+    CHECK(o.state == OrchState::WaitingHuman);
+    CHECK(o.questionSeq == seq);
+    CHECK(h.notified.size() == 1);
+}
+
+TEST_CASE("ne pas déranger : arrêté avant l'heure, le cerveau l'apprend une seule fois, même après relecture") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    h.answer("brain", "@@DELEGUER 01\nA\n@@FIN\n@@DELEGUER 02\nB\n@@FIN");
+    o.tick(h);
+    o.settings.quietUntil = 0;  // bouton « Arrêter »
+    Orchestrator back;
+    back.fromJson(o.toJson());
+    CHECK(back.toJson().value("quietTold", int64_t(0)) == localStamp(2026, 12, 27, 8, 0));
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK(has(h.convs["brain"].received.back(), "de nouveau disponible"));
+    h.answer("brain", "@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    h.answer("conv:02 Build", "Fait : B.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 3);
+    CHECK_FALSE(has(h.convs["brain"].received.back(), "de nouveau disponible"));
+}
+
+TEST_CASE("ne pas déranger : terminé à l'heure dite, aucun avis de retour au cerveau") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    h.answer("brain", "@@DELEGUER 01\nA\n@@FIN");
+    o.tick(h);
+    h.t = localStamp(2026, 12, 27, 8, 0);
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 2);
+    CHECK_FALSE(has(h.convs["brain"].received.back(), "de nouveau disponible"));
+}
+
+TEST_CASE("chef d'équipe : « ne pas déranger » arrêté avant l'heure, appris une seule fois") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    h.agentList.push_back({"10 Pilote", "coordonne"});
+    o.settings.superAgents = {{"10 Pilote", {"01 Modèle", "02 Build"}}};
+    startQuiet(h, o);
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:10 Pilote", "@@DELEGUER 01\nA\n@@FIN\n@@DELEGUER 02\nB\n@@FIN");
+    o.tick(h);
+    o.settings.quietUntil = 0;
+    h.answer("conv:01 Modèle", "Fait : A.");
+    for (int i = 0; i < 3; ++i) o.tick(h);
+    auto& got = h.convs["conv:10 Pilote"].received;
+    REQUIRE(got.size() == 2);
+    CHECK(has(got[1], "de nouveau disponible"));
+    h.answer("conv:10 Pilote", "@@ATTENDRE\n@@FIN");
+    o.tick(h);
+    h.answer("conv:02 Build", "Fait : B.");
+    for (int i = 0; i < 3; ++i) o.tick(h);
+    REQUIRE(got.size() == 3);
+    CHECK_FALSE(has(got[2], "de nouveau disponible"));
+}
+
+TEST_CASE("ne pas déranger : question et nouvel agent ensemble, rien n'est renvoyé") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    h.answer("brain", "@@NOUVEL_AGENT 04 Docs\nPourquoi : documenter.\n@@FIN\n@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    for (int i = 0; i < 4; ++i) o.tick(h);
+    CHECK(o.pendingAgents.size() == 1);
+    CHECK(h.convs["brain"].received.size() == 1);
+}
+
+TEST_CASE("ne pas déranger : la fin du mode cite l'accès, l'envoi et le nouvel agent en attente") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    h.answer("brain", "@@NOUVEL_AGENT 04 Docs\nPourquoi : documenter.\n@@FIN");
+    o.tick(h);
+    REQUIRE(o.access.request({"/etc/hosts", "x"}, {}, "/nulle"));
+    auto j = o.toJson();
+    j["publishRequest"]["state"] = (int)PublishState::Pending;
+    Orchestrator back;
+    back.fromJson(j);
+    h.t = localStamp(2026, 12, 27, 8, 0);
+    back.tick(h);
+    REQUIRE(h.notified.size() == 1);
+    CHECK(has(h.notified[0], "nouvel agent"));
+    CHECK(has(h.notified[0], "accès hors du projet"));
+    CHECK(has(h.notified[0], "envoi en ligne"));
+}
+
+TEST_CASE("ne pas déranger : la fin du mode cite la question d'une orchestration en pause") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    h.answer("brain", "@@DELEGUER 01\nA\n@@FIN\n@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    o.tick(h);
+    o.pause("vous");
+    h.t = localStamp(2026, 12, 27, 8, 0);
+    o.tick(h);
+    REQUIRE(h.notified.size() == 1);
+    CHECK(has(h.notified[0], "Quelle couleur ?"));
 }
 
 TEST_CASE("ne pas déranger : rien en attente, aucune notification à la fin") {
