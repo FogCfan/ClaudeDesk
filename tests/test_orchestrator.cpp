@@ -287,6 +287,38 @@ struct FakeHost : OrchestratorHost {
 
 }  // namespace
 
+TEST_CASE("orchestrateur : titre= nomme la tâche, mal fermé ou trop long il ne la fait pas perdre") {
+    Directives d = parseDirectives("@@DELEGUER 01 Modèle | modele=sonnet titre=\"Mode | ne pas déranger\" effort=low\nA.\n@@FIN\n"
+                                   "@@DELEGUER 02 Build | titre=\"Jamais fermé modele=haiku\nB.\n@@FIN\n"
+                                   "@@DELEGUER 03 Check titre=« " + std::string(300, 'z') + " »\nC.\n@@FIN");
+    REQUIRE(d.delegations.size() == 3);
+    CHECK(d.delegations[0].agent == "01 Modèle");
+    CHECK(d.delegations[0].model == "sonnet");
+    CHECK(d.delegations[0].effort == "low");
+    CHECK(d.delegations[1].agent == "02 Build");
+    CHECK(d.delegations[1].model == "haiku");
+    CHECK(d.delegations[1].task == "B.");
+    CHECK(d.delegations[2].agent == "03 Check");
+    CHECK(d.delegations[2].task == "C.");
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 3;
+    REQUIRE(o.start(h));
+    CHECK(h.brainPrompt.find("titre=") != std::string::npos);
+    h.answer("brain", "@@DELEGUER 01 Modèle | titre=\"Mode ne pas déranger\"\nReprends la zone des réglages.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : A.");
+    o.tick(h);
+    CHECK(h.convs["brain"].received.back().find("**Tâche :** Mode ne pas déranger\n") != std::string::npos);
+    bool named = false;
+    for (auto& e : o.log) named = named || e.text.find("→ 01 Modèle : Mode ne pas déranger") != std::string::npos;
+    CHECK(named);
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.toJson()["tasks"][0].value("title", "") == "Mode ne pas déranger");
+}
+
 TEST_CASE("orchestrateur : cycle complet jusqu'à @@TERMINE") {
     FakeHost h;
     Orchestrator o;
@@ -3064,6 +3096,34 @@ TEST_CASE("orchestrateur : compte rendu = message final, et fichiers modifiés p
         if (t.agent == "03 Check") CHECK(o.toJson()["tasks"][0]["files"][0][0] == "build/pytest.txt");
 }
 
+TEST_CASE("orchestrateur : le journal date la fin et la remise de chaque tâche, avec la raison d'un retard") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA.\n@@FIN\n@@DELEGUER 02 Build\nB.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : A.");
+    h.convs["brain"].st.busy = true;  // l'utilisateur discute avec l'orchestrateur
+    o.tick(h);
+    h.t += 60;
+    o.tick(h);
+    h.convs["brain"].st.busy = false;
+    h.answer("conv:02 Build", "**Fait** : B.");
+    o.tick(h);
+    std::string late, prompt;
+    for (auto& e : o.log) {
+        if (e.text.find("Remise de 01 Modèle") == 0) late = e.text;
+        if (e.text.find("Remise de 02 Build") == 0) prompt = e.text;
+    }
+    CHECK(late.find("tâche finie à ") != std::string::npos);
+    CHECK(late.find("remise à l'orchestrateur à ") != std::string::npos);
+    CHECK(late.find("1 min") != std::string::npos);
+    CHECK(late.find("orchestrateur occupé") != std::string::npos);
+    CHECK(prompt.find("remise à l'orchestrateur à ") != std::string::npos);
+    CHECK(prompt.find("retard") == std::string::npos);
+}
+
 TEST_CASE("orchestrateur : tâches typées (@@TACHE_LOCALE), tests d'abord") {
     FakeHost h;
     Orchestrator o;
@@ -4820,6 +4880,40 @@ TEST_CASE("orchestrateur : un fichier réservé met en file la tâche qui le ré
     CHECK(o2.tasks[1].reserve == std::vector<std::string>{"docs/**"});
 }
 
+TEST_CASE("orchestrateur : la file d'attente est annoncée avec sa position et sa raison") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 2;
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle | fichiers=docs/**\nA.\n@@FIN\n@@DELEGUER 02 Build | fichiers=docs/a.md\nB.\n@@FIN\n"
+                      "@@DELEGUER 03 Check\nC.\n@@FIN\n@@DELEGUER 01 Modèle\nD.\n@@FIN");
+    o.tick(h);
+    h.answer("conv:03 Check", "**Fait** : C.");
+    o.tick(h);
+    const std::string& r = h.convs["brain"].received.back();
+    CHECK(r.find("en file, position 1 : attend `docs/a.md` (réservé par 01 Modèle) : B.") != std::string::npos);
+    CHECK(r.find("en file, position 2 : attend la fin de sa tâche précédente : D.") != std::string::npos);
+}
+
+TEST_CASE("orchestrateur : écart aux fichiers réservés signalé sous le compte rendu") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle | fichiers=src/a/**\nA.\n@@FIN");
+    o.tick(h);
+    h.edits["conv:01 Modèle"] = {{"src/a/ok.cpp", 1001}, {"_captures/x.png", 1001}, {"/tmp/essai.py", 1001}};
+    for (int i = 1; i <= 7; ++i) h.edits["conv:01 Modèle"].push_back({"hors" + std::to_string(i) + ".txt", 1002});
+    h.edits["conv:01 Modèle"].push_back({"hors1.txt", 1003});
+    h.t = 1010;
+    h.answer("conv:01 Modèle", "**Fait** : A.");
+    o.tick(h);
+    const std::string& r = h.convs["brain"].received.back();
+    CHECK(r.find("**Fait** : A.\nHors des fichiers réservés : `hors1.txt`, `hors2.txt`, `hors3.txt`, `hors4.txt`, `hors5.txt` "
+                 "et 2 autre(s)\n") != std::string::npos);
+}
+
 TEST_CASE("orchestrateur : alerte de concurrence limitée à ce que la tâche a lu, modifié ou réservé") {
     FakeHost h;
     Orchestrator o;
@@ -4969,6 +5063,30 @@ TEST_CASE("orchestrateur : compte rendu long enregistré en entier, extrait tran
     CHECK(saved.find(longReport) < saved.find("**Tâche :**"));
     CHECK(saved.find("<!-- mesure ") < saved.find(longReport));
     CHECK(fs::exists(dir / ".claudedesk" / "comptes-rendus" / ".gitignore"));
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("orchestrateur : les comptes rendus de deux orchestrations se distinguent par leur nom") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("claudedesk_test_noms_" + util::newUuid().substr(0, 8));
+    fs::create_directories(dir);
+    auto run = [&](int64_t at) {
+        FakeHost h;
+        h.t = at;
+        h.projDir = util::pathToUtf8(dir);
+        Orchestrator o;
+        o.settings.objective = "x";
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@DELEGUER 01 Modèle\nA.\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "Fait.");
+        o.tick(h);
+        REQUIRE(!o.tasks.empty());
+        return o.tasks[0].reportFile;
+    };
+    CHECK(run(1000).find("comptes-rendus/o1000-c1-01-modele-1000.md") != std::string::npos);
+    CHECK(run(2000).find("comptes-rendus/o2000-c1-01-modele-2000.md") != std::string::npos);
+    std::error_code ec;
     fs::remove_all(dir, ec);
 }
 

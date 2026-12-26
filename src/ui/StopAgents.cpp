@@ -309,7 +309,7 @@ void App::drawAgentStopDialog() {
     if (task) {
         ImGui::TextColored(task->sent ? pal.accent : pal.link, "%s", task->sent ? "Au travail" : "En file");
         ImGui::SameLine();
-        ImGui::TextUnformatted(util::firstLine(claude::taskSummary(task->task), 160).c_str());
+        ImGui::TextUnformatted(util::firstLine(claude::taskName(*task), 160).c_str());
     }
     std::string effect = task && task->sent
         ? std::string("Son tour est coupé. ") +

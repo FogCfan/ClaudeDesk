@@ -4043,7 +4043,7 @@ void App::drawOrchestratorTeam(bool compact) {
         // Tâche du cycle
         ImGui::PushTextWrapPos(0);
         if (v.task) {
-            std::string t = util::firstLine(claude::taskSummary(v.task->task), compact ? 110 : 200);
+            std::string t = util::firstLine(claude::taskName(*v.task), compact ? 110 : 200);
             ui::plainText(t);
             if (ImGui::IsItemHovered()) {
                 ImGui::BeginTooltip();

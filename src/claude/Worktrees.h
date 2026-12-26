@@ -73,6 +73,7 @@ struct AgentLane {
     int64_t since = 0;              // début de l'étape en cours
     std::string title, tests;       // tâche en cours d'intégration, filtre ctest (vide = toute la suite)
     std::string detail;             // conflit : fichiers ; tests : résumé des échecs ; erreur : message
+    std::vector<std::string> changed;  // fichiers du commit de l'agent, relevés puis vidés par le moteur (non sauvegardé)
     std::string commit;             // commit d'intégration (court)
     std::string verifyNote;         // « 12/12 tests », « non vérifiée (aucune commande) »
     bool prepared = false;          // le worktree existe

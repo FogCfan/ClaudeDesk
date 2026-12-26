@@ -47,6 +47,7 @@ bool validTaskBranch(const std::string& name);
 struct Delegation {
     std::string agent;
     std::string task;
+    std::string title;   // `titre="…"` : nom court donné à la tâche, vide = résumé automatique
     std::string tests;   // isolation : tests à lancer après la fusion (motif ctest), vide = toute la suite
     std::string branch;  // isolation : branche nommée (`branche=exp/x`) où la tâche travaille, sans fusion
     std::string model;   // demandé par le cerveau (« opus »…), vide = défaut
@@ -864,6 +865,9 @@ struct OrchTask {
     // Compte rendu dont vient le message de commit : celui de la tâche, pas celui d'un renvoi.
     const std::string& titleReport() const { return priorReport.empty() ? report : priorReport; }
     std::string waitReason;     // pourquoi la tâche n'est pas encore partie (affichage, non sauvegardé)
+    std::string title;          // `titre=` : remplace le résumé automatique (voir taskName)
+    std::vector<std::string> committed;  // isolation : fichiers du commit de l'agent (ajouts faits hors outils compris)
+    std::string heldBy;         // terminée : ce qui a retardé sa remise au cerveau (non sauvegardé)
     bool held = false;          // en file et incapable de partir, même avec une place libre (non sauvegardé)
     bool followedUp = false;    // relancée une fois : elle avait fini sur un résultat « en arrière-plan »
     int warned = 0;             // seuils de contexte déjà signalés à l'agent
@@ -873,6 +877,9 @@ struct OrchTask {
     int64_t sentAt = 0, doneAt = 0;
     bool traced = false;        // sa ligne est écrite dans l'historique des tâches
 };
+
+// Nom d'une tâche partout où elle est citée : son titre (`titre=`), sinon le résumé automatique de sa consigne.
+inline std::string taskName(const OrchTask& t) { return t.title.empty() ? taskSummary(t.task) : t.title; }
 
 // Tâche de fond lancée par ClaudeDesk à la demande du cerveau (@@TACHE_DE_FOND).
 struct BackgroundJob {
@@ -1176,6 +1183,12 @@ private:
     // Fichiers modifiés par d'autres agents pendant la tâche `t` ("" = aucun) : ses tests ont pu porter sur du code
     // qui changeait, ou deux agents ont touché les mêmes fichiers.
     std::string concurrentEditsNote(const OrchTask& t) const;
+    std::string outsideReserveNote(const OrchTask& t) const;  // « Hors des fichiers réservés : … »
+    // Remises au cerveau notées au journal : marquées à la composition du message, écrites à son envoi.
+    struct Delivery { std::string agent, name; int64_t doneAt = 0; std::string why; };
+    std::vector<Delivery> toDeliver_;
+    void noteDeliveryWait(OrchestratorHost& h);
+    void logDeliveries(OrchestratorHost& h);
     std::string projectRoot_;  // dossier de travail (relevé avec les fichiers des tâches)
     void reviveTasks(OrchestratorHost& h);    // rouvre les conversations des tâches en vol ; renvoie celles interrompues
     bool sendReport(OrchestratorHost& h, bool partial);

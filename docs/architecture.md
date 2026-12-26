@@ -389,11 +389,24 @@ consigne), chemin donné au cerveau sous un extrait réellement raccourci ;
 notes de budget abrégées sous les comptes rendus (`budgetNotes(true)`) ; `observedCostsNote` exclut les tâches des
 comptes gratuits (`OrchTask::freeAccount`, coût fictif sans cache) ; `finalTurnText`/`lastTurnText` ignorent une
 entrée d'erreur qui répète le texte final (passerelle → compte rendu en double « [Erreur] »).
+Nom du fichier : `o<départ>-c<cycle>-<agent>-<fin>.md` (`runStartedAt` : le cycle repart à 1 à chaque orchestration ; les
+anciens fichiers gardent leur nom, rien ne l'analyse).
+
+### Suivi des tâches : titre, file d'attente, remise
+
+- `titre="…"` dans `@@DELEGUER` (`takeTitle`, lu avant les autres paramètres) : `taskName` le substitue à `taskSummary`
+  partout où la tâche est nommée. Guillemet jamais fermé : arrêt au paramètre suivant ; titre coupé à 100 octets.
+- File d'attente : sous « Toujours en cours », « en file, position N : <`waitReason`> ».
+- Remise : `markReported` marque, `logDeliveries` écrit au journal à l'envoi réel au cerveau (heure de fin, heure de
+  remise, raison au-delà de 10 s, relevée à chaque passage par `noteDeliveryWait`).
 
 ### Réservations de fichiers et concurrence
 
 Réservations : `fichiers=a,b/**` dans `@@DELEGUER` (`Delegation::reserve`, `OrchTask::reserve`) → une tâche dont un
 motif recoupe celui d'une tâche en cours attend (`reservationConflict`, `pathPatternsOverlap`) ; l'agent est prévenu.
+Écart signalé sous le compte rendu, sans blocage (`outsideReserveNote`) : fichiers modifiés par les outils et, en
+isolation, ceux du commit de l'agent (`committed`), hors `_captures/` et `.claudedesk/`. Arbre partagé : une écriture
+faite par une commande (Bash) n'est pas vue.
 Alerte de concurrence (`concurrentEditsNote`), arbre partagé : seulement les fichiers que la tâche a lus
 (`readsSince` → `fileReadsSince`), modifiés ou réservés ; code modifié ailleurs en une ligne à part ; documents non lus
 tus. Tâche en worktree (`OrchTask::isolated`) : seul un fichier modifié des deux côtés est signalé, comme risque de

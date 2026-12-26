@@ -78,6 +78,7 @@ OrchTask Orchestrator::taskFrom(const Delegation& del, int cycle) {
     OrchTask t;
     t.cycle = cycle;
     t.task = del.task;
+    t.title = del.title;
     t.model = del.model;
     t.effort = del.effort;
     t.modelChosen = !del.model.empty();
@@ -306,7 +307,7 @@ void Orchestrator::collectMission(OrchestratorHost& h, OrchTask& m, const Partic
                           friction(h, "directive", m.agent, "apres=", why, note);
                           m.superNote += "- " + note + "\n";
                       });
-        if (!t.done) addLog(&h, "↳ " + m.agent + " → " + t.agent + " : " + util::firstLine(taskSummary(t.task), 100));
+        if (!t.done) addLog(&h, "↳ " + m.agent + " → " + t.agent + " : " + util::firstLine(taskName(t), 100));
         spawned_.push_back(std::move(t));
         ++created;
     }
@@ -347,7 +348,7 @@ std::string Orchestrator::superReport(OrchestratorHost& h, OrchTask& m, bool par
             running += "- **" + t.agent + "** — " +
                        (t.sent ? "au travail depuis " + std::to_string(t.sentAt > 0 && h.now() > t.sentAt ? (h.now() - t.sentAt) / 60 : 0) + " min"
                                : std::string("en file d'attente")) +
-                       " : " + util::firstLine(taskSummary(t.task), 140) + "\n";
+                       " : " + util::firstLine(taskName(t), 140) + "\n";
             continue;
         }
         if (t.reported) continue;
@@ -358,7 +359,7 @@ std::string Orchestrator::superReport(OrchestratorHost& h, OrchTask& m, bool par
               : !t.guardNote.empty() ? " — INTERROMPUE PAR CLAUDEDESK (" + t.guardNote + ")"
                                      : " — terminé");
         if (!t.model.empty()) r += " (" + t.model + (t.effort.empty() ? "" : ", " + t.effort) + ")";
-        r += "\n**Tâche :** " + util::firstLine(taskSummary(t.task), 200) + "\n";
+        r += "\n**Tâche :** " + util::firstLine(taskName(t), 200) + "\n";
         if (t.calls > 0)
             r += "_" + (t.cost > 0 ? "≈ " + util::formatUsd(t.cost) + " · " : std::string()) + callsSummary(t.calls, t.tools) +
                  "_\n";

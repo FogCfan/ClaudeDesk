@@ -778,6 +778,13 @@ void Integrator::runCollect(Op& op, const CommandResult* r) {
                         ++n;
                         names.push_back(util::trim(line));
                     }
+                // Chemins rapportés au dossier du projet (sous-dossier du dépôt compris), comme les fichiers réservés.
+                std::string sub = relativeIn(projectDir, repoDir);
+                std::replace(sub.begin(), sub.end(), '\\', '/');
+                if (sub == ".") sub.clear();
+                if (!sub.empty() && sub.back() != '/') sub += '/';
+                for (const std::string& f : names)
+                    l.changed.push_back(!sub.empty() && util::startsWith(f, sub) ? f.substr(sub.size()) : f);
                 // Dossier de build créé par l'agent (build-dates/…) : jamais committé. Banc du 07/12 : deux dossiers
                 // de build fusionnés dans main, un cycle du cerveau pour les retirer.
                 op.buildDirs = buildDirsIn(names);
