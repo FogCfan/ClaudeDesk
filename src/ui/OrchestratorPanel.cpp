@@ -448,6 +448,19 @@ public:
         if (OpenConversation* oc = find(id)) oc->session->stop(false);  // en arrière-plan : l'interface ne se fige pas
     }
 
+    void notifyUser(const std::string& text) override {
+        ws::Folder* p = app.orchFolder(run);
+        app.toast((p ? p->name : std::string("Orchestrateur")) + " : " + text);
+        if (!app.windowFocused_) SDL_FlashWindow(app.window_, SDL_FLASH_UNTIL_FOCUSED);
+    }
+
+    int pendingPermissions() override {
+        int n = 0;
+        for (auto& oc : app.open_)
+            if (app.orchRunOf(oc->session->localId) == &run) n += (int)oc->session->permissions.size();
+        return n;
+    }
+
     void onEvent(const std::string& text, bool important) override {
         // À plusieurs orchestrations chargées, la notification nomme le projet.
         ws::Folder* p = app.orchRuns_.size() > 1 ? app.orchFolder(run) : nullptr;
@@ -913,7 +926,7 @@ void App::tickOrchestration(claude::OrchRun& run) {
     // Nouvelle question : la fenêtre système clignote ; la barre d'état et le sélecteur de pages le signalent.
     if (o.state == claude::OrchState::WaitingHuman && o.questionSeq != run.seenQuestion) {
         run.seenQuestion = o.questionSeq;
-        if (!windowFocused_) SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
+        if (!windowFocused_ && !o.quiet(util::nowUnix())) SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
     }
     if (o.changed && (now_ - run.lastSave > 2.0 || !o.running())) saveOrchestrator(run);
 }
@@ -2690,6 +2703,41 @@ void App::drawOrchestratorSettings() {
                 edit.rulesEditing = ImGui::IsItemActive();
                 if (ImGui::IsItemDeactivatedAfterEdit() && edit.rulesEdit != o.settings.standingRules)
                     o.settings.standingRules = edit.rulesEdit, o.changed = true;
+            }
+            if (show("quietUntil")) {
+                ImGui::TextUnformatted("Ne pas déranger");
+                help("quietUntil");
+                const int64_t clock = util::nowUnix();
+                const bool active = o.quiet(clock);
+                // Heure de fin en minutes depuis minuit : celle en cours, sinon le dernier choix (8 h au départ).
+                int* chosen = ImGui::GetStateStorage()->GetIntRef(ImGui::GetID("##quietAt"), 8 * 60);
+                const std::string shown = active ? claude::hourLabel(o.settings.quietUntil) : std::string();
+                if (int hh = 0, mm = 0; active && std::sscanf(shown.c_str(), "%d h %d", &hh, &mm) == 2) *chosen = hh * 60 + mm;
+                char preview[16];
+                std::snprintf(preview, sizeof preview, "%02d h %02d", *chosen / 60, *chosen % 60);
+                auto until = [&] {
+                    o.settings.quietUntil = claude::nextTimeOfDay(clock, *chosen / 60, *chosen % 60);
+                    o.changed = true;
+                };
+                if (active) ImGui::TextColored(pal.accent, "Ne pas déranger jusqu'à %s", shown.c_str());
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
+                if (ImGui::BeginCombo("##quietHour", active ? shown.c_str() : preview)) {
+                    for (int at = 0; at < 24 * 60; at += 15) {
+                        char label[16];
+                        std::snprintf(label, sizeof label, "%02d h %02d", at / 60, at % 60);
+                        if (ImGui::Selectable(label, at == *chosen)) {
+                            *chosen = at;
+                            if (active) until();
+                        }
+                        if (at == *chosen && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
+                    }
+                    ImGui::EndCombo();
+                }
+                ui::sameLineIfFits(ImGui::CalcTextSize("Activer").x + ImGui::GetStyle().FramePadding.x * 2);
+                if (active) {
+                    if (ImGui::Button("Arrêter##quiet")) o.settings.quietUntil = 0, o.changed = true;
+                } else if (ImGui::Button("Activer##quiet"))
+                    until();
             }
             if (show("level")) {
                                 ImGui::PushFont(fontBold, 0.0f);

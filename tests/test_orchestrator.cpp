@@ -236,6 +236,10 @@ struct FakeHost : OrchestratorHost {
         return nid;
     }
     int64_t now() override { return t; }
+    std::vector<std::string> notified;
+    void notifyUser(const std::string& text) override { notified.push_back(text); }
+    int permissions = 0;
+    int pendingPermissions() override { return permissions; }
     std::string projDir;
     std::string projectDir() override { return projDir; }
     CommandRunner* git = nullptr;
@@ -6308,4 +6312,189 @@ TEST_CASE("consignes du cerveau : identiques quels que soient l'heure et les con
     o.tick(h);
     CHECK(h.brainPrompt == first);
     CHECK(h.brainRules == rules);
+}
+
+// ---------------------------------------------------------------------------
+// « Ne pas déranger jusqu'à… »
+// ---------------------------------------------------------------------------
+
+static const char* kQuietLine =
+    "L'utilisateur ne veut pas être dérangé jusqu'à 08 h 00 : ne pose pas de question, tranche avec l'option prudente "
+    "et réversible et note ton choix pour le bilan ; ce qui est irréversible ou externe attend.";
+static const char* kNudge = "# Ne pas déranger";
+
+static int countOf(const std::vector<std::string>& got, const std::string& part) {
+    int n = 0;
+    for (auto& m : got) n += has(m, part) ? 1 : 0;
+    return n;
+}
+
+// Lancée à 14 h 05, « ne pas déranger » jusqu'au lendemain 8 h.
+static void startQuiet(FakeHost& h, Orchestrator& o) {
+    o.settings.objective = "x";
+    o.settings.quietUntil = localStamp(2026, 12, 27, 8, 0);
+    REQUIRE(o.start(h));
+}
+
+TEST_CASE("ne pas déranger : prochaine occurrence de l'heure choisie") {
+    const int64_t now = localStamp(2026, 12, 26, 23, 30);
+    CHECK(nextTimeOfDay(now, 8, 0) == localStamp(2026, 12, 27, 8, 0));
+    CHECK(nextTimeOfDay(now, 23, 45) == localStamp(2026, 12, 26, 23, 45));
+    CHECK(nextTimeOfDay(now, 23, 30) == localStamp(2026, 12, 27, 23, 30));
+    CHECK(hourLabel(localStamp(2026, 12, 27, 8, 0)) == "08 h 00");
+}
+
+TEST_CASE("ne pas déranger : réglage enregistré puis relu, vide par défaut") {
+    Orchestrator o;
+    CHECK(o.settings.quietUntil == 0);
+    o.settings.quietUntil = localStamp(2026, 12, 27, 8, 0);
+    Orchestrator o2;
+    o2.fromJson(o.toJson());
+    CHECK(o2.settings.quietUntil == localStamp(2026, 12, 27, 8, 0));
+}
+
+TEST_CASE("ne pas déranger : le cerveau est prévenu par ses messages, ses consignes système ne changent pas") {
+    FakeHost ref = clockHost();
+    Orchestrator plain;
+    plain.settings.objective = "x";
+    REQUIRE(plain.start(ref));
+    CHECK_FALSE(has(ref.convs["brain"].received.back(), "dérangé"));
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    CHECK(has(h.convs["brain"].received.back(), kQuietLine));
+    CHECK(h.brainPrompt == ref.brainPrompt);
+    CHECK(h.brainRules == ref.brainRules);
+    h.t = localStamp(2026, 12, 27, 9, 0);  // passé l'heure : la ligne disparaît
+    h.answer("brain", "@@DELEGUER 01\nA\n@@FIN");
+    o.tick(h);
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    CHECK_FALSE(has(h.convs["brain"].received.back(), "dérangé"));
+}
+
+TEST_CASE("ne pas déranger : question renvoyée une seule fois, puis elle attend") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    auto& got = h.convs["brain"].received;
+    h.answer("brain", "@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    o.tick(h);
+    CHECK(o.state == OrchState::WaitingHuman);
+    o.tick(h);
+    REQUIRE(got.size() == 2);
+    CHECK(has(got.back(), kNudge));
+    CHECK(has(got.back(), "Quelle couleur ?"));
+    CHECK(has(got.back(), kQuietLine));
+    h.answer("brain", "@@HUMAIN\nQuelle couleur, vraiment ?\n@@FIN");  // il insiste
+    for (int i = 0; i < 5; ++i) o.tick(h);
+    CHECK(got.size() == 2);
+    CHECK(o.state == OrchState::WaitingHuman);
+    CHECK(has(o.humanQuestion, "vraiment"));  // visible dans l'application
+    CHECK(h.notified.empty());
+}
+
+TEST_CASE("ne pas déranger : une autre question, après du travail fini, a droit à sa relance ; la même, non") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    auto& got = h.convs["brain"].received;
+    h.answer("brain", "@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    h.answer("brain", "@@DELEGUER 01\nA\n@@FIN");  // il tranche et avance
+    o.tick(h);
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    REQUIRE(got.size() == 3);  // compte rendu
+    std::string next;
+    int expected = 0;
+    SUBCASE("autre question") { next = "Quelle taille ?", expected = 2; }
+    SUBCASE("même question") { next = "Quelle couleur ?", expected = 1; }
+    h.answer("brain", "@@HUMAIN\n" + next + "\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    CHECK(countOf(got, kNudge) == expected);
+}
+
+TEST_CASE("ne pas déranger : pas de relance tant qu'un agent travaille") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    auto& got = h.convs["brain"].received;
+    h.answer("brain", "@@DELEGUER 01\nA\n@@FIN\n@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    CHECK(countOf(got, kNudge) == 0);
+    h.answer("conv:01 Modèle", "Fait : A.");
+    o.tick(h);
+    o.tick(h);
+    REQUIRE(countOf(got, kNudge) == 1);
+    CHECK(has(got.back(), "Fait : A."));  // l'avancement est joint
+}
+
+TEST_CASE("ne pas déranger : rien n'est accordé à la place de l'utilisateur") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    h.answer("brain", "@@NOUVEL_AGENT 04 Docs\nPourquoi : documenter.\n@@FIN");
+    o.tick(h);
+    for (int i = 0; i < 3; ++i) o.tick(h);
+    CHECK(o.state == OrchState::WaitingHuman);
+    CHECK(o.pendingAgents.size() == 1);
+    CHECK(h.convs["brain"].received.size() == 1);
+    h.t = localStamp(2026, 12, 27, 8, 0);
+    o.tick(h);
+    CHECK(o.pendingAgents.size() == 1);
+    CHECK(o.state == OrchState::WaitingHuman);
+}
+
+TEST_CASE("ne pas déranger : s'éteint à l'heure dite, une seule notification de ce qui attend") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    h.answer("brain", "@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    h.answer("brain", "@@HUMAIN\nQuelle couleur ?\n@@FIN");
+    o.tick(h);
+    h.permissions = 2;
+    h.t = localStamp(2026, 12, 27, 7, 59);
+    o.tick(h);
+    CHECK(h.notified.empty());
+    CHECK(o.quiet(h.t));
+    h.t = localStamp(2026, 12, 27, 8, 0);
+    for (int i = 0; i < 3; ++i) o.tick(h);
+    CHECK(o.settings.quietUntil == 0);
+    REQUIRE(h.notified.size() == 1);
+    CHECK(has(h.notified[0], "Quelle couleur ?"));
+    CHECK(has(h.notified[0], "2 autorisation"));
+}
+
+TEST_CASE("ne pas déranger : rien en attente, aucune notification à la fin") {
+    FakeHost h = clockHost();
+    Orchestrator o;
+    startQuiet(h, o);
+    h.t = localStamp(2026, 12, 27, 8, 0);
+    o.tick(h);
+    CHECK(o.settings.quietUntil == 0);
+    CHECK(h.notified.empty());
+}
+
+TEST_CASE("super agents : un membre qui a une tâche en file n'est pas libre") {
+    FakeHost h;
+    Orchestrator o;
+    withPilot(h, o);
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 10 Pilote\nMission.\n@@FIN");
+    o.tick(h);
+    auto& pilot = h.convs["conv:10 Pilote"];
+    // 02 sert à l'utilisateur : sa tâche reste en file. Le refus de « 03 Check » est à rendre, mais personne à relancer.
+    h.convs["conv:02 Build"].st.exists = true;
+    h.convs["conv:02 Build"].st.busy = true;
+    h.answer("conv:10 Pilote", "@@DELEGUER 01\na\n@@FIN\n@@DELEGUER 02\nb\n@@FIN\n@@DELEGUER 03 Check\nc\n@@FIN");
+    o.tick(h);
+    o.tick(h);
+    REQUIRE(h.convs["conv:02 Build"].received.empty());
+    CHECK(pilot.received.size() == 1);
 }

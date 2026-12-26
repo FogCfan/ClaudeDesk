@@ -80,7 +80,7 @@ un nouvel agent n'est JAMAIS créé sans l'accord de l'humain : `pendingAgents` 
 
 ### Super agents et missions
 
-super agents (`src/claude/SuperAgents.cpp`, `OrchestratorSettings::superAgents` = `SuperAgentDef{name, team}`) : une délégation à un super agent devient une MISSION (`OrchTask::mission`, pas de place dans maxParallel, pas de worktree, outils du cerveau via `SendOptions::coordinator`) ; son tour est lu par `collectMission` (ses @@DELEGUER → sous-tâches `parent`/`forParent`, ajoutées après le parcours via `spawned_` ; @@TERMINE ou @@HUMAIN = fin de mission), `pumpMissions` lui envoie les comptes rendus de sa sous-équipe (exclus de ceux du cerveau : `markReported`/`progressSection` sautent `forParent`), `releaseEndedMissions` rend au cerveau les sous-tâches d'une mission finie ou interrompue ; plafond `superMaxRounds`. Proposés par `@@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b` (même accord que les agents : `NewAgent::super`), définis aussi par le Designer (`DesignAgent::leads` → `applyDesign`) ou dans Exécution › Super agents.
+super agents (`src/claude/SuperAgents.cpp`, `OrchestratorSettings::superAgents` = `SuperAgentDef{name, team}`) : une délégation à un super agent devient une MISSION (`OrchTask::mission`, pas de place dans maxParallel, pas de worktree, outils du cerveau via `SendOptions::coordinator`) ; son tour est lu par `collectMission` (ses @@DELEGUER → sous-tâches `parent`/`forParent`, ajoutées après le parcours via `spawned_` ; @@TERMINE ou @@HUMAIN = fin de mission), `pumpMissions` lui envoie les comptes rendus de sa sous-équipe (au fil de l'eau seulement si un membre n'a aucune tâche, ni en cours ni en file) (exclus de ceux du cerveau : `markReported`/`progressSection` sautent `forParent`), `releaseEndedMissions` rend au cerveau les sous-tâches d'une mission finie ou interrompue ; plafond `superMaxRounds`. Proposés par `@@NOUVEAU_SUPER_AGENT <nom> | equipe=a, b` (même accord que les agents : `NewAgent::super`), définis aussi par le Designer (`DesignAgent::leads` → `applyDesign`) ou dans Exécution › Super agents.
 
 ### Journal des frictions
 
@@ -173,6 +173,21 @@ cerveau et la consigne de fin des tâches — ne jamais les laisser se contredir
 - `@@CONSIGNE … @@FIN` : ajoute les lignes au réglage, sans doublon exact (`noteStandingRules`, appelé par `tick`).
   Absent de `Directives::empty()` et `hasDirectives` : seul, ce bloc ne fait rien avancer. ⚠ Chaque réponse n'est lue
   qu'une fois (`rulesSeen_`), sinon une consigne retirée par l'utilisateur reviendrait.
+
+### Ne pas déranger (`quietUntil`, 2026-12-26)
+
+- `OrchestratorSettings::quietUntil` : instant de fin (secondes Unix), 0 = inactif, propre à chaque orchestration.
+  Réglages « Objectif et budget » : choix de l'heure (prochaine occurrence, `nextTimeOfDay`), « Arrêter ».
+- Pendant le mode : pas de clignotement de la fenêtre (question, demande d'autorisation, fin de tour des conversations
+  de cette orchestration). Demandes, notes dans l'application et journal restent visibles.
+- `sendBrain` ajoute après l'heure la consigne de trancher seul. ⚠ Jamais dans `brainPrompt` ni `brainAllowRules`.
+- Question `@@HUMAIN` (même posée avant le mode) sans tâche en cours ni en file : renvoyée au cerveau (`nudgeQuiet`).
+  Jamais deux fois le même texte, et une seule relance tant qu'aucune tâche n'a fini (`quietNudged_`, `quietSpent_`) :
+  sinon elle attend.
+- ⚠ Le mode n'accorde rien : autorisations d'outils, `@@ACCES`, publication, nouvel agent ou super agent attendent.
+  Une proposition d'agent en attente n'est pas renvoyée.
+- Passé l'instant (`tickQuiet`), le mode s'efface et `OrchestratorHost::notifyUser` résume en une fois ce qui attend,
+  s'il reste quelque chose. Un arrêt au bouton ne notifie pas.
 
 ### Dossier du dépôt (`repoDir`, 2026-12-26)
 Réglage par projet pour un dossier de travail qui n'est pas le dépôt (projet ouvert sur un dossier parent). Relatif ou

@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -212,6 +213,10 @@ std::vector<TextSegment> splitDirectiveSegments(const std::string& text);
 
 // « Nous sommes le samedi 26 décembre 2026, 14 h 05. » : heure locale, en français quelle que soit la langue du système.
 std::string clockLine(int64_t unixSeconds);
+// « 08 h 00 » (heure locale).
+std::string hourLabel(int64_t unixSeconds);
+// Prochaine occurrence de cette heure locale, strictement après `now`.
+int64_t nextTimeOfDay(int64_t now, int hour, int minute);
 
 // Vrai si la commande en enchaîne plusieurs par « ; » ou un retour à la ligne : son code de sortie n'est alors que
 // celui de la dernière. Guillemets, commentaires, « \ » en fin de ligne, « && », boucles et conditions ne comptent
@@ -348,6 +353,9 @@ public:
     virtual bool apiKeyBilling() { return false; }
     virtual std::string planName() { return {}; }               // « Claude Max »…
     virtual int64_t now() = 0;                                  // secondes Unix
+    // Une notification à l'utilisateur (fin de « ne pas déranger ») et ses demandes d'autorisation en attente.
+    virtual void notifyUser(const std::string& /*text*/) {}
+    virtual int pendingPermissions() { return 0; }
     virtual void onEvent(const std::string& /*text*/, bool /*important*/) {}
     // Rotation de contexte : récap de la conversation puis nouvelle conversation dans le même dossier (la mémoire
     // cowork — notes, synthèse, récaps — y est injectée). Renvoie "" tant que le récap est en cours, puis l'id de la
@@ -549,6 +557,8 @@ struct OrchestratorSettings {
     // Consignes durables de l'utilisateur (texte libre, une par ligne) : jointes aux messages au cerveau, jamais à ses
     // consignes système (cache).
     std::string standingRules;
+    // « Ne pas déranger jusqu'à… » : instant de fin (secondes Unix), 0 = inactif. S'éteint seul passé cet instant.
+    int64_t quietUntil = 0;
     // Isolation des agents : un worktree git par agent, fusion vérifiée dans orch/integration, avance de la branche
     // de l'humain quand son arbre est propre (docs/worktrees/00-spec.md). Prime sur agentGit pour les agents.
     IsolationSettings isolation;
@@ -995,6 +1005,7 @@ public:
     void stop();  // arrêt définitif (les tours en cours continuent dans leurs conversations)
     void tick(OrchestratorHost& h);
     // Réponse de l'utilisateur à une question @@HUMAIN (envoyée au cerveau).
+    bool quiet(int64_t now) const { return settings.quietUntil > now; }  // « ne pas déranger » en cours
     bool answerHuman(OrchestratorHost& h, const std::string& answer);
     // Une conversation a été remplacée par une neuve (« Repartir du récap », rotation de contexte) : le cerveau
     // ou l'agent concerné suit la nouvelle ; un cerveau neuf recevra le rappel de l'objectif à son prochain message.
@@ -1111,6 +1122,8 @@ private:
     bool sendBrain(OrchestratorHost& h, const std::string& text);
     void handleBrainAnswer(OrchestratorHost& h, const std::string& text);
     void absorbAccess(OrchestratorHost& h, const Directives& d);      // @@ACCES
+    void tickQuiet(OrchestratorHost& h);                              // fin de « ne pas déranger »
+    bool nudgeQuiet(OrchestratorHost& h);                             // question sans équipe au travail : renvoyée une fois
     void noteStandingRules(OrchestratorHost& h);                      // @@CONSIGNE de la dernière réponse du cerveau
     void syncAccess(OrchestratorHost& h);  // fin d'objectif, et réglages du cerveau tenus à jour
     void applyBrainSwitch(OrchestratorHost& h, const Directives& d);  // @@CERVEAU (brainSelfModel)
@@ -1311,6 +1324,8 @@ private:
     std::string brainRefresher(bool withObjective) const;      // rappel de l'objectif et de l'équipe pour un cerveau tout neuf
     std::string rulesTold_;                  // consignes permanentes telles que le cerveau les a reçues
     bool rulesDue_ = false;                  // démarrage ou reprise : à joindre au prochain message
+    bool quietSpent_ = false;                // relance faite, aucune tâche finie depuis
+    std::set<std::string> quietNudged_;      // questions déjà renvoyées : jamais deux fois la même
     std::string rulesSeen_;                  // réponse dont les @@CONSIGNE sont déjà notées (conversation:tour)
     bool brainRefresh_ = false;              // cerveau neuf : son prochain message commence par brainRefresher()
     bool reviveOnTick_ = false;              // rechargée avec une question en attente et des tâches en vol

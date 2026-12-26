@@ -1444,10 +1444,7 @@ std::vector<TextSegment> splitDirectiveSegments(const std::string& text) {
     return out;
 }
 
-std::string clockLine(int64_t unixSeconds) {
-    static const char* const kDays[] = {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"};
-    static const char* const kMonths[] = {"janvier", "février", "mars",      "avril",   "mai",      "juin",
-                                          "juillet", "août",    "septembre", "octobre", "novembre", "décembre"};
+static std::tm localTm(int64_t unixSeconds) {
     const std::time_t t = (std::time_t)unixSeconds;
     std::tm tm{};
 #ifdef _WIN32
@@ -1455,10 +1452,38 @@ std::string clockLine(int64_t unixSeconds) {
 #else
     localtime_r(&t, &tm);
 #endif
+    return tm;
+}
+
+std::string clockLine(int64_t unixSeconds) {
+    static const char* const kDays[] = {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"};
+    static const char* const kMonths[] = {"janvier", "février", "mars",      "avril",   "mai",      "juin",
+                                          "juillet", "août",    "septembre", "octobre", "novembre", "décembre"};
+    const std::tm tm = localTm(unixSeconds);
     const std::string minutes = (tm.tm_min < 10 ? "0" : "") + std::to_string(tm.tm_min);
     return std::string("Nous sommes le ") + kDays[tm.tm_wday] + " " + std::to_string(tm.tm_mday) +
            (tm.tm_mday == 1 ? "er " : " ") + kMonths[tm.tm_mon] + " " + std::to_string(tm.tm_year + 1900) + ", " +
            std::to_string(tm.tm_hour) + " h " + minutes + ".";
+}
+
+std::string hourLabel(int64_t unixSeconds) {
+    const std::tm tm = localTm(unixSeconds);
+    char out[16];
+    std::snprintf(out, sizeof out, "%02d h %02d", tm.tm_hour, tm.tm_min);
+    return out;
+}
+
+int64_t nextTimeOfDay(int64_t now, int hour, int minute) {
+    std::tm tm = localTm(now);
+    tm.tm_hour = hour;
+    tm.tm_min = minute;
+    tm.tm_sec = 0;
+    tm.tm_isdst = -1;  // le changement d'heure de la nuit est pris en compte
+    std::tm tomorrow = tm;
+    int64_t at = (int64_t)std::mktime(&tm);
+    if (at > now) return at;
+    ++tomorrow.tm_mday;
+    return (int64_t)std::mktime(&tomorrow);
 }
 
 std::string orchestratorMessageTitle(const std::string& userText) {
@@ -4620,6 +4645,8 @@ bool Orchestrator::start(OrchestratorHost& h) {
     brainRotating_ = false;
     pendingBrain_.clear();
     rulesDue_ = true;
+    quietSpent_ = false;
+    quietNudged_.clear();
     subscription = resolveSubscription(settings, h.isSubscription());
     lastFiveHour_ = h.utilization("five_hour");
     if (lastFiveHour_ >= 0) beginWindow(lastFiveHour_);
@@ -4731,6 +4758,10 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     else if (rules.empty() && !rulesTold_.empty())
         wire += "\n\n# Consignes permanentes de l'utilisateur\nElles sont levées : ne les applique plus.";
     wire += "\n\n" + clockLine(h.now());
+    if (quiet(h.now()))
+        wire += "\n\nL'utilisateur ne veut pas être dérangé jusqu'à " + hourLabel(settings.quietUntil) +
+                " : ne pose pas de question, tranche avec l'option prudente et réversible et note ton choix pour le "
+                "bilan ; ce qui est irréversible ou externe attend.";
     if (!sendTo(h, brainConvId, wire, opt)) {
         pauseFrom(OrchState::Thinking, "envoi impossible à l'orchestrateur (Claude Code introuvable ?)", &h);
         return false;
@@ -4740,6 +4771,65 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     lastActiveAt_ = (double)h.now();
     state = OrchState::Thinking;
     changed = true;
+    return true;
+}
+
+void Orchestrator::tickQuiet(OrchestratorHost& h) {
+    const int64_t until = settings.quietUntil;
+    if (until > h.now()) return;
+    // Éteint (à l'heure dite ou par l'utilisateur) : les prochaines questions repartent de zéro.
+    quietSpent_ = false;
+    quietNudged_.clear();
+    if (until <= 0) return;
+    settings.quietUntil = 0;
+    changed = true;
+    std::vector<std::string> waiting;
+    if (state == OrchState::WaitingHuman || (state == OrchState::Paused && !humanQuestion.empty())) {
+        if (!humanQuestion.empty()) waiting.push_back("une question (« " + util::firstLine(humanQuestion, 100) + " »)");
+    }
+    if (!pendingAgents.empty()) waiting.push_back(std::to_string(pendingAgents.size()) + " nouvel agent à accepter ou refuser");
+    if (const int n = h.pendingPermissions(); n > 0) waiting.push_back(std::to_string(n) + " autorisation(s) d'outil");
+    if (access.hasPending()) waiting.push_back("une demande d'accès hors du projet");
+    if (publish_.state == PublishState::Pending) waiting.push_back("un envoi en ligne à autoriser");
+    if (waiting.empty()) return;
+    std::string list;
+    for (auto& w : waiting) list += (list.empty() ? "" : ", ") + w;
+    const std::string text = "Fin de « ne pas déranger ». En attente : " + list + ".";
+    addLog(&h, text);
+    h.notifyUser(text);
+}
+
+// Question posée pendant « ne pas déranger » alors que personne ne travaille : renvoyée au cerveau. Jamais deux fois la
+// même, et pas de nouvelle relance tant qu'aucune tâche n'a fini depuis la précédente : pas de boucle de messages.
+bool Orchestrator::nudgeQuiet(OrchestratorHost& h) {
+    // Une proposition d'agent attend l'accord de l'utilisateur : rien à trancher à sa place.
+    if (!quiet(h.now()) || quietSpent_ || humanQuestion.empty() || !pendingAgents.empty() || tasksInFlight() > 0)
+        return false;
+    const std::string asked = util::trim(humanQuestion);
+    if (quietNudged_.count(asked) || !h.ensureOpen(brainConvId)) return false;
+    ParticipantStatus st = h.status(brainConvId);
+    if (!st.exists || st.busy || !usageOk(h)) return false;
+    std::string msg = "# Ne pas déranger : décide sans l'utilisateur\n\nTu as posé cette question alors que plus aucun "
+                      "agent ne travaille :\n\n" + asked +
+                      "\n\nTranche avec l'option prudente et réversible et note ton choix pour le bilan, ou avance sur un "
+                      "travail indépendant. Ceci n'est pas une réponse de l'utilisateur et n'accorde rien : autorisations, "
+                      "accès, publication, nouvel agent et tout ce qui est irréversible ou externe attendent son accord. Si "
+                      "rien d'autre n'est possible, repose ta question : elle attendra l'heure de fin.\n\n";
+    bool news = !teamNotes_.empty();
+    for (auto& t : tasks)
+        if (t.done && !t.reported && !t.forParent) news = true;
+    if (news) {
+        msg += "# Avancement de l'équipe depuis la question\n\n" + progressSection(h.now());
+        markReported();
+    }
+    quietSpent_ = true;
+    quietNudged_.insert(asked);
+    qaHistory.push_back({h.now(), humanQuestion, "(ne pas déranger : renvoyée à l'orchestrateur)"});
+    while (qaHistory.size() > 50) qaHistory.pop_front();
+    questions.clear();
+    humanQuestion.clear();
+    addLog(&h, "Ne pas déranger : question renvoyée à l'orchestrateur pour qu'il tranche.", true);
+    sendBrain(h, msg);
     return true;
 }
 
@@ -5248,13 +5338,17 @@ void Orchestrator::traceTask(OrchTask& t, const char* state) {
 void Orchestrator::traceDoneTasks() {
     for (auto& t : tasks) {
         if (!t.done || t.integrating || t.verifying) t.traced = false;  // repartie : sa ligne sera remplacée
-        else if (!t.traced) traceTask(t);
+        else if (!t.traced) {
+            traceTask(t);
+            if (t.sent) quietSpent_ = false;  // du travail a avancé : une autre question peut être renvoyée
+        }
     }
 }
 
 void Orchestrator::tick(OrchestratorHost& h) {
     syncAccess(h);
     noteStandingRules(h);
+    tickQuiet(h);
     // En sortie, quel que soit le chemin pris : les tâches finies pendant ce passage sont notées.
     struct Trace {
         Orchestrator& o;
@@ -5357,7 +5451,8 @@ void Orchestrator::tick(OrchestratorHost& h) {
                 questions.clear();
                 addLog(&h, "Vous avez répondu : l'orchestrateur reprend.");
                 handleBrainAnswer(h, st.lastText);
-            }
+            } else
+                nudgeQuiet(h);
             break;
         }
         case OrchState::UsagePause: {
@@ -7740,6 +7835,7 @@ json Orchestrator::toJson() const {
               {"remoteName", s.remoteName},
               {"repoDir", s.repoDir},
               {"standingRules", s.standingRules},
+              {"quietUntil", s.quietUntil},
               {"workerMode", s.workerMode},
               {"agentApprovals", s.agentApprovals},
               {"brainMode", s.brainMode},
@@ -7809,6 +7905,8 @@ json Orchestrator::toJson() const {
             {"rulesTold", rulesTold_},
             {"rulesDue", rulesDue_},
             {"rulesSeen", rulesSeen_},
+            {"quietSpent", quietSpent_},
+            {"quietNudged", quietNudged_},
             {"agentConv", agentConv},
             {"tasks", jt},
             {"jobs", jj},
@@ -7907,6 +8005,7 @@ void Orchestrator::fromJson(const json& j) {
     st.remoteName = s.value("remoteName", st.remoteName);
     st.repoDir = repoDirSetting(s.value("repoDir", st.repoDir));
     st.standingRules = s.value("standingRules", st.standingRules);
+    st.quietUntil = s.value("quietUntil", st.quietUntil);
     st.workerMode = s.value("workerMode", st.workerMode);
     st.agentApprovals = s.value("agentApprovals", st.agentApprovals);
     // Version 5 : « tout accepter » par défaut. L'ancien défaut (« edits », ou rien) suit ; « ask », choix explicite,
@@ -7998,6 +8097,8 @@ void Orchestrator::fromJson(const json& j) {
     rulesTold_ = j.value("rulesTold", std::string());
     rulesDue_ = j.value("rulesDue", false);
     rulesSeen_ = j.value("rulesSeen", std::string());
+    quietSpent_ = j.value("quietSpent", false);
+    quietNudged_ = j.value("quietNudged", std::set<std::string>{});
     agentConv.clear();
     if (j.contains("integrator")) integ.fromJson(j["integrator"]);
     if (j.contains("agentConv") && j["agentConv"].is_object())

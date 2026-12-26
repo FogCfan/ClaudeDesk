@@ -17,6 +17,10 @@ const std::vector<Entry>& entries() {
          "Ce que l'orchestrateur doit toujours respecter, une consigne par ligne. Elles survivent au résumé de\n"
          "sa conversation. Modifiables à tout moment ; il peut aussi noter celles que vous lui dites.",
          ""},
+        {"quietUntil", Group::Goal, Sub::None, "Ne pas déranger",
+         "Jusqu'à l'heure choisie, aucune notification. L'orchestrateur est prié de trancher seul avec\n"
+         "prudence ; une question sans équipe au travail lui est renvoyée. Rien n'est autorisé à votre place.",
+         ""},
         {"level", Group::Goal, Sub::None, "Niveau de budget",
          "Le budget est la contrainte principale d'une orchestration : chaque niveau règle d'un coup\n"
          "la dépense autorisée, les modèles permis, la réflexion maximale, le nombre d'agents en parallèle\n"

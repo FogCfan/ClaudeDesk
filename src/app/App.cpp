@@ -1476,7 +1476,9 @@ void App::processAsyncResults() {
         s.update(now_);
         // Demande réglée d'office : avant la notification et le journal, qui ne signalent que ce qui attend.
         if (s.permissions.size() > perms) autoApproveAgents(oc.get());
-        if (s.permissions.size() > perms && !windowFocused_ && settings_.notifyOnFinish)
+        const claude::OrchRun* quietRun = orchRunOf(s.localId);  // « ne pas déranger » : rien ne clignote
+        if (s.permissions.size() > perms && !windowFocused_ && settings_.notifyOnFinish &&
+            !(quietRun && quietRun->engine.quiet(util::nowUnix())))
             SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
         // Journal d'activité : nouvelles entrées et nouvelles demandes
         if (oc->seenEntries == (size_t)-1 || oc->seenEntries > s.entries.size()) oc->seenEntries = s.entries.size();
@@ -1604,7 +1606,9 @@ void App::wireSession(claude::ClaudeSession& s) {
                 }
                 pushActivity(*oc, ActivityKind::Done, txt);
             }
-        if (!windowFocused_ && settings_.notifyOnFinish) SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
+        const claude::OrchRun* quietRun = orchRunOf(sess.localId);
+        if (!windowFocused_ && settings_.notifyOnFinish && !(quietRun && quietRun->engine.quiet(util::nowUnix())))
+            SDL_FlashWindow(window_, SDL_FLASH_UNTIL_FOCUSED);
     };
 }
 

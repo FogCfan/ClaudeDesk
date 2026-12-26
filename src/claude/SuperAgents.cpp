@@ -390,13 +390,16 @@ void Orchestrator::pumpMissions(OrchestratorHost& h) {
             continue;
         }
         bool fresh = false, inflight = false;
-        std::vector<std::string> busy;
+        std::vector<std::string> busy;  // membres qui ont une tâche, au travail ou en file
+        int running = 0;
         for (auto& t : tasks) {
             if (t.forParent && t.parent == m.agent) {
                 if (!t.done) inflight = true;
                 else if (!t.reported) fresh = true;
             }
-            if (t.sent && !t.done && !t.mission) busy.push_back(t.agent);
+            if (t.done || t.mission) continue;
+            busy.push_back(t.agent);
+            if (t.sent) ++running;
         }
         if (!fresh) {
             if (!inflight) {  // plus rien pour lui (sous-tâches relevées ailleurs) : il conclut
@@ -414,7 +417,7 @@ void Orchestrator::pumpMissions(OrchestratorHost& h) {
             if (def)
                 for (auto& n : def->team)
                     if (std::find(busy.begin(), busy.end(), n) == busy.end()) freeMember = true;
-            if (!freeMember || (int)busy.size() >= std::max(1, settings.maxParallel) || !h.agentSlot(false)) continue;
+            if (!freeMember || running >= std::max(1, settings.maxParallel) || !h.agentSlot(false)) continue;
         }
         const bool wasClosing = m.closing;
         std::string report = superReport(h, m, inflight);
