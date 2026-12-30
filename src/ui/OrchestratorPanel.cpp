@@ -152,6 +152,25 @@ public:
         return v;
     }
 
+    bool askQuick(const std::string& prompt) override {
+        run.quick.reset();
+        if (app.claudeExe_.empty()) return false;
+        auto answer = std::make_shared<claude::QuickAnswer>();
+        answer->state = claude::QuickAnswer::State::Pending;
+        auto job = std::make_unique<claude::OneShot>();
+        job->label = "Choix de la conduite";
+        job->onDone = [answer](claude::OneShot& j) {
+            answer->state = j.ok() ? claude::QuickAnswer::State::Done : claude::QuickAnswer::State::Failed;
+            answer->text = j.result();
+            answer->costUsd = j.costUsd();
+        };
+        if (!job->start(app.claudeExe_, "haiku", prompt, util::pathToUtf8(util::homeDir()))) return false;
+        app.jobs_.push_back(std::move(job));
+        run.quick = std::move(answer);
+        return true;
+    }
+    claude::QuickAnswer quickAnswer() override { return run.quick ? *run.quick : claude::QuickAnswer{}; }
+
     std::string openBrain(const std::string& hint, const std::string& systemPrompt,
                           const std::vector<std::string>& tools, const std::vector<std::string>& allowRules,
                           const std::vector<std::string>& addDirs) override {
@@ -231,22 +250,6 @@ public:
         return oc->session->localId;
     }
 
-    void recapConversations(const std::vector<std::string>& ids) override { app.requestRecaps(ids); }
-
-    // Nouvel agent accepté par l'humain : un thème de plus dans le projet, la fiche de rôle en notes.
-    std::string createAgent(const std::string& name, const std::string& notes, std::string& error) override {
-        ws::Folder* p = app.orchFolder(run);
-        if (!p) {
-            error = "le projet n'existe plus dans vos projets";
-            return {};
-        }
-        ws::Folder* f = app.workspace_.createFolder(p, name, &error);
-        if (!f) return {};
-        f->notes = notes;
-        app.workspace_.saveFolderMeta(f);
-        return f->name;
-    }
-
     bool ensureOpen(const std::string& id) override {
         if (id.empty()) return false;
         if (find(id)) return true;
@@ -272,6 +275,8 @@ public:
             for (const char* f : {"--disable-slash-commands", "--strict-mcp-config"})
                 if (s.config.extraArgs.find(f) == std::string::npos)
                     s.config.extraArgs += (util::trim(s.config.extraArgs).empty() ? "" : " ") + std::string(f);
+            // Liste d'outils choisie par l'utilisateur pour cette conversation : gardée.
+            if (!opt.brain && !opt.coordinator && s.config.enabledTools.empty()) s.config.enabledTools = opt.tools;
             s.dirty = true;
         }
         // Super agent : outils de coordination (lecture seule, comme le cerveau), appliqués s'ils diffèrent — relance
@@ -530,12 +535,17 @@ bool App::loadOrchestrator(ws::Folder* project) {
     std::string txt;
     if (util::readFile(project->path / kOrchFile, txt)) {
         try {
-            orch_->fromJson(json::parse(txt));
+            const json saved = json::parse(txt);
+            orch_->fromJson(saved);
+            // Enregistrée avant le choix automatique : il s'applique au prochain départ, sauf agent déjà désigné.
+            if (!saved.contains("settings") || !saved["settings"].contains("autoLead"))
+                orch_->settings.autoLead = orch_->settings.soloAgent.empty();
         } catch (const std::exception& e) {
             toast(std::string("Orchestrateur illisible : ") + e.what(), true);
         }
     } else {
         claude::applyBudgetPreset(orch_->settings, claude::BudgetPreset::Medium);
+        orch_->settings.autoLead = true;
         // Nouvel orchestrateur : réglé d'après le type du projet
         if (!project->projectKind.empty()) {
             const auto& info = claude::projectKindInfo(claude::projectKindFromId(project->projectKind));
@@ -3189,7 +3199,10 @@ void App::drawOrchestratorSettings() {
             }
             if (show("workerModel")) {
                 ImGui::SeparatorText("Agents (si l'orchestrateur ne précise rien)");
-                modelCombo("Modèle##agents", o.settings.defaultWorkerModel, "Celui de la conversation");
+                const bool sonnet = o.settings.autoLead && std::find(o.settings.allowedModels.begin(), o.settings.allowedModels.end(),
+                                                                     "sonnet") != o.settings.allowedModels.end();
+                modelCombo("Modèle##agents", o.settings.defaultWorkerModel, sonnet ? "Automatique (Sonnet)" : "Celui de la conversation");
+                help("workerModel");
                 effortCombo("Réflexion##agents", o.settings.defaultWorkerEffort, "Celui de la conversation");
             }
             if (show("brain")) {
@@ -3219,6 +3232,41 @@ void App::drawOrchestratorSettings() {
         endSection();
         if (section("exec", "Exécution", page::Group::Exec)) {
             if (section("team", "Équipe", page::Sub::Team)) {
+                if (show("soloAgent")) {
+                    ImGui::SetNextItemWidth(w);
+                    const bool named = !o.settings.soloAgent.empty(), automatic = !named && o.settings.autoLead;
+                    const std::string shown = named ? o.settings.soloAgent + " seul" : automatic ? "Automatique" : "Équipe complète";
+                    if (ImGui::BeginCombo("Qui mène l'objectif", shown.c_str())) {
+                        if (ImGui::Selectable("Automatique", automatic)) {
+                            o.settings.soloAgent.clear();
+                            o.settings.autoLead = true;
+                            o.changed = true;
+                        }
+                        if (ImGui::Selectable("Équipe complète", !named && !automatic)) {
+                            o.settings.soloAgent.clear();
+                            o.settings.autoLead = false;
+                            o.changed = true;
+                        }
+                        if (ws::Folder* proj = orchProjectFolder())
+                            for (ws::Folder* ch : proj->agents()) {
+                                if (o.isSuperAgent(ch->name)) continue;
+                                if (ImGui::Selectable((ch->name + " seul").c_str(), o.settings.soloAgent == ch->name)) {
+                                    o.settings.soloAgent = ch->name;
+                                    o.changed = true;
+                                }
+                            }
+                        ImGui::EndCombo();
+                    }
+                    help("soloAgent");
+                }
+                if (show("soloReview") && o.settings.autoLead && o.settings.soloAgent.empty()) {
+                    bool review = o.settings.soloReviewTokens > 0;
+                    if (ui::checkboxWrapped("L'agent relit son travail (gros objectif, ou ouvert)", &review)) {
+                        o.settings.soloReviewTokens = review ? claude::kSoloReviewTokens : 0;
+                        o.changed = true;
+                    }
+                    help("soloReview");
+                }
                 if (show("maxParallel")) {
                     ImGui::SetNextItemWidth(w);
                     changedIf(ui::sliderInt("Agents en parallèle", &o.settings.maxParallel, 1, 6));
@@ -3695,7 +3743,7 @@ void App::drawOrchestratorSettings() {
                 ImGui::EndDisabled();
             }
             if (show("lean")) {
-                changedIf(ImGui::Checkbox("Conversations allégées (sans skills, sous-agents ni serveurs MCP)", &o.settings.leanAgents));
+                changedIf(ImGui::Checkbox("Conversations allégées (outils utiles seulement, sans skills ni serveurs MCP)", &o.settings.leanAgents));
                 help("lean");
             }
             ui::endDisclosure();
@@ -4293,17 +4341,18 @@ void App::drawOrchestratorPage() {
     const bool finished = launched && orch_->state == claude::OrchState::Finished;
     if (!launched) {
         drawOrchestratorProjectCombo(fs * 16);
-        ui::helpMarker("L'orchestrateur mène le projet à votre place. Chaque thème (dossier) du projet est un agent\n"
-                       "de son équipe ; il examine le dépôt, confie des tâches aux agents (plusieurs en parallèle, avec le\n"
-                       "modèle adapté), lit leurs comptes rendus, vérifie, et recommence jusqu'à atteindre l'objectif.\n"
-                       "Il s'arrête sur une question pour vous, le budget, le nombre d'étapes ou les limites d'usage.");
+        ui::helpMarker("Donnez un objectif : ClaudeDesk le mène à votre place. Chaque thème (dossier) du projet est un\n"
+                       "agent. Le plus souvent, un seul agent fait tout, du plan au contrôle : c'est le moins cher.\n"
+                       "L'orchestrateur ne se réveille que si cet agent échoue ou se dit bloqué.\n"
+                       "Pour qu'il dirige toujours l'équipe : Réglages › Exécution › Équipe, « Qui mène l'objectif ».\n"
+                       "Arrêt sur une question pour vous, le budget, le nombre d'étapes ou les limites d'usage.");
     }
     ws::Folder* proj = orchProjectFolder();
 
     if (!orch_ || !proj) {
         ImGui::Spacing();
         ImGui::TextWrapped("Choisissez un projet dont les thèmes sont des agents (ex. « E7 Twin »). "
-                           "L'orchestrateur les fera travailler ensemble jusqu'à l'objectif.");
+                           "ClaudeDesk confie l'objectif à celui qui convient.");
         return;
     }
     if (proj->agents().empty())

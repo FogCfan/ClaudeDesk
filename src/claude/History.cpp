@@ -26,6 +26,27 @@ std::string encodeProjectDir(const std::string& path) {
 
 static fs::path projectsRoot() { return util::claudeConfigDir() / "projects"; }
 
+std::string duplicateSession(const std::string& id, const fs::path& configDir) {
+    if (id.empty() || id.find_first_not_of("0123456789abcdefABCDEF-") != std::string::npos) return {};
+    const fs::path base = configDir.empty() ? util::claudeConfigDir() : configDir;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(base / "projects", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const fs::path file = it->path() / (id + ".jsonl");
+        std::error_code none;
+        std::string text;
+        if (!fs::is_regular_file(file, none) || !util::readFile(file, text)) continue;
+        const std::string copy = util::newUuid();
+        // Le champ seulement : ailleurs, l'identifiant est dans le chemin de fichiers qui restent à l'originale.
+        util::replaceAll(text, "\"sessionId\":\"" + id + "\"", "\"sessionId\":\"" + copy + "\"");
+        if (!util::writeFileAtomic(it->path() / (copy + ".jsonl"), text)) return {};
+        // Sans ces fichiers, la copie marche aussi ; elle ne peut seulement pas les remettre en état.
+        if (const fs::path kept = base / "file-history" / id; fs::is_directory(kept, none))
+            fs::copy(kept, base / "file-history" / copy, fs::copy_options::recursive, none);
+        return copy;
+    }
+    return {};
+}
+
 static int64_t fileTimeUnix(const fs::path& p) {
     std::error_code ec;
     auto ft = fs::last_write_time(p, ec);

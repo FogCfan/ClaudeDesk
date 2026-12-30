@@ -64,6 +64,7 @@ void Settings::load(const std::string& path) {
     artifactPreviews = j.value("artifactPreviews", artifactPreviews);
     webPreviews = j.value("webPreviews", webPreviews);
     notifyOnFinish = j.value("notifyOnFinish", notifyOnFinish);
+    closeToTray = j.value("closeToTray", closeToTray);
     autoRefreshUsage = j.value("autoRefreshUsage", autoRefreshUsage);
     confirmBypass = j.value("confirmBypass", confirmBypass);
     tutorialSeen = j.value("tutorialSeen", tutorialSeen);
@@ -135,7 +136,7 @@ std::string Settings::dump() const {
               {"uiScale", uiScale},           {"theme", theme}, {"compactUi", compactUi}, {"simpleMode", simpleMode}, {"prepareUpdates", prepareUpdates}, {"orchMaxAgents", orchMaxAgents}, {"orchUsageCeiling", orchUsageCeiling}, {"enterSends", enterSends},
               {"panelProjects", panelProjects}, {"panelInspector", panelInspector}, {"panelUsage", panelUsage}, {"panelConfig", panelConfig}, {"panelsNote", panelsNote},
               {"showThinking", showThinking}, {"expandTools", expandTools},     {"wrapCode", wrapCode}, {"artifactPreviews", artifactPreviews}, {"webPreviews", webPreviews},
-              {"notifyOnFinish", notifyOnFinish}, {"autoRefreshUsage", autoRefreshUsage}, {"confirmBypass", confirmBypass},
+              {"notifyOnFinish", notifyOnFinish}, {"closeToTray", closeToTray}, {"autoRefreshUsage", autoRefreshUsage}, {"confirmBypass", confirmBypass},
               {"injectContext", injectContext}, {"autoRecap", autoRecap},       {"recapModel", recapModel},
               {"autosaveSeconds", autosaveSeconds}, {"recentCwds", recentCwds}, {"promptHistory", promptHistory},
               {"openOrchestrations", openOrchestrations}, {"openTabs", openTabs}, {"resumeConversations", resumeConversations}, {"activeTab", activeTab}, {"tutorialSeen", tutorialSeen}, {"launchCount", launchCount},

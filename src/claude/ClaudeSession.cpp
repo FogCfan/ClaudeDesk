@@ -100,6 +100,8 @@ bool ClaudeSession::startProcess() {
 
     process_ = std::make_unique<Process>();
     if (envProvider) process_->extraEnv = envProvider(*this);
+    // Copie des fichiers avant chaque modification, comme dans le terminal : sans elle, pas de retour en arrière.
+    process_->extraEnv.push_back({"CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1"});
     if (!process_->start(claudeExe, args, cwd)) {
         addSystemNote(process_->error(), true);
         process_.reset();
@@ -120,10 +122,111 @@ void ClaudeSession::writeJson(const json& j) {
     process_->write(j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n");
 }
 
-void ClaudeSession::sendControl(const std::string& subtype, json extra) {
-    if (!processRunning()) return;
+std::string ClaudeSession::sendControl(const std::string& subtype, json extra) {
+    if (!processRunning()) return {};
     extra["subtype"] = subtype;
-    writeJson({{"type", "control_request"}, {"request_id", "ctl-" + std::to_string(++controlCounter_)}, {"request", extra}});
+    std::string id = "ctl-" + std::to_string(++controlCounter_);
+    writeJson({{"type", "control_request"}, {"request_id", id}, {"request", extra}});
+    return id;
+}
+
+// --- Retour en arrière -------------------------------------------------------------------------------------------
+
+bool ClaudeSession::previewRewind(size_t entry) {
+    if (rewind_.working() || state == SessionState::Busy) return false;
+    if (entry >= entries.size() || entries[entry].kind != EntryKind::User) return false;
+    if (restartPending) restartPending = false, stop();
+    rewind_ = {};
+    rewind_.entry = entry;
+    rewind_.uuid = entries[entry].uuid;
+    rewind_.phase = Rewind::Phase::Ready;
+    if (rewind_.uuid.empty() || claudeSessionId.empty()) {
+        rewind_.error = "Ce message date d'avant le suivi des fichiers.";
+        return true;
+    }
+    if (!processRunning() && !startProcess()) {
+        rewind_.error = "Claude Code n'a pas démarré.";
+        return true;
+    }
+    rewind_.phase = Rewind::Phase::Preview;
+    rewindRequest("rewind_files", {{"user_message_id", rewind_.uuid}, {"dry_run", true}});
+    return true;
+}
+
+bool ClaudeSession::applyRewind(bool files) {
+    if (rewind_.phase != Rewind::Phase::Ready || state == SessionState::Busy) return false;
+    if (rewind_.entry >= entries.size() || entries[rewind_.entry].kind != EntryKind::User) return false;
+    const bool live = !rewind_.uuid.empty() && !claudeSessionId.empty() && (processRunning() || startProcess());
+    if (files && rewind_.canFiles && live) {
+        rewind_.phase = Rewind::Phase::Files;
+        rewindRequest("rewind_files", {{"user_message_id", rewind_.uuid}});
+        return true;
+    }
+    rewind_.phase = Rewind::Phase::Conversation;
+    if (live) rewindRequest("rewind_conversation", {{"target_message_uuid", rewind_.uuid}});
+    else rewindFinish("", false);
+    return true;
+}
+
+void ClaudeSession::cancelRewind() {
+    if (rewind_.working()) return;
+    rewind_ = {};
+    rewindId_.clear();
+    rewindQueued_ = {};
+}
+
+void ClaudeSession::rewindRequest(const std::string& subtype, json extra) {
+    rewindSince_ = lastNow_;
+    rewindId_.clear();
+    if (state == SessionState::Starting) rewindQueued_ = {subtype, std::move(extra)};
+    else rewindId_ = sendControl(subtype, std::move(extra));
+}
+
+void ClaudeSession::rewindAnswer(bool ok, const json& resp, const std::string& error) {
+    rewindId_.clear();
+    rewindQueued_ = {};
+    std::string why = !error.empty() ? error : jstr(resp, "error");
+    if (rewind_.phase == Rewind::Phase::Preview) {
+        rewind_.phase = Rewind::Phase::Ready;
+        rewind_.canFiles = ok && resp.value("canRewind", false);
+        for (auto& f : resp.value("filesChanged", json::array()))
+            if (f.is_string()) rewind_.files.push_back(f.get<std::string>());
+        rewind_.insertions = (int)jint(resp, "insertions");
+        rewind_.deletions = (int)jint(resp, "deletions");
+        if (!rewind_.canFiles) rewind_.error = why.empty() ? "Claude Code n'a pas gardé l'état des fichiers." : why;
+    } else if (rewind_.phase == Rewind::Phase::Files) {
+        if (!ok || !resp.value("canRewind", false))
+            return rewindFinish(why.empty() ? "les fichiers n'ont pas pu être remis dans leur état d'avant" : why, true);
+        rewind_.phase = Rewind::Phase::Conversation;
+        if (processRunning()) rewindRequest("rewind_conversation", {{"target_message_uuid", rewind_.uuid}});
+        else rewindFinish("", false);
+    } else if (rewind_.phase == Rewind::Phase::Conversation) {
+        // Session impossible à raccourcir (message déjà résumé par /compact…) : elle est abandonnée, et Claude reçoit
+        // le fil restant au prochain message (App::contextFor).
+        rewindFinish("", ok && resp.value("rewound", false));
+    }
+}
+
+void ClaudeSession::rewindFinish(const std::string& error, bool keepSession) {
+    const size_t at = rewind_.entry;
+    rewind_ = {};
+    rewindId_.clear();
+    rewindQueued_ = {};
+    std::string text;
+    if (error.empty() && at < entries.size()) {
+        text = entries[at].text;
+        entries.erase(entries.begin() + (std::ptrdiff_t)at, entries.end());
+        streamingEntry_ = -1;
+        lastUserText_.clear();
+        lastUserImages_.clear();
+        if (!keepSession) {
+            stop();
+            claudeSessionId.clear();
+            for (auto& e : entries) e.uuid.clear();  // identifiants de la session abandonnée
+        }
+        dirty = true;
+    }
+    if (onRewound) onRewound(*this, text, error);
 }
 
 json ClaudeSession::userMessage(const std::string& text, const std::vector<ImageAttachment>& images) {
@@ -150,6 +253,7 @@ void ClaudeSession::send(const std::string& text, const std::vector<ImageAttachm
     if (!mediaDir.empty())
         for (auto& im : images)
             if (std::string p = saveMediaImage(mediaDir, im.mediaType, im.base64); !p.empty()) e.media.push_back(p);
+    e.uuid = util::newUuid();  // la CLI émet alors les command_lifecycle de ce message
     entries.push_back(e);
     if (title == "Nouvelle conversation" || title.empty()) title = util::firstLine(text, 60);
     dirty = true;
@@ -164,7 +268,7 @@ void ClaudeSession::send(const std::string& text, const std::vector<ImageAttachm
     if (!processRunning()) {
         if (!startProcess()) return;
     }
-    msg["uuid"] = util::newUuid();  // la CLI émet alors les command_lifecycle de ce message
+    msg["uuid"] = e.uuid;
     if (state == SessionState::Busy) writeMidTurn(std::move(msg), false);
     else writeJson(msg);
     if (state != SessionState::Busy) turnStartTime = lastNow_;
@@ -324,6 +428,9 @@ void ClaudeSession::restart() {
 
 void ClaudeSession::update(double now) {
     lastNow_ = now;
+    // Pas de réponse, ou processus disparu : l'aperçu se passe des fichiers, l'action s'arrête sans rien retirer.
+    if (rewind_.phase == Rewind::Phase::Preview || rewind_.working())
+        if (!processRunning() || now - rewindSince_ > 60) rewindAnswer(false, json::object(), "Claude Code n'a pas répondu.");
     if (!process_) return;
     for (auto& l : process_->poll()) {
         if (l.isStderr) {
@@ -331,6 +438,7 @@ void ClaudeSession::update(double now) {
             if (stderrLog.size() > 500) stderrLog.erase(stderrLog.begin(), stderrLog.begin() + 100);
         } else {
             handleLine(l.text, now);
+            if (!process_) return;  // session abandonnée par un retour en arrière (rewindFinish)
         }
     }
     if (!process_->running()) {
@@ -338,6 +446,7 @@ void ClaudeSession::update(double now) {
         for (auto& l : process_->poll()) {
             if (l.isStderr) stderrLog.push_back(l.text);
             else handleLine(l.text, now);
+            if (!process_) return;
         }
         int code = process_->exitCode();
         bool wasBusy = state == SessionState::Busy;
@@ -355,9 +464,16 @@ void ClaudeSession::update(double now) {
         if (triedResume_ && !sawInit_ && notFound && !lastUserText_.empty()) {
             addSystemNote("La session Claude Code d'origine est introuvable : nouvelle session (le résumé est injecté s'il existe).");
             claudeSessionId.clear();
+            Entry* last = nullptr;
+            for (auto& e : entries) {
+                e.uuid.clear();  // identifiants de la session introuvable
+                if (e.kind == EntryKind::User) last = &e;
+            }
+            if (last) last->uuid = util::newUuid();
             if (startProcess()) {
-                json content = lastUserText_;
-                writeJson({{"type", "user"}, {"message", {{"role", "user"}, {"content", content}}}});
+                json msg = userMessage(lastUserText_, {});
+                if (last) msg["uuid"] = last->uuid;
+                writeJson(msg);
                 state = SessionState::Busy;
             }
             return;
@@ -468,6 +584,8 @@ void ClaudeSession::handleInit(const json& j) {
 void ClaudeSession::handleControlResponse(const json& j) {
     json r = j.value("response", json::object());
     std::string id = jstr(r, "request_id");
+    if (!rewindId_.empty() && id == rewindId_)
+        return rewindAnswer(jstr(r, "subtype") != "error", r.value("response", json::object()), jstr(r, "error"));
     if (jstr(r, "subtype") == "error") {
         addSystemNote("Commande refusée par Claude Code : " + jstr(r, "error"), true);
         return;
@@ -493,6 +611,10 @@ void ClaudeSession::handleControlResponse(const json& j) {
         if (state == SessionState::Starting) {
             state = SessionState::Idle;
             statusText.clear();
+        }
+        if (!rewindQueued_.first.empty()) {
+            auto q = std::exchange(rewindQueued_, {});
+            rewindId_ = sendControl(q.first, std::move(q.second));
         }
     } else if (resp.contains("model")) {
         activeModel = jstr(resp, "model", activeModel);
@@ -823,7 +945,13 @@ bool ClaudeSession::resendLast(const std::string& note) {
     lastUserText_ = text;
     lastUserImages_ = images;
     if (!startProcess()) return false;
-    writeJson(userMessage(text, images));
+    json msg = userMessage(text, images);
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it)
+        if (it->kind == EntryKind::User) {
+            msg["uuid"] = it->uuid = util::newUuid();
+            break;
+        }
+    writeJson(msg);
     turnStartTime = lastNow_;
     state = SessionState::Busy;
     statusText = "Envoi…";

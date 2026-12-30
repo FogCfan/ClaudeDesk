@@ -9,7 +9,7 @@ namespace app {
 inline bool isDemoPanel(const std::string& panel, bool realWork) {
     if (realWork) return false;
     for (const char* prefix : {"orchestrator:", "dashboard:", "publier:", "a-vous", "consigne", "autorisation",
-                               "acces-discussion", "attention"})
+                               "acces-discussion", "attention", "relecture", "planifiees", "retour"})
         if (panel.rfind(prefix, 0) == 0) return true;
     return false;
 }

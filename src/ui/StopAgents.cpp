@@ -80,6 +80,7 @@ void App::requestQuit() {
         return;
     }
     showQuitDialog_ = true;
+    if (trayHidden_) showFromTray();
     // Fermée depuis la barre des tâches alors que la fenêtre est réduite : on la montre pour poser la question.
     if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window_);
     SDL_RaiseWindow(window_);
@@ -134,6 +135,7 @@ void App::stopAgents(AgentStop mode, bool closing, bool shownOnly) {
 
 void App::enterBackground() {
     backgroundQuit_ = true;
+    trayHidden_ = false;
     showQuitDialog_ = false;
     saveAll();
     settings_.save(settingsPath_);
@@ -146,8 +148,7 @@ void App::enterBackground() {
 
 void App::leaveBackground(const std::string& why) {
     backgroundQuit_ = false;
-    std::error_code ec;
-    fs::remove(util::pathFromUtf8(dataDir_) / kLockFile, ec);
+    clearPresence();
     SDL_ShowWindow(window_);
     if (dash_) SDL_ShowWindow(dash_->window);
     SDL_RestoreWindow(window_);
@@ -155,16 +156,23 @@ void App::leaveBackground(const std::string& why) {
     if (!why.empty()) toast(why);
 }
 
+void App::clearPresence() {
+    std::error_code ec;
+    fs::remove(util::pathFromUtf8(dataDir_) / kLockFile, ec);
+}
+
+bool App::beatPresence() {
+    if (now_ - lastBackgroundBeat_ < 1.0) return false;
+    const fs::path dir = util::pathFromUtf8(dataDir_);
+    lastBackgroundBeat_ = now_;
+    util::writeFileAtomic(dir / kLockFile, std::to_string((long long)util::nowUnix()) + "\n");
+    std::error_code ec;
+    return fs::remove(dir / kWakeFile, ec);
+}
+
 void App::tickBackground() {
     if (!backgroundQuit_) return;
-    const fs::path dir = util::pathFromUtf8(dataDir_);
-    if (now_ - lastBackgroundBeat_ >= 2.0) {
-        lastBackgroundBeat_ = now_;
-        util::writeFileAtomic(dir / kLockFile, std::to_string((long long)util::nowUnix()) + "\n");
-    }
-    std::error_code ec;
-    if (fs::exists(dir / kWakeFile, ec)) {
-        fs::remove(dir / kWakeFile, ec);
+    if (beatPresence()) {
         leaveBackground("ClaudeDesk était resté ouvert pour laisser finir les agents : fenêtre rouverte.");
         return;
     }

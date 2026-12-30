@@ -383,12 +383,18 @@ DelegatePreview delegatePreview(const std::filesystem::path& projectDir, const s
     std::string txt = live;
     if (!txt.empty() || util::readFile(projectDir / "_orchestrateur.json", txt)) {
         try {
-            o.fromJson(nlohmann::json::parse(txt));
+            const auto saved = nlohmann::json::parse(txt);
+            o.fromJson(saved);
+            // Même règle qu'au chargement (loadOrchestrator) : le récapitulatif annonce la conduite du départ.
+            if (!saved.contains("settings") || !saved["settings"].contains("autoLead"))
+                o.settings.autoLead = o.settings.soloAgent.empty();
         } catch (const std::exception&) {
             out.unreadable = true;
         }
-    } else
+    } else {
         claude::applyBudgetPreset(o.settings, claude::BudgetPreset::Medium);
+        o.settings.autoLead = true;
+    }
     if (util::readFile(projectDir / "_orchestrateur.suite.json", txt)) {
         const auto prepared = nlohmann::json::parse(txt, nullptr, false);
         if (prepared.is_object()) o.applyPrepared(prepared);

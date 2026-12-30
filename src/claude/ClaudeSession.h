@@ -54,6 +54,19 @@ struct ImageAttachment {
     std::string name;
 };
 
+// Retour en arrière jusqu'avant un message : d'abord un aperçu (rien n'est touché), puis l'action.
+struct Rewind {
+    enum class Phase { None, Preview, Ready, Files, Conversation };
+    Phase phase = Phase::None;
+    size_t entry = 0;                // message visé, dans `entries`
+    std::string uuid;                // son identifiant ; vide : conversation d'avant cette fonction
+    bool canFiles = false;           // Claude Code sait remettre les fichiers dans leur état d'avant
+    std::vector<std::string> files;  // fichiers qui changeraient
+    int insertions = 0, deletions = 0;
+    std::string error;               // pourquoi les fichiers ne peuvent pas être remis
+    bool working() const { return phase == Phase::Files || phase == Phase::Conversation; }
+};
+
 class ClaudeSession {
 public:
     ClaudeSession();
@@ -143,6 +156,15 @@ public:
     // Renvoie le dernier message (après une reconnexion) dans un processus neuf, sans le répéter dans le fil.
     bool resendLast(const std::string& note = "Message renvoyé après la reconnexion.");
     void addSystemNote(const std::string& text, bool error = false);
+    // Retour en arrière avant le message `entry` (de l'utilisateur). previewRewind demande ce qui changerait, sans rien
+    // toucher ; applyRewind remet les fichiers (si demandé et possible), puis retire ce message et la suite du fil.
+    // Les fichiers modifiés par une commande ne sont pas suivis par Claude Code. Session au repos seulement.
+    bool previewRewind(size_t entry);
+    bool applyRewind(bool files);
+    void cancelRewind();  // sans effet une fois l'action lancée
+    const Rewind& rewind() const { return rewind_; }
+    // Fin de l'action : texte du message retiré. En cas d'échec, `error` est renseigné et le fil n'a pas changé.
+    std::function<void(ClaudeSession&, const std::string& text, const std::string& error)> onRewound;
 
     // À appeler à chaque image : lit les sorties du processus et met à jour l'état.
     void update(double now);
@@ -172,7 +194,14 @@ private:
     // Message écrit pendant un tour : gardé jusqu'à ce que la CLI le dise lu (command_lifecycle).
     void writeMidTurn(nlohmann::json msg, bool automatic);
     void messageTaken(const std::string& uuid);
-    void sendControl(const std::string& subtype, nlohmann::json extra = nlohmann::json::object());
+    std::string sendControl(const std::string& subtype, nlohmann::json extra = nlohmann::json::object());
+    void rewindRequest(const std::string& subtype, nlohmann::json extra);  // attend l'initialisation si besoin
+    void rewindAnswer(bool ok, const nlohmann::json& resp, const std::string& error);
+    void rewindFinish(const std::string& error, bool keepSession);
+    Rewind rewind_;
+    std::string rewindId_;                                    // commande de contrôle en cours
+    std::pair<std::string, nlohmann::json> rewindQueued_;     // à envoyer dès que Claude Code est prêt
+    double rewindSince_ = 0;
     void flushPendingSends();
     static nlohmann::json userMessage(const std::string& text, const std::vector<ImageAttachment>& images);
 

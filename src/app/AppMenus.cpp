@@ -81,6 +81,7 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Nouvelle conversation", util::shortcutText("Ctrl+N").c_str())) newConversation(nullptr);
         if (ImGui::MenuItem("Nouveau projet…")) openNewProject_ = true;
         if (ImGui::MenuItem("Concevoir un projet avec le Designer…", util::shortcutText("Ctrl+4").c_str())) page_ = 3;
+        if (ImGui::MenuItem("Tâches planifiées…")) showSchedule_ = true;
         if (ImGui::MenuItem("Importer…")) openImport();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Discussions de Claude (application, terminal, claude.ai) ou projet d'un autre ordinateur");
@@ -106,7 +107,7 @@ void App::drawMenuBar() {
                 ImGui::EndMenu();
             }
         }
-        if (ImGui::MenuItem("Quitter", util::shortcutText("Alt+F4").c_str())) requestQuit();
+        if (ImGui::MenuItem("Quitter", settings_.closeToTray ? "" : util::shortcutText("Alt+F4").c_str())) requestQuit();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Session", s != nullptr)) {
@@ -137,6 +138,10 @@ void App::drawMenuBar() {
             ImGui::SetClipboardText(cmd.c_str());
             toast("Commande copiée : " + cmd);
         }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Relire les modifications…")) openReview(*oc), page_ = 0;
+        if (ImGui::MenuItem("Dupliquer la conversation", nullptr, false, conversationActionBlocked(*oc).empty()))
+            duplicateLater_ = s->localId;
         ImGui::Separator();
         if (ImGui::MenuItem("Fermer l'onglet", util::shortcutText("Ctrl+W").c_str())) closeConversation(active_);
         ImGui::EndMenu();
@@ -332,7 +337,7 @@ void App::drawWindowControls(float barX1, float barY0, float barY1) {
         if (clicked) {
             if (i == 0) SDL_MinimizeWindow(window_);
             else if (i == 1) maxed ? SDL_RestoreWindow(window_) : SDL_MaximizeWindow(window_);
-            else requestQuit();
+            else closeWindow();
         }
     }
 }

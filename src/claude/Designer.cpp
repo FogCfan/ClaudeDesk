@@ -577,6 +577,7 @@ const char* budgetName(BudgetPreset p) {
 
 void applyDesign(const ProjectDesign& d, OrchestratorSettings& s) {
     applyBudgetPreset(s, budgetPresetFromName(d.budget));
+    s.autoLead = true;  // comme un projet neuf : enregistré à faux, il vaudrait « Équipe complète », 2 à 6 fois plus chère
     std::string o = util::trim(d.objective);
     if (!d.milestones.empty()) {
         o += "\n\nJalons, dans l'ordre :\n";

@@ -340,6 +340,49 @@ défaut.
 - ⚠ Toute nouvelle consigne du cerveau citant haiku ou sonnet doit avoir son remplacement dans `excellencePrompt` (un test
   le vérifie). Capture : `quality` dans `_orchestrateur.json`, puis `--panel orchestrator:modeles`.
 
+### Un seul agent (`soloAgent`) et outils des agents
+
+- `OrchestratorSettings::soloAgent` (nom d'un agent, "" = équipe complète ; Exécution › Équipe › « Qui mène l'objectif ») :
+  `startSolo` lui confie l'objectif sans tour du cerveau, `concludeSolo` termine sur son compte rendu. Échec, garde-fou,
+  interruption ou « BLOQUÉ : … » en tête d'une ligne : le cerveau reçoit l'objectif et le compte rendu (`soloBrainIdle_`),
+  puis l'orchestration est ordinaire. Ignoré, avec une ligne au journal : agent disparu, super agent, `suggest`.
+  Garde-fous d'une tâche `solo` : appels × 3, ni limite ni avertissement de contexte.
+- `autoLead` (« Automatique » ; faux dans le moteur, vrai pour un projet neuf ou enregistré avant ce réglage) : au départ, `startAuto`
+  pose `leadPrompt` à Haiku (`OrchestratorHost::askQuick`, hors conversation), `parseLead` lit la réponse et `pollLead` l'applique.
+  `LeadMode::Solo` : `startSolo`. `Split` : un lot par agent (`OrchTask::part`), puis `assembleParts` confie l'assemblage à celui dont
+  le contexte est le plus court, comme tâche `solo`. Lot en échec ou « BLOQUÉ » : le cerveau reçoit tout.
+- Objectif ouvert (`LeadMode::Open`, réponse « ouvert » de Haiku : choix de fond à faire, ou produit sans comportement décrit) : un
+  agent seul aussi, qui se relit toujours (`openObjective_`). L'équipe ne démarre plus d'elle-même : seulement si on la choisit.
+- Questions du départ (objectif ouvert) : Haiku propose trois questions au plus (`openQuestionsPrompt`, `parseOpenQuestions`), ou AUCUNE
+  si l'objectif dit que personne ne répondra. `lead_` passe par `Questions` puis `Answers` (état `WaitingHuman`, formulaire habituel) ; la
+  réponse rejoint l'objectif de l'agent (`openNotes_`, `ledObjective`), et celui du cerveau s'il est réveillé, sans tour d'orchestrateur.
+  Sans réponse en `kOpenWaitSeconds` (10 min ; la saisie en cours repousse le délai) ou en « ne pas déranger » : l'agent commence seul.
+- Relecture (`startReview`, `reviewMission` ; conduite automatique, projets de code) : après un objectif ouvert, ou à partir de
+  `soloReviewTokens` jetons écrits (défaut `kSoloReviewTokens` = 80 000 ; 0 = jamais, même ouvert). L'auteur relit dans SA conversation :
+  `dispatch` ne la renouvelle pas pour une tâche `review`, même longue. `soloReport_` garde le premier compte rendu : bilan final, ou
+  message au cerveau si la relecture échoue. Arrêtée par l'utilisateur : l'objectif reste atteint. Une seule relecture par objectif.
+- Réveil du cerveau (`sendBrain`, `soloBrainIdle_`) : il lève la difficulté, puis rend la main par `@@DELEGUER <agent> | jusquaubout=oui`
+  (`OrchTask::handback`) ; `concludeSolo` termine alors sur ce compte rendu. ⚠ `concludeSolo` avance `brainTurnsAtSend_` : sinon
+  `tickFinished` relit la dernière réponse du cerveau et relance le travail sans fin.
+- Demandes successives : l'agent du domaine reprend sa conversation (`agentConv` survit à `start`). Froide, trop longue ou après 6 tâches,
+  `rotationReason` la remplace. Pourquoi : `docs/journal.md`, « grouper les demandes ».
+- `OrchestratorSettings::autoLead` vaut faux par défaut dans la structure : tout ce qui crée un `_orchestrateur.json` doit le mettre à vrai
+  (`loadOrchestrator`, `delegatePreview`, `applyDesign`), sinon le projet part en équipe complète.
+- Pas de choix automatique (`autoLeadApplies`) : agent désigné, propositions, super agents, voie locale, Excellence.
+- Sans modèle d'agent réglé, ces tâches prennent Sonnet (`unledModel`) : la conversation garderait sinon le modèle le plus cher.
+  Ni tri par difficulté, ni relecture par un autre modèle, ni consigne « test avant, test après », ni liste des cas écrite d'avance,
+  ni consigne d'essai dans un navigateur, ni leçons des demandes passées : mesurés sans gain démontré
+  (`docs/journal.md`, « vraies demandes rejouées »).
+- Ni la taille (mesuré jusqu'à 8 300 lignes) ni un objectif flou ne justifient l'équipe : `docs/journal.md`, « gros projets » et
+  « objectifs flous ».
+- ⚠ Toute réponse douteuse retombe sur un seul agent. `kLeadPartLines` et le texte de `leadPrompt` vont ensemble : les changer
+  demande de refaire le tri d'exemples et la mesure (`docs/journal.md`, « agent seul ou équipe »).
+- `leanWorkerTools` : outils passés par `--tools` à une conversation d'agent **neuve** et allégée. Une liste choisie par
+  l'utilisateur dans la conversation est gardée. ⚠ Un agent qui a besoin d'un autre outil doit y être ajouté ici.
+- Coût d'une tâche : `costAtSend` ne bouge qu'à l'envoi ; ce qui est déjà dans `spentUsd` (mission, correction après un
+  conflit) est dans `billed`. ⚠ Ne pas remettre `costAtSend` au coût courant : le compte rendu n'afficherait que la correction.
+- Mesures (`docs/journal.md`, 2026-12-26) : lire avant de changer un modèle par défaut ou de chercher une économie.
+
 ### Consignes préparées (`_orchestrateur.suite.json`)
 
 Consignes préparées pour la session suivante : `<projet>/_orchestrateur.suite.json`
@@ -474,7 +517,8 @@ sinon un tour.
 cerveau : `chainedFollowUp`), `ressource=<nom>` (exclusive pour toute la tâche, dans `reservationConflict`),
 `@@CERVEAU modele=… effort=…` (`brainSelfModel`), `brainExtraDirs` (--add-dir), « produit propre » (`cleanProduct` :
 consignes, commits neutres `Integrator::commitMessage` (titre `commitTitle` : message proposé, sinon ligne conventionnelle,
-sinon « Fait », la consigne en dernier ; au-delà de 72 caractères, coupé entre deux mots et entier dans le corps), `scanTraces` sur `addedTextsSince` → renvoi une fois à
+sinon « Fait », la consigne en dernier ; au-delà de 72 caractères, coupé entre deux mots et entier dans le corps), `scanTraces` sur `addedTextsSince` (rien dans
+un dossier nommé `ClaudeDesk` : agents et cycles y sont le sujet) → renvoi une fois à
 l'agent, `steeringAllowed`), ce renvoi garde le premier compte rendu (`priorReport`, sous `kRetouchTitle`, coupé à part par
 `clipReport`), sauf si la réponse en redit chaque ligne, et le message de commit vient toujours du premier
 (`OrchTask::titleReport`), `noAttribution` (--settings includeCoAuthoredBy/attribution), compte rendu vide relancé
@@ -674,6 +718,37 @@ Orchestrations non chargées : `app/DashSaved` (testé) n'extrait que les champs
 `TerminalProcess`, connexion détectée par `auth status` toutes les 2 s, puis renvoi des messages refusés
 (`ClaudeSession::resendLast`) ; l'orchestrateur est mis en pause à l'échec et repris après ; un tour refusé
 faute de connexion ne compte pas dans `stats.turns`). Carte d'erreur : `drawAuthErrorCard`.
+
+### Relire les modifications, commit et envoi (`ReviewPanel`, `claude/ChangeReview`, 2026-12-26)
+
+Fenêtre « Modifications » (puce de l'en-tête, « … », menu Session, palette) : différences du dépôt, « Cette conversation »
+ou « Tout le dépôt » ; un clic sur une ligne ouvre une remarque, et « Envoyer à Claude » les envoie en un seul message
+(`reviewMessage`). Hors d'un dépôt git, les différences viennent des appels Edit / Write (`filesFromEntries`).
+« Commit et envoi… » : commit seul, avec push, ou avec pull request (`gh`). `Sender` s'arrête à la première erreur et ne
+force JAMAIS un push ; seuls les fichiers cochés partent, ce que l'utilisateur a déjà préparé (`git add`) reste préparé.
+`secretWarnings` signale clés et `.env` sans afficher leur valeur ; les commits déjà faits ne sont pas contrôlés.
+Rien ne part sans clic. Tests : `tests/test_change_review.cpp` (vrais dépôts temporaires, distant local).
+
+### Dupliquer, revenir avant un message (`ConversationActions.cpp`, 2026-12-26)
+
+Dupliquer : `claude::duplicateSession` copie aussitôt le fichier de session et `file-history` sous un nouvel identifiant.
+⚠ Pas `--fork-session` : il ne copie qu'au premier message, avec ce que l'originale a reçu ou perdu entre-temps.
+Revenir : `ClaudeSession::previewRewind` → fenêtre → `applyRewind`. Les fichiers suivis sont ceux des outils Edit / Write,
+pas ceux d'une commande. Session impossible à raccourcir : elle est abandonnée et le fil restant est réinjecté (`contextFor`).
+⚠ `rewindFinish` peut arrêter le processus pendant la lecture de ses lignes : `update` teste `process_` après chaque ligne.
+Interdit pendant une réponse et pour les conversations de l'orchestrateur (`conversationActionBlocked`).
+
+### Tâches planifiées (`app/Schedule`, `ui/SchedulePanel.cpp`, 2026-12-26)
+
+Fichier › « Tâches planifiées… », `<data>/taches-planifiees.json`. Chaque départ ouvre une conversation ; il attend (note
+sur la tâche) sans connexion ou au plafond de dépenses. ClaudeDesk doit tourner : plusieurs échéances manquées ne font
+qu'un départ, ou aucun sans « Rattraper ».
+
+### Zone de notification (`app/Tray.cpp`, 2026-12-26)
+
+Réglage `closeToTray` (désactivé par défaut) : la croix cache la fenêtre, tout continue. À ne pas confondre avec
+`backgroundQuit_` (StopAgents), qui ferme ClaudeDesk quand les agents ont fini. Même fichier de présence : relancer
+ClaudeDesk rouvre la fenêtre. Une nouvelle demande la ramène dans la barre des tâches, sans prendre le focus.
 
 ### Attention — signaux
 
@@ -937,7 +1012,8 @@ Le workflow `.github/workflows/macos.yml` compile et teste sur macOS à chaque p
 
 `claude -p --input-format stream-json --output-format stream-json --verbose
 --include-partial-messages --permission-prompt-tool stdio`. Contrôles disponibles : `initialize`,
-`set_model`, `set_permission_mode`, `interrupt` ; permissions via `control_request can_use_tool`.
+`set_model`, `set_permission_mode`, `interrupt`, `rewind_files` (`user_message_id`, `dry_run`) et `rewind_conversation`
+(`target_message_uuid`), vérifiés en 2.1.358 avec `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1` ; permissions via `control_request can_use_tool`.
 **`set_effort` n'existe pas** → changer l'effort = relancer avec `--resume`.
 `--append-system-prompt-file` fonctionne.
 
@@ -995,6 +1071,8 @@ ou `--design`, ni sur les pages seules (`orchestrator`, `dashboard`). Une nouvel
 
 `--panel consigne` : demande d'autorisation avec une « consigne permanente » notée pour la suite (exemple, rien n'est lancé).
 
+`--panel orchestrator:ouvert` : questions posées avant un objectif ouvert (exemple ; il faut un projet dans `--workspace`).
+
 `--panel orchestrator:absence` : orchestration d'exemple, « Ne pas déranger » actif et son choix ouvert (puces « rythme » et « Ne pas déranger… » de l'en-tête).
 
 Syntaxe d'une instance isolée : `CLAUDE.md`, « Vérification visuelle ». Les `--panel` généraux y sont aussi.
@@ -1036,6 +1114,8 @@ projet à thèmes de l'espace de test (la capture attend la fin de l'orchestrati
 - **Modes d'économie** — Captures : `--panel orchestrator:pilotage|orchestrator:economie`.
 - **Comptes d'IA** — Captures :
   `--panel comptes[:comptes|:abonnements|:routage|:journal|:ajout|:fiche]`.
+- **Relecture des modifications** — `--panel relecture[:envoi|:git]` (exemple ; `:git` lit le dépôt de `--cwd`).
+- **Tâches planifiées** — `--panel planifiees[:nouvelle]`. **Revenir avant un message** — `--panel retour`.
 - **Signaux d'attention** — test `--panel attention`.
 - **Transfert de projets** — captures `--panel export[:<zip>]` (avec chemin : export lancé seul), `import:<zip>`, `import!:<zip>`
   (import lancé avec les choix proposés) — sur un projet ARTIFICIEL seulement.

@@ -127,6 +127,7 @@ nlohmann::json entryToJson(const Entry& e) {
     if (e.attachments) j["attachments"] = e.attachments;
     if (!e.media.empty()) j["media"] = e.media;
     if (!e.artifacts.empty()) j["artifacts"] = e.artifacts;
+    if (!e.uuid.empty()) j["uuid"] = e.uuid;
     return j;
 }
 
@@ -146,6 +147,7 @@ Entry entryFromJson(const nlohmann::json& j) {
     e.attachments = j.value("attachments", 0);
     e.media = j.value("media", std::vector<std::string>());
     e.artifacts = j.value("artifacts", std::vector<std::string>());
+    e.uuid = j.value("uuid", "");
     return e;
 }
 

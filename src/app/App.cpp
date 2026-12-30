@@ -177,6 +177,31 @@ int App::run(int argc, char** argv) {
         }
     }
     if (optPanel_ == "shortcuts") showShortcuts_ = true;
+    if (optPanel_.rfind("relecture", 0) == 0) setupReviewDemo();  // relecture[:envoi|:git] (« :git » lit --cwd)
+    if (optPanel_.rfind("planifiees", 0) == 0) {                  // planifiees[:nouvelle] : exemples, jamais lancés
+        showSchedule_ = true;
+        ScheduledTask a, b;
+        a.title = "Revue du matin", a.prompt = "Résume les commits d'hier et les tests en échec.";
+        a.repeat = Repeat::Weekdays, a.minute = 8 * 60 + 30;
+        b.title = "Dépendances à mettre à jour", b.prompt = "Liste les dépendances en retard.", b.repeat = Repeat::Weekly;
+        schedule_.put(a, util::nowUnix());
+        schedule_.put(b, util::nowUnix());
+        schedule_.hold(schedule_.tasks.back().id, "attend votre connexion à Claude");
+        scheduleDraft_ = a, scheduleClock_ = clockText(a.minute);
+        scheduleEditing_ = optPanel_ == "planifiees:nouvelle";
+    }
+    if (optPanel_ == "retour")  // fenêtre « Revenir avant ce message », message sans suivi des fichiers
+        if (OpenConversation* oc = newConversation(nullptr, optCwd_)) {
+            for (const char* t : {"Ajoute une remise par ligne au panier.", "Arrondis le total au centime."}) {
+                claude::Entry u, a;
+                u.kind = claude::EntryKind::User, u.text = t;
+                a.kind = claude::EntryKind::Assistant, a.text = "C'est fait.";
+                u.time = a.time = util::nowUnix();
+                oc->session->entries.push_back(u);
+                oc->session->entries.push_back(a);
+            }
+            askRewind(*oc, 2);
+        }
     // --panel palette[:<saisie>] : palette de commandes ouverte, champ éventuellement rempli.
     if (optPanel_ == "palette" || optPanel_.rfind("palette:", 0) == 0) {
         palette_.request = true;
@@ -428,6 +453,16 @@ int App::run(int argc, char** argv) {
                 {{"rateLimitType", "five_hour"}, {"utilization", 0.31}, {"resetsAt", util::nowUnix() + 7200}});
             if (optPanel_ == "orchestrator:perso") budgetChoice_[orchProject_].custom = true;
         }
+        // --panel orchestrator:ouvert : questions posées avant de commencer un objectif ouvert.
+        if (orch_ && optPanel_ == "orchestrator:ouvert") {
+            json j = orch_->toJson();
+            j["state"] = "waitingHuman";
+            j["lead"] = 4;
+            j["humanQuestion"] = "1. Quand allez-vous noter vos dépenses : après chaque achat, ou en une fois le dimanche ?\n"
+                                 "2. Payez-vous dans plusieurs monnaies ?\n3. Que ne voulez-vous surtout pas ?";
+            orch_->fromJson(j);
+            orch_->holdOpenQuestions(util::nowUnix());
+        }
         // --panel orchestrator:encours[:budget] : orchestration d'exemple avec une question, sans rien lancer.
         // --panel orchestrator:absence : la même, « Ne pas déranger » actif et son choix ouvert.
         if (orch_ && (optPanel_.rfind("orchestrator:encours", 0) == 0 || optPanel_ == "orchestrator:absence")) {
@@ -602,7 +637,7 @@ int App::run(int argc, char** argv) {
             switch (ev.type) {
                 case SDL_EVENT_QUIT: requestQuit(); break;
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-                    if (ev.window.windowID == SDL_GetWindowID(window_)) requestQuit();
+                    if (ev.window.windowID == SDL_GetWindowID(window_)) closeWindow();
                     else if (dash_ && ev.window.windowID == SDL_GetWindowID(dash_->window)) dash_->closeRequested = true;
                     break;
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: windowFocused_ = true; break;
@@ -630,6 +665,7 @@ int App::run(int argc, char** argv) {
         idleFrames = gotEvent ? 0 : idleFrames + 1;
         if (dash_ && dash_->closeRequested) closeDashboardWindow();
         tickBackground();
+        tickTray();
         tickCloseOption();
         tickScenario();
         if (fontReloadPending_) {
@@ -641,12 +677,13 @@ int App::run(int argc, char** argv) {
             fontFamilyReloadPending_ = false;
         }
         applyVSync();
-        if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) {
+        if (trayHidden_ || (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) {
             now_ = SDL_GetTicks() / 1000.0;
             processAsyncResults();
-            dashboardFrame();  // le tableau de bord détaché reste vivant
+            if (!trayHidden_) dashboardFrame();  // le tableau de bord détaché reste vivant
             // Réduite : on continue de lire les réponses de Claude, à cadence réduite si l'on économise l'énergie.
-            float hz = settings_.ecoBackground ? (float)std::max(5, settings_.backgroundFps) : std::max(30.0f, displayHz_);
+            float hz = trayHidden_ ? 10.0f
+                       : settings_.ecoBackground ? (float)std::max(5, settings_.backgroundFps) : std::max(30.0f, displayHz_);
             SDL_DelayPrecise((uint64_t)(1e9 / hz));
             continue;
         }
@@ -772,6 +809,7 @@ bool App::init() {
     if (claudeExe_.empty())
         toast("Claude Code introuvable : indiquez son chemin dans Configuration › Application.", true);
 
+    initSchedule();
     // Réouvre les conversations de la dernière fois.
     for (auto& id : settings_.openTabs) openConversation(id);
     for (size_t i = 0; i < open_.size(); ++i)
@@ -1095,10 +1133,8 @@ void App::shutdown() {
     claude::ClaudeSession::joinBackgroundStops();
     jobs_.clear();
     cliUpdater_.detach();
-    if (backgroundQuit_) {  // agents finis en arrière-plan : le verrou de présence disparaît
-        std::error_code ec;
-        fs::remove(util::pathFromUtf8(dataDir_) / "arriere-plan.lock", ec);
-    }
+    if (backgroundQuit_ || trayHidden_) clearPresence();  // fermée sans fenêtre : le verrou de présence disparaît
+    destroyTray();
     settings_.save(settingsPath_);
     usage_.save(usagePath_);
     hub_.shutdown();
@@ -1127,6 +1163,7 @@ void App::frame() {
     SDL_GetWindowSizeInPixels(window_, &drawnW_, &drawnH_);
     now_ = SDL_GetTicks() / 1000.0;
     closeDeferredConversations();
+    if (!duplicateLater_.empty()) duplicateConversation(std::exchange(duplicateLater_, {}));
     sweepThumbs();
     previews_.webPages = settings_.webPreviews;
     previews_.pump(now_);
@@ -1243,6 +1280,9 @@ void App::frame() {
     drawDesignerExchange();
     drawArtifactGallery();
     drawArtifactViewer();
+    drawReviewWindow();
+    drawSchedule();
+    drawRewindDialog();
     drawPalette();
     if (ui::selTakeCopied()) toast("Sélection copiée.");
     if (!ui::tickDictation(now_)) toast("La dictée du système n'a pas pu s'ouvrir : cliquez d'abord dans un champ de saisie.", true);
@@ -1571,6 +1611,8 @@ void App::processAsyncResults() {
     }
     applyPendingFallbacks();  // avant l'orchestrateur : l'agent renvoyé sur Claude est de nouveau « au travail »
     tickOrchestrator();
+    tickReview();
+    tickSchedule();
     tickLaunchResume();
     tickAttention();
     autosaveSettings();
@@ -1645,6 +1687,9 @@ void App::wireSession(claude::ClaudeSession& s) {
         if (u && u != &usage_) u->dirty = true;
     };
     s.envProvider = [this](claude::ClaudeSession& sess) { return sessionEnvironment(sess); };
+    s.onRewound = [this](claude::ClaudeSession& sess, const std::string& text, const std::string& error) {
+        conversationRewound(sess.localId, text, error);
+    };
     s.onProviderUnavailable = [this](claude::ClaudeSession& sess) { onProviderUnavailable(sess); };
     s.onAuthError = [this](claude::ClaudeSession& sess) { onAuthError(sess); };
     s.onModelRefused = [this](claude::ClaudeSession& sess) { onModelRefused(sess); };
@@ -1953,6 +1998,10 @@ bool App::sendText(OpenConversation& oc, const std::string& text, const std::vec
     auto& s = *oc.session;
     if (claudeExe_.empty()) {
         toast("Claude Code introuvable : configurez son chemin (Configuration › Application).", true);
+        return false;
+    }
+    if (s.rewind().working()) {
+        toast("Retour en arrière en cours : renvoyez dans un instant.", true);
         return false;
     }
     // Excellence : un message écrit à la main à l'équipe ne part pas non plus sur un modèle inférieur.

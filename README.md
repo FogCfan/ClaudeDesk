@@ -6,8 +6,8 @@ vos réglages, CLAUDE.md, MCP, skills, hooks et votre abonnement s'appliquent
 exactement comme dans le terminal.
 
 En plus d'un vrai éditeur et du suivi en direct de l'usage, ClaudeDesk range le travail en
-**projets › thèmes › conversations** (panneau **Projets**) et peut faire travailler une **équipe d'agents**
-sur un objectif grâce à l'**orchestrateur** (page 3), dans un budget que vous fixez.
+**projets › thèmes › conversations** (panneau **Projets**) et peut mener un objectif à votre place (page 3), dans un
+budget que vous fixez : un **agent** seul le plus souvent, l'**orchestrateur** et son équipe en secours.
 
 Windows (MSYS2 UCRT64) et macOS (Homebrew) ; ClaudeDesk est lui-même développé depuis ClaudeDesk.
 
@@ -93,6 +93,12 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
   Orchestrateur les classe par agent. Les pages web sont rendues par Chrome ou Edge, sans accès au réseau.
 - Bouton **Sélectionner** sur chaque message (texte sélectionnable à la souris), clic droit :
   copier, réutiliser, copier toute la conversation en Markdown.
+- **Relire les modifications** : les différences de la conversation, des remarques ligne par ligne renvoyées à Claude, puis
+  commit, push ou pull request depuis la même fenêtre.
+- **Revenir avant un message** (clic droit) : la suite est retirée et les fichiers modifiés par Claude sont remis en état.
+- **Dupliquer** une conversation pour essayer une autre piste.
+- **Tâches planifiées** (menu Fichier) : un message envoyé à heure fixe, tant que ClaudeDesk est ouvert.
+- **Rester actif fenêtre fermée** : icône dans la zone de notification (Configuration, désactivé par défaut).
 - Recherche dans la conversation (Ctrl+F), export Markdown.
 - **Permissions** : panneau Autoriser / Toujours autoriser / Refuser (+ consigne), Alt+A/T/R.
   Les questions de Claude (AskUserQuestion) et la validation de plan (mode Plan) ont leur propre UI.
@@ -108,7 +114,7 @@ Réglages : `~/Library/Application Support/ClaudeDesk` ; projets : `~/Documents/
   « Depuis hier » (quand il y en a), les filtres « Tout / À traiter / En cours / Résultats » et un filtre texte. La première demande est ouverte et se règle sur place :
   Alt+A (autoriser), Alt+R (refuser), « Passer » ou « Ouvrir ». Les travaux et les discussions sont des lignes à
   déplier ; « Plus anciens » regroupe le reste. En bas, un champ « Demander | Déléguer » : « Demander » choisit modèle, réflexion et mode d'une seule puce ;
-  « Déléguer » donne un objectif à une équipe d'agents, avec « Plus de réglages… » pour le formulaire complet.
+  « Déléguer » confie un objectif aux agents d'un projet, avec « Plus de réglages… » pour le formulaire complet.
 - **Fenêtre séparée** (Ctrl+Maj+D, ou menu Affichage) : le même tableau de bord dans sa propre fenêtre, avec en plus
   la jauge de la limite de 5 h (avec un abonnement), à poser sur un deuxième écran. Elle est rouverte au redémarrage.
 - **Orchestrateur** (Ctrl+3) : l'orchestrateur et son équipe (voir plus bas). Leurs travaux apparaissent aussi sur
@@ -277,10 +283,12 @@ image, document).
   les fichiers sont envoyés par Git LFS sur une branche à part (`claudedesk/transfert`), sans
   toucher vos branches ni votre dossier. À l'import, ils sont récupérés automatiquement.
 
-### Orchestrateur : une équipe d'agents sur un objectif
-Une conversation **« Orchestrateur »** (le cerveau), à la racine d'un projet, pilote les conversations
-de ses thèmes : **chaque thème est un agent**, les notes du dossier décrivent son rôle. Ouverture : Ctrl+3,
+### Orchestrateur : un objectif mené par vos agents
+**Chaque thème d'un projet est un agent**, les notes du dossier décrivent son rôle. Par défaut, un seul agent mène
+l'objectif et l'orchestrateur ne se réveille qu'en cas de blocage (« Conduite automatique », plus bas). Ouverture : Ctrl+3,
 le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un projet.
+
+Quand il dirige, une conversation **« Orchestrateur »** (le cerveau), à la racine du projet, pilote celles des thèmes :
 
 ```
  cerveau ──@@DELEGUER agent | modele=… effort=…──▶ agents (en parallèle, limité)
@@ -290,6 +298,12 @@ le bouton de page *Orchestrateur*, ou **Orchestrer…** dans l'inspecteur d'un p
 
 - **Directives** en fin de réponse du cerveau : `@@DELEGUER <agent>` (une tâche, avec modèle et effort),
   `@@HUMAIN` (une question pour vous), `@@ATTENDRE` (attendre les agents encore au travail), `@@TERMINE` (bilan).
+- **Conduite automatique** (Exécution › Équipe › « Qui mène l'objectif ») : au départ, ClaudeDesk choisit un agent seul (le plus souvent :
+  2 à 6 fois moins cher qu'une équipe dans nos essais, pour la même réussite), ou des lots en parallèle s'ils sont très gros et indépendants. Le choix et
+  sa raison sont écrits au journal. Après un objectif flou, ou un gros objectif de code, l'agent relit son travail et corrige ses
+  défauts (réglage à côté). Avant un objectif flou, trois questions au plus ; sans réponse en dix minutes, l'agent choisit lui-même. Donnez en une fois les demandes que vous connaissez déjà : c'est le moins cher.
+- **Un seul agent** (Exécution › Équipe › « Qui mène l'objectif ») : il mène l'objectif du plan au contrôle final, et
+  l'orchestrateur ne se réveille que s'il échoue ou se dit bloqué, puis lui rend la main. Bien moins coûteux pour un travail qui s'enchaîne.
 - **Plusieurs orchestrations à la fois**, une par projet : le sélecteur de la page donne l'état de chacune,
   « Arrêter » agit sur celle affichée. Elles partagent la session de 5 h et un plafond commun d'agents simultanés ;
   deux projets sur le même dépôt ne travaillent pas ensemble (lancement refusé, raison affichée).

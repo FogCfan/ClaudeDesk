@@ -97,6 +97,7 @@ add_library(desk_core STATIC
     src/claude/LocalHttp.cpp
     src/claude/LocalScheduler.cpp
     src/claude/Verifier.cpp
+    src/claude/ChangeReview.cpp
     src/claude/Worktrees.cpp
     src/claude/LocalWorker.cpp
     src/claude/Reviewer.cpp
@@ -123,6 +124,7 @@ add_library(desk_core STATIC
     src/app/OrchResults.cpp
     src/app/OrchSettingsModel.cpp
     src/app/PaletteModel.cpp
+    src/app/Schedule.cpp
     src/app/VersionSwitch.cpp)
 # Processus enfant : Win32 ou POSIX (macOS, Linux).
 if(WIN32)
@@ -148,6 +150,7 @@ add_executable(ClaudeDesk
     src/main.cpp
     src/app/App.cpp
     src/app/AppMenus.cpp
+    src/app/Tray.cpp
     src/ui/Theme.cpp
     src/ui/Markdown.cpp
     src/ui/ConversationView.cpp
@@ -188,6 +191,9 @@ add_executable(ClaudeDesk
     src/ui/LoginPanel.cpp
     src/ui/BillingPanel.cpp
     src/ui/StopAgents.cpp
+    src/ui/ConversationActions.cpp
+    src/ui/ReviewPanel.cpp
+    src/ui/SchedulePanel.cpp
     src/ui/Icons.cpp
     src/ui/Anim.cpp)
 target_link_libraries(ClaudeDesk PRIVATE desk_core imgui_lib SDL3::SDL3)
@@ -246,6 +252,8 @@ if(CLAUDEDESK_BUILD_TESTS)
         tests/test_shortcuts.cpp
         tests/test_overflow.cpp
         tests/test_protocol.cpp
+        tests/test_change_review.cpp
+        tests/test_schedule.cpp
         tests/test_models.cpp
         tests/test_cli_update.cpp
         tests/test_workspace.cpp

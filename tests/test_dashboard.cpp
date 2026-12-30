@@ -145,6 +145,7 @@ TEST_CASE("déléguer : lire un projet n'écrit rien avant « Démarrer »") {
     const auto fresh = app::delegatePreview(dir);
     CHECK(claude::budgetPresetMatches(fresh.settings, claude::BudgetPreset::Medium));
     CHECK(fresh.settings.objective.empty());
+    CHECK(fresh.settings.autoLead);
     CHECK(files() == 0);
     // Objectif enregistré prérempli, consignes préparées prises en compte mais laissées en place.
     claude::Orchestrator o;
@@ -152,6 +153,7 @@ TEST_CASE("déléguer : lire un projet n'écrit rien avant « Démarrer »") {
     const std::string saved = o.toJson().dump(1);
     std::ofstream(dir / "_orchestrateur.json", std::ios::binary) << saved;
     CHECK(app::delegatePreview(dir).settings.objective == "Objectif enregistré");
+    CHECK_FALSE(app::delegatePreview(dir).settings.autoLead);  // « Équipe complète », choisie : gardée
     const std::string prepared = R"({"settings":{"objective":"Objectif préparé"}})";
     std::ofstream(dir / "_orchestrateur.suite.json", std::ios::binary) << prepared;
     CHECK(app::delegatePreview(dir).settings.objective == "Objectif préparé");

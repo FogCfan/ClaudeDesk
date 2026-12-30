@@ -273,6 +273,7 @@ void App::drawRunQuestion(const std::string& id) {
     }
     form->sync(e->questionSeq, qs);
     const int seq = form->seq;
+    const int64_t until = e->openQuestionsUntil();  // questions du départ, avant un objectif ouvert
     auto send = [&](const std::string& answer) {
         const OrchVerdict v = orchAnswer(id, seq, answer);
         if (v.ok) askError_.erase(id);
@@ -292,12 +293,19 @@ void App::drawRunQuestion(const std::string& id) {
                       ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PushFont(fontBold, 0.0f);
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(pal.warn, qs.size() > 1 ? "❓ L'orchestrateur a %d questions pour vous" : "❓ L'orchestrateur a besoin de vous",
-                       (int)qs.size());
+    if (until > 0)
+        ImGui::TextColored(pal.warn, "❓ Avant de commencer");
+    else
+        ImGui::TextColored(pal.warn, qs.size() > 1 ? "❓ L'orchestrateur a %d questions pour vous" : "❓ L'orchestrateur a besoin de vous",
+                           (int)qs.size());
     ImGui::PopTextWrapPos();
     ImGui::PopFont();
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("L'orchestration est en attente. Elle reprend dès votre réponse.");
+    if (until > 0)
+        ImGui::TextDisabled("Votre objectif laisse des choix ouverts. Sans réponse à %s, l'agent commence et choisit lui-même.",
+                            claude::hourLabel(until).c_str());
+    else
+        ImGui::TextDisabled("L'orchestration est en attente. Elle reprend dès votre réponse.");
     ImGui::PopTextWrapPos();
     ui::MdStyle md{fontUi, fontBold, fontMono, settings_.wrapCode, fontItalic};
     auto placeholder = [](const std::string& value, const char* hint) {
@@ -358,11 +366,13 @@ void App::drawRunQuestion(const std::string& id) {
         if (sel >= 0 || (sel == -2 && !util::trim(form->other[i]).empty())) anyAnswer = true;
         ImGui::PopID();
     }
+    if (until > 0 && anyAnswer)  // réponse en cours : on ne commence pas sans elle
+        if (claude::OrchRun* run = orchRuns_.find(id)) run->engine.holdOpenQuestions(util::nowUnix());
     ImGui::Spacing();
     // Dans une carte du tableau de bord, le champ facultatif est replié.
     const bool folded = feedCard_ && !ImGui::TreeNode("Précisions (facultatif)###extrafold");
     if (!folded) {
-        if (!feedCard_) ImGui::TextDisabled("Précisions pour l'orchestrateur (facultatif)");
+        if (!feedCard_) ImGui::TextDisabled(until > 0 ? "Autres précisions (facultatif)" : "Précisions pour l'orchestrateur (facultatif)");
         ui::withMic("##extra", 0, [&](float w) {
             return ImGui::InputTextMultiline("##extra", &form->extra, ImVec2(w, ImGui::GetTextLineHeight() * 2.5f),
                                              ImGuiInputTextFlags_WordWrap);
@@ -382,9 +392,10 @@ void App::drawRunQuestion(const std::string& id) {
     ImGui::TextDisabled("%s", util::shortcutText("Ctrl+Entrée").c_str());
     ui::sameLineIfFits(ui::buttonWidth("Laissez-le décider"));
     if (ImGui::Button("Laissez-le décider"))
-        send("Je te laisse décider : choisis l'option la plus prudente (ou celle que tu recommandes), justifie-la en "
+        send(until > 0 ? "Décide toi-même, et note tes choix dans le compte rendu." :
+             "Je te laisse décider : choisis l'option la plus prudente (ou celle que tu recommandes), justifie-la en "
              "une phrase, et continue.");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("L'orchestrateur tranche lui-même et continue.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(until > 0 ? "L'agent commence tout de suite et choisit lui-même." : "L'orchestrateur tranche lui-même et continue.");
     ui::sameLineIfFits(ui::buttonWidth("Voir la discussion"));
     const bool discussion = ImGui::Button("Voir la discussion");
     if (submit) {

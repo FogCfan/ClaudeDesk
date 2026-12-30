@@ -68,6 +68,11 @@ struct Delegation {
     std::string localId, localType, rejected;
     std::vector<std::string> localDeps;  // tâches typées préalables (depends_on)
     nlohmann::json localSpec;            // la tâche typée complète (voie locale)
+    bool solo = false;                   // objectif entier confié à un seul agent (OrchestratorSettings::soloAgent)
+    bool part = false;                   // un des lots d'un objectif partagé sans orchestrateur (LeadMode::Split)
+    bool review = false;                 // relecture de ce qu'un agent seul vient de finir (toujours `solo`)
+    int64_t priorOutput = 0;             // assemblage : jetons déjà écrits par les lots
+    bool handback = false;               // `jusquaubout=oui` : le cerveau, réveillé par une difficulté, se rendort (toujours `solo`)
 };
 
 struct HumanQuestion {
@@ -315,10 +320,51 @@ struct SendOptions {
     // Super agent : conversation de coordination, outils restreints comme le cerveau (lecture seule). Appliqués à la
     // conversation si elle diffère (relance --resume).
     bool coordinator = false;
-    std::vector<std::string> tools;       // outils autorisés (vide = tous)
+    std::vector<std::string> tools;       // outils autorisés (vide = tous) ; agent : leanWorkerTools, conversation neuve
     std::vector<std::string> allowRules;  // règles toujours permises (--allowedTools)
     // Qualité « Excellence » : modèle Claude Opus ou Fable imposé (aucun autre fournisseur), sous-agents compris.
     bool claudeOnly = false;
+};
+
+// Outils chargés par un agent allégé (--tools). La description de chaque outil est réécrite dans le cache à chaque
+// conversation neuve : mesuré le 2026-12-26 (CLI Windows), départ de 35,2 k jetons avec tous les outils, 9,6 k avec
+// les six premiers. Relevé sur 118 conversations d'agents : aucune n'a utilisé autre chose que cette liste, sauf
+// ToolSearch, sans objet quand la liste est fixe. `browser` : outils de Chrome, chargés par ToolSearch ;
+// `questions` : l'agent peut interroger l'humain ; `notebooks` : projet de données.
+std::vector<std::string> leanWorkerTools(bool browser, bool questions, bool notebooks);
+
+// --- Conduite choisie par ClaudeDesk (OrchestratorSettings::autoLead) ---
+// Mesuré (docs/journal.md, 2026-12-26) : un agent seul coûte 2 à 4 fois moins qu'une équipe dirigée par
+// l'orchestrateur, pour le même résultat ; des lots gros et indépendants vont plus vite à plusieurs, sans orchestrateur.
+enum class LeadMode { Solo, Split, Open };  // un agent ; lots en parallèle ; un agent qui se relit (objectif ouvert)
+struct LeadPart {
+    std::string agent, title, task;
+    int lines = 0;  // lignes à écrire, estimées
+};
+struct LeadPlan {
+    LeadMode mode = LeadMode::Solo;
+    std::string agent, why;
+    std::vector<LeadPart> parts;
+};
+inline constexpr int kLeadPartLines = 800;  // lots de 500 à 1 200 lignes, mesuré : 40 % plus cher pour 25 % de temps
+inline constexpr int kLeadWaitSeconds = 60;
+// Relecture par l'auteur, dans sa conversation (OrchestratorSettings::soloReviewTokens) : à partir de tant de jetons
+// écrits, ou toujours sur un objectif ouvert (LeadMode::Open).
+inline constexpr int kSoloReviewTokens = 80000;
+std::string reviewMission();
+// Objectif ouvert : trois questions au plus à la personne avant de commencer ; sans réponse, l'agent choisit lui-même.
+inline constexpr int kOpenWaitSeconds = 600;
+std::string openQuestionsPrompt(const std::string& objective);
+std::vector<std::string> parseOpenQuestions(const std::string& answer);  // vide : aucune question à poser
+std::string leadPrompt(const std::string& objective, const std::vector<AgentInfo>& agents, int maxParallel);
+// Réponse illisible, agent inconnu, lots trop petits ou trop nombreux : un seul agent, la conduite la moins chère.
+LeadPlan parseLead(const std::string& answer, const std::vector<AgentInfo>& agents, int maxParallel);
+
+// Question posée hors conversation à un petit modèle, sans outil (OrchestratorHost::askQuick).
+struct QuickAnswer {
+    enum class State { None, Pending, Done, Failed } state = State::None;
+    std::string text;
+    double costUsd = 0;
 };
 
 // --- Dossier du dépôt git -----------------------------------------------------------------------------------------
@@ -338,6 +384,9 @@ class OrchestratorHost {
 public:
     virtual ~OrchestratorHost() = default;
     virtual std::vector<AgentInfo> agents() = 0;
+    // Une question à la fois ; false = impossible. La réponse se lit ensuite avec quickAnswer.
+    virtual bool askQuick(const std::string& /*prompt*/) { return false; }
+    virtual QuickAnswer quickAnswer() { return {}; }
     // Ouvre (ou crée) la conversation du cerveau / d'un agent ; renvoie son id ("" = échec).
     // `tools` : outils autorisés au cerveau (vide = tous) ; `allowRules` : règles toujours permises (--allowedTools,
     // ex. « Bash(git status:*) ») — avec le mode dontAsk, toute autre commande est refusée.
@@ -499,6 +548,7 @@ PublishFailure classifyPublishFailure(const std::string& output);
 const char* publishFailureText(PublishFailure f);           // phrase simple
 // Consignes permanentes : `edited` (saisie partie de `base`) complétée des lignes apparues entre-temps dans `current`.
 std::string mergeStandingRules(const std::string& base, const std::string& edited, const std::string& current);
+std::string ghExe();                                        // GitHub CLI, même absent du PATH
 std::vector<EnvOverride> quietGitEnv(bool sshBatch);        // jamais de question dans un terminal invisible
 
 // Objectif composé pour « Me proposer des améliorations » : examen en lecture seule, propositions soumises une à une,
@@ -522,6 +572,15 @@ struct OrchestratorSettings {
     std::string projectKind = "software";
     int maxCycles = 25;
     int maxParallel = 3;
+    // Un seul agent (son nom ; "" = équipe complète) : l'objectif lui est confié tel quel, sans tour d'orchestrateur.
+    // L'orchestrateur n'intervient que si l'agent échoue, se dit bloqué ou est interrompu. Pour un travail qui
+    // s'enchaîne : 25 % du coût relevé du 22 au 26/12/2026 était celui de l'orchestrateur.
+    std::string soloAgent;
+    // ClaudeDesk choisit la conduite à chaque départ (LeadMode). Faux ici, vrai pour les projets de l'application.
+    bool autoLead = false;
+    // Conduite automatique : un gros objectif fini par un agent seul est relu et corrigé par un second. Taille en jetons
+    // écrits, 0 = jamais.
+    int soloReviewTokens = kSoloReviewTokens;
     // Comptes rendus au fil de l'eau : dès qu'un agent termine alors que d'autres travaillent encore (et qu'une place
     // se libère), le cerveau reçoit un compte rendu intermédiaire et peut relancer aussitôt les agents libres.
     bool rollingReports = true;
@@ -761,6 +820,7 @@ bool budgetPresetMatches(const OrchestratorSettings& s, BudgetPreset p);  // fau
 // Ce qu'un niveau remplace (budget, repères, plafonds, modèles, effort, agents, cycles), et rien d'autre.
 void copyBudget(const OrchestratorSettings& from, OrchestratorSettings& to);
 bool sameBudget(const OrchestratorSettings& a, const OrchestratorSettings& b);
+void upgradeLowBudget(OrchestratorSettings& s);  // « Bas budget » enregistré avant le 29/12/2026 : ses valeurs actuelles
 // Gardé en mémoire par projet : « Personnalisé » choisi, et les derniers réglages personnalisés.
 struct BudgetChoice {
     bool custom = false;
@@ -847,7 +907,13 @@ struct OrchTask {
     int superNudges = 0;        // mission : relances pour réponse sans directive
     bool closing = false;       // mission : plafond de comptes rendus atteint, conclusion demandée
     int subTasks = 0;           // mission : sous-tâches lancées
-    double billed = 0;          // mission : coût déjà ajouté à spentUsd (elle dure plusieurs tours)
+    double billed = 0;          // coût déjà ajouté à spentUsd (mission de plusieurs tours, correction après fusion)
+    bool solo = false;          // objectif entier, mené sans orchestrateur (OrchestratorSettings::soloAgent)
+    bool part = false;          // un lot de l'objectif, mené sans orchestrateur (LeadMode::Split)
+    bool unled() const { return solo || part; }
+    bool review = false;        // relecture de son propre travail (toujours `solo`)
+    bool handback = false;      // reste de l'objectif rendu à cet agent par le cerveau (toujours `solo`)
+    int64_t priorOutput = 0;    // assemblage : jetons déjà écrits par les lots
     std::string superMsg;       // mission : dernier message envoyé au super agent (renvoyé après une interruption)
     std::string superNote;      // mission : remarque à joindre à son prochain message (directive refusée…)
     std::string outbox;         // mission : message à lui envoyer dès que possible (relance), "" = rien
@@ -1044,6 +1110,13 @@ public:
     // Réponse de l'utilisateur à une question @@HUMAIN (envoyée au cerveau).
     bool quiet(int64_t now) const { return settings.quietUntil > now; }  // « ne pas déranger » en cours
     bool answerHuman(OrchestratorHost& h, const std::string& answer);
+    // Questions du départ (objectif ouvert) : heure où l'agent commence sans réponse, 0 = autre question.
+    int64_t openQuestionsUntil() const {
+        return state == OrchState::WaitingHuman && lead_ == Lead::Answers ? leadAskedAt_ + kOpenWaitSeconds : 0;
+    }
+    void holdOpenQuestions(int64_t now) {  // réponse en cours de saisie : le délai repart
+        if (lead_ == Lead::Answers) leadAskedAt_ = now;
+    }
     // Une conversation a été remplacée par une neuve (« Repartir du récap », rotation de contexte) : le cerveau
     // ou l'agent concerné suit la nouvelle ; un cerveau neuf recevra le rappel de l'objectif à son prochain message.
     void conversationReplaced(const std::string& oldId, const std::string& newId);
@@ -1171,6 +1244,16 @@ private:
     void noteStandingRules(OrchestratorHost& h);                      // @@CONSIGNE de la dernière réponse du cerveau
     void syncAccess(OrchestratorHost& h);  // fin d'objectif, et réglages du cerveau tenus à jour
     void applyBrainSwitch(OrchestratorHost& h, const Directives& d);  // @@CERVEAU (brainSelfModel)
+    std::string soloAgentName(OrchestratorHost& h, const std::vector<AgentInfo>& agents);  // "" = équipe complète
+    bool startSolo(OrchestratorHost& h, const std::string& agent);
+    bool concludeSolo(OrchestratorHost& h);  // objectif mené à bien sans le cerveau : terminé
+    bool startReview(OrchestratorHost& h, OrchTask& done);  // gros objectif fini par un agent seul : un second le relit
+    bool startTeam(OrchestratorHost& h);     // premier message à l'orchestrateur
+    bool autoLeadApplies() const;
+    bool startAuto(OrchestratorHost& h);
+    void pollLead(OrchestratorHost& h);      // réponse sur la conduite, ou délai passé
+    bool assembleParts(OrchestratorHost& h);  // lots finis : un agent assemble et vérifie
+    std::string unledModel() const;          // modèle des tâches sans orchestrateur, "" = réglage habituel
     void tickThinking(OrchestratorHost& h);
     void tickWorking(OrchestratorHost& h);
     void tickFinished(OrchestratorHost& h);   // discussion après la fin : une question ou une délégation la relance
@@ -1395,6 +1478,17 @@ private:
     std::set<std::string> quietNudged_;      // questions déjà renvoyées : jamais deux fois la même
     std::string rulesSeen_;                  // réponse dont les @@CONSIGNE sont déjà notées (conversation:tour)
     bool brainRefresh_ = false;              // cerveau neuf : son prochain message commence par brainRefresher()
+    bool soloBrainIdle_ = false;             // un seul agent : le cerveau n'a encore rien reçu de cet objectif
+    std::string soloReport_;                 // relecture en cours : compte rendu de l'agent qui a mené l'objectif
+    bool openObjective_ = false;             // objectif ouvert (LeadMode::Open) : relecture quelle que soit la taille
+    // Conduite automatique : choix demandé, lots en cours, questions en préparation, réponses attendues (objectif ouvert).
+    enum class Lead { None, Asking, Parts, Questions, Answers } lead_ = Lead::None;
+    std::string leadAgent_;   // agent choisi, pendant les questions
+    std::string openNotes_;   // questions du départ et réponses de l'utilisateur, jointes à l'objectif
+    std::string ledObjective() const;  // l'objectif, avec ces précisions
+    void pollQuestions(OrchestratorHost& h);
+    bool startAnswered(OrchestratorHost& h, const std::string& answer);  // vide : sans réponse
+    int64_t leadAskedAt_ = 0;
     bool reviveOnTick_ = false;              // rechargée avec une question en attente et des tâches en vol
     bool draining_ = false;          // finishThenPause : tâches en cours relevées pendant la pause
     bool brainResend_ = false;       // suspend : le message en cours de l'orchestrateur sera renvoyé à la reprise

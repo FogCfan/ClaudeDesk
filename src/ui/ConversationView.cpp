@@ -207,6 +207,7 @@ void App::drawConversationArea() {
             if (ImGui::BeginPopupContextItem(("##tabctx" + s.localId).c_str())) {
                 if (ImGui::MenuItem("Générer le résumé")) requestRecap(s.localId);
                 if (ImGui::MenuItem("Exporter en Markdown")) exportMarkdown(oc);
+                if (ImGui::MenuItem("Dupliquer")) duplicateLater_ = s.localId;
                 if (ImGui::MenuItem("Redémarrer la session")) s.restart();
                 ImGui::Separator();
                 if (ImGui::MenuItem("Fermer", util::shortcutText("Ctrl+W").c_str())) closeIndex = i;
@@ -413,6 +414,10 @@ void App::drawConversation(OpenConversation& oc, bool reading) {
         float sp = ImGui::GetStyle().ItemSpacing.x * 0.5f;
         float bw = ui::buttonWidth(searchLabel) + ui::buttonWidth(moreLabel) + sp +
                    (hasResults ? ui::buttonWidth(resultsLabel.c_str()) + sp : 0.0f);
+        const int touched = touchedCount(oc);
+        const std::string reviewLabel = "Modifications (" + std::to_string(touched) + ")###relire";
+        const bool review = touched > 0 && bw + ui::buttonWidth(reviewLabel.c_str()) + sp <= avail;
+        if (review) bw += ui::buttonWidth(reviewLabel.c_str()) + sp;
         // Le fil d'Ariane prend ce qui reste, raccourci par la gauche
         float room = avail - bw - ImGui::GetFontSize();
         std::string where = f ? f->displayPath() : "Non classée";
@@ -431,6 +436,11 @@ void App::drawConversation(OpenConversation& oc, bool reading) {
             ImGui::SetCursorPosX(startX + std::max(0.0f, avail - bw));
         }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp, ImGui::GetStyle().ItemSpacing.y));
+        if (review) {
+            if (ui::chip(reviewLabel.c_str(), &pal2.link)) openReview(oc);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Relire ce que Claude a changé, lui renvoyer des remarques, faire le commit");
+            ImGui::SameLine();
+        }
         if (hasResults) {
             if (ui::chip(resultsLabel.c_str(), &pal2.link)) {
                 if (orchResults) openOrchResults();
@@ -458,6 +468,12 @@ void App::drawConversation(OpenConversation& oc, bool reading) {
                 ImGui::SetTooltip("Remet le contexte à zéro. Une conversation neuve reçoit le résumé de celle-ci (mêmes\n"
                                   "modèle, réflexion et mode) ; celle-ci devient une session précédente.%s",
                                   busy ? "\n\nDisponible à la fin du tour en cours." : "");
+            if (ImGui::MenuItem("Relire les modifications")) openReview(oc);
+            const std::string blocked = conversationActionBlocked(oc);
+            if (ImGui::MenuItem("Dupliquer la conversation", nullptr, false, blocked.empty())) duplicateLater_ = s.localId;
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", blocked.empty() ? "Une copie avec toute la mémoire de l'échange, pour essayer une autre piste.\nL'originale ne change pas."
+                                                        : blocked.c_str());
             if (ImGui::MenuItem("Exporter en Markdown")) exportMarkdown(oc);
             ImGui::EndPopup();
         }
@@ -695,6 +711,13 @@ void App::drawConversation(OpenConversation& oc, bool reading) {
                     oc.hasReplace = true;
                     oc.focusEditor = true;
                     oc.cursorToEnd = true;
+                }
+                if (e.kind == EntryKind::User && !orchManages(s.localId)) {
+                    const std::string blocked = conversationActionBlocked(oc);
+                    if (ImGui::MenuItem("Revenir avant ce message…", nullptr, false, blocked.empty())) askRewind(oc, i);
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("%s", blocked.empty() ? "Retire ce message et la suite, et remet les fichiers modifiés si vous le voulez."
+                                                                : blocked.c_str());
                 }
                 if (ImGui::MenuItem("Copier toute la conversation (Markdown)"))
                     ImGui::SetClipboardText(claude::transcriptToMarkdown(s.entries, 0).c_str());

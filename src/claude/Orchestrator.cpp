@@ -97,7 +97,7 @@ std::string takeTitle(std::string& header) {
         end = std::min(header.find('|', from), header.size());
         for (const char* key : {"modele", "model", "effort", "voie", "compte", "lane", "account", "apres", "après", "after",
                                 "si", "quand", "tests", "fichiers", "files", "branche", "branch", "ressource", "ressources",
-                                "resource", "resources"})
+                                "resource", "resources", "jusquaubout"})
             end = std::min(end, low.find(" " + std::string(key) + "=", from));
         value = header.substr(from, end - from);
     }
@@ -178,6 +178,7 @@ void parseDelegationHeader(const std::string& full, Delegation& d) {
         else if (k == "effort") d.effort = v;
         else if (k == "voie" || k == "compte" || k == "lane" || k == "account") d.lane = v;
         else if (k == "apres" || k == "après" || k == "after" || k == "si" || k == "quand") d.after = v;
+        else if (k == "jusquaubout") d.solo = d.handback = v == "oui" || v == "1";
     }
 }
 
@@ -1938,7 +1939,8 @@ struct PresetValues {
 };
 
 const PresetValues& presetValues(BudgetPreset p) {
-    static const PresetValues low{0.25, 5.0, 0.90, 0.90, {"haiku", "sonnet"}, "medium", "haiku", "low", "sonnet", "medium", 2, 10};
+    // Haiku en réflexion élevée : mieux que faible pour un coût proche (docs/journal.md, « vraies demandes rejouées »).
+    static const PresetValues low{0.25, 5.0, 0.90, 0.90, {"haiku", "sonnet"}, "high", "haiku", "high", "sonnet", "medium", 2, 10};
     static const PresetValues medium{0.50, 20.0, 0.90, 0.95, {"haiku", "sonnet", "opus"}, "high", "sonnet", "medium", "opus", "medium", 3, 20};
     static const PresetValues high{1.0, 60.0, 0.92, 0.95, {"haiku", "sonnet", "opus", "fable"}, "xhigh", "sonnet", "medium", "opus", "high", 3, 40};
     static const PresetValues max{0.0, 200.0, 0.98, 0.98, {"haiku", "sonnet", "opus", "fable"}, "", "sonnet", "medium", "opus", "high", 4, 0};
@@ -2012,6 +2014,14 @@ void applyBudgetPreset(OrchestratorSettings& s, BudgetPreset p) {
     s.brainEffort = v.brainEffort;
     s.maxParallel = v.parallel;
     s.maxCycles = v.cycles;
+}
+
+void upgradeLowBudget(OrchestratorSettings& s) {
+    OrchestratorSettings old = s;
+    applyBudgetPreset(old, BudgetPreset::Low);
+    old.maxEffort = "medium";
+    old.defaultWorkerEffort = "low";
+    if (sameBudget(s, old)) applyBudgetPreset(s, BudgetPreset::Low);
 }
 
 void copyBudget(const OrchestratorSettings& from, OrchestratorSettings& to) {
@@ -2341,7 +2351,7 @@ std::string Orchestrator::remoteRepoName(const std::string& dir) const {
     return out.empty() ? std::string("projet") : out;
 }
 
-static std::string ghExe() {
+std::string ghExe() {
 #ifdef _WIN32
     std::error_code ec;
     const char* full = "C:/Program Files/GitHub CLI/gh.exe";
@@ -4045,10 +4055,13 @@ tâches d'un projet ne demandent pas le modèle le plus puissant :
 - haiku, effort medium : implémenter ou corriger du code VÉRIFIABLE (tests, build sans avertissement ou sortie
   attendue que l'agent lance lui-même) sur une spec ou des interfaces déjà fixées. Il se trompe plus souvent du premier
   coup mais corrige en itérant sur les tests, pour un coût bien moindre : donne-lui la commande de vérification et le
-  critère de fin ;
-- haiku, effort low/medium : tâches mécaniques (renommage, documentation, mise en forme, vérification simple) ;
+  critère de fin, et demande un test de ce qui marchait déjà : il peut perdre un cas existant sans le signaler ;
+- haiku, effort low/medium : tâches mécaniques (renommage, mise en forme) ; documents écrits à partir de faits déjà
+  établis (README, journal, bilan, mise à jour d'une section) ; contrôles (lancer des vérifications, relever des
+  chiffres, examiner des captures). Donne-lui les faits, ou la liste des points à contrôler et ce qui est attendu ;
 - sonnet, effort medium : écrire les tests, les interfaces et les specs (ils définissent ce qui est juste), code non
-  vérifiable automatiquement, rédaction, analyse, scripts d'installation ; reprend une tâche sur laquelle haiku a
+  vérifiable automatiquement, documents à concevoir (plan, guide neuf), analyse, scripts d'installation ;
+  reprend une tâche sur laquelle haiku a
   échoué deux fois (tests toujours rouges) ; effort high seulement pour un raisonnement difficile (algorithme délicat, bogue retors) — pas pour écrire beaucoup ;
 - opus, effort high : conception, architecture, raisonnement délicat, débogage difficile, sujets mal connus ;
   un appel d'agent opus coûte environ deux fois un appel sonnet, et chaque tâche en compte des dizaines. Confie-lui
@@ -4061,9 +4074,10 @@ Les modèles autorisés et le budget rappelés par ClaudeDesk sont des limites, 
 fin du budget approche, plus tu économises.
 
 ## Économie de contexte (ce qui coûte vraiment)
-Chaque appel d'outil d'un agent relit TOUT son contexte : une tâche de 100 appels sur 200 k jetons coûte bien plus que
-trois tâches nettes de 30 appels. ClaudeDesk indique sous chaque compte rendu son coût (équivalent API), les appels et
-le contexte consommés : compare-les pour ajuster tes choix de modèle et de découpage.
+Ce qui coûte le plus : ce qui ENTRE dans le contexte d'un agent (fichiers lus, sorties de commandes), puis ce qu'il écrit ;
+le relire ensuite à chaque appel pèse moins. Les trois quarts de ce qu'un agent lit, il le lit avant sa première
+modification : donne dans la tâche les fichiers et les fonctions utiles. ClaudeDesk indique sous chaque compte rendu son
+coût (équivalent API), les appels et le contexte consommés : compare-les pour ajuster tes choix de modèle et de découpage.
 - Chaque agent qui travaille consomme en parallèle des autres : plusieurs agents lancés ensemble vident la session bien
   plus vite. Ne lance en même temps que les tâches réellement indépendantes et utiles maintenant.
 - Des tâches ciblées : donne les chemins de fichiers et le critère de fin, pour que l'agent n'explore pas tout le @@FOLDER@@.
@@ -4270,7 +4284,7 @@ std::string OrchestratorSettings::runObjective() const {
 bool OrchestratorSettings::hasRunObjective() const { return suggest || !util::trim(objective).empty(); }
 
 std::string Orchestrator::firstMessage(const std::vector<AgentInfo>& agents, const std::string& planName) const {
-    std::string m = "# Objectif\n" + util::trim(settings.runObjective()) + "\n\n# Agents disponibles\n";
+    std::string m = "# Objectif\n" + ledObjective() + "\n\n# Agents disponibles\n";
     for (auto& a : agents) {
         std::string tag;
         if (const SuperAgentDef* s = superAgent(a.name)) {
@@ -4397,8 +4411,11 @@ static std::string taskMessage(const OrchTask& t, bool visualChecks, bool browse
                               "serait jamais signalée." + longCommands
                             : "Économise ton contexte (chaque appel d'outil relit toute la conversation) : lis les documents "
                               "par parties utiles, n'ouvre que ce qui sert la tâche.") +
-           " Si la tâche s'avère bien plus grosse que prévu, livre une étape propre et arrête-toi : "
-           "l'orchestrateur redécoupera la suite.\n" + clean + visual +
+           (t.solo ? " Tu mènes SEUL cet objectif, du plan au contrôle final : découpe-le toi-même, enchaîne les étapes sans "
+                     "rendre la main, et ne termine que lorsqu'il est atteint et vérifié. Si tu ne peux vraiment pas aller "
+                     "plus loin, commence ton compte rendu par une ligne « BLOQUÉ : <raison> ».\n"
+                   : " Si la tâche s'avère bien plus grosse que prévu, livre une étape propre et arrête-toi : "
+                     "l'orchestrateur redécoupera la suite.\n") + clean + visual +
            "Termine par un compte rendu COURT (10 lignes au plus, une ou deux par rubrique), sans journaux ni contenu "
            "recopiés — l'orchestrateur le relit à chacun de ses tours ; le détail utile (mesures, tableaux) va dans un "
            "fichier dont tu donnes le chemin : " +
@@ -4766,7 +4783,8 @@ std::string Orchestrator::progressSection(int64_t now) const {
              ") a été appliqué. Indique « | modele=… effort=… » à CHAQUE délégation : " +
              (settings.excellence()
                   ? "opus, effort low ou medium pour le mécanique, high pour la conception et le débogage.\n\n"
-                  : "haiku pour la mécanique et le code vérifiable par des tests, sonnet pour les tests, les interfaces et "
+                  : "haiku pour la mécanique, les documents à partir de faits établis, les contrôles et le code vérifiable par des "
+                    "tests, sonnet pour les tests, les interfaces et "
                     "le non vérifiable, opus pour le difficile (conception, débogage, sujets mal connus).\n\n");
     std::string running;
     int queued = 0;
@@ -5063,6 +5081,12 @@ bool Orchestrator::start(OrchestratorHost& h) {
     nudges_ = 0;
     finalRequested_ = false;
     brainRotating_ = false;
+    soloBrainIdle_ = false;
+    soloReport_.clear();
+    openObjective_ = false;
+    openNotes_.clear();
+    leadAgent_.clear();
+    lead_ = Lead::None;
     pendingBrain_.clear();
     rulesDue_ = true;
     quietSpent_ = false;
@@ -5083,8 +5107,13 @@ bool Orchestrator::start(OrchestratorHost& h) {
                    (subscription ? "abonnement" : "API") + ")",
            true);
     snapshotQuota(h);
-    std::string first = firstMessage(ag, h.planName());
     contextWarned_.clear();
+    if (const std::string solo = soloAgentName(h, ag); !solo.empty()) return startSolo(h, solo);
+    return autoLeadApplies() ? startAuto(h) : startTeam(h);
+}
+
+bool Orchestrator::startTeam(OrchestratorHost& h) {
+    std::string first = firstMessage(h.agents(), h.planName());
     if (std::string cf = contextFilesNote(h); !cf.empty()) first += "\n\n" + cf;
     if (h.status(brainConvId).turns > 0)
         first = "_(Relance de l'orchestration. Cette conversation contient déjà ton travail précédent : repars de l'état "
@@ -5097,6 +5126,283 @@ bool Orchestrator::start(OrchestratorHost& h) {
         return true;
     }
     return sendBrain(h, first);
+}
+
+std::string Orchestrator::soloAgentName(OrchestratorHost& h, const std::vector<AgentInfo>& agents) {
+    if (settings.soloAgent.empty()) return {};
+    const char* why = settings.suggest ? "proposer des améliorations demande l'orchestrateur"
+                      : isSuperAgent(settings.soloAgent) ? "un super agent dirige une sous-équipe"
+                                                         : "cet agent n'existe plus";
+    if (!settings.suggest && !isSuperAgent(settings.soloAgent))
+        for (auto& a : agents)
+            if (a.name == settings.soloAgent) return a.name;
+    addLog(&h, "Un seul agent (« " + settings.soloAgent + " ») : " + why + ". L'équipe complète démarre.", true);
+    return {};
+}
+
+// L'objectif part tel quel à l'agent : aucun tour du cerveau, qui reste disponible (échec, blocage, discussion).
+bool Orchestrator::startSolo(OrchestratorHost& h, const std::string& agent) {
+    const ParticipantStatus st = h.status(brainConvId);
+    brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
+    brainCostAtSend_ = st.costUsd;
+    lastBrainMessage_.clear();
+    soloBrainIdle_ = true;
+    Delegation d;
+    d.agent = agent;
+    d.task = ledObjective();
+    d.solo = true;
+    d.model = unledModel();
+    addLog(&h, agent + " mène seul l'objectif ; l'orchestrateur n'interviendra qu'en cas de blocage.", true);
+    return delegate(h, {d});
+}
+
+// L'orchestrateur garde la main quand il apporte autre chose qu'un partage : propositions, super agents, voie locale,
+// Excellence (relecture par le meilleur modèle).
+bool Orchestrator::autoLeadApplies() const {
+    return settings.autoLead && settings.soloAgent.empty() && !settings.suggest && settings.superAgents.empty() &&
+           settings.localModes.mode == EconomyMode::Standard && !settings.excellence();
+}
+
+std::string Orchestrator::unledModel() const {
+    // Sans réglage, la conversation garderait son modèle, souvent le plus cher : Sonnet suffit (mesuré).
+    const auto& m = settings.allowedModels;
+    return settings.autoLead && settings.defaultWorkerModel.empty() && std::find(m.begin(), m.end(), "sonnet") != m.end()
+               ? "sonnet"
+               : "";
+}
+
+bool Orchestrator::startAuto(OrchestratorHost& h) {
+    const ParticipantStatus st = h.status(brainConvId);
+    brainTurnsAtSend_ = brainSeenTurns_ = st.turns;
+    brainCostAtSend_ = st.costUsd;
+    lastBrainMessage_.clear();
+    const std::vector<AgentInfo> ag = h.agents();
+    if (ag.size() == 1) return startSolo(h, ag.front().name);
+    if (!h.askQuick(leadPrompt(settings.runObjective(), ag, settings.maxParallel))) {
+        addLog(&h, "Choix automatique indisponible : un seul agent.", true);
+        return startSolo(h, ag.front().name);
+    }
+    lead_ = Lead::Asking;
+    leadAskedAt_ = h.now();
+    state = OrchState::Working;
+    changed = true;
+    addLog(&h, "Choix automatique : un agent seul, des lots en parallèle ou l'orchestrateur…");
+    return true;
+}
+
+void Orchestrator::pollLead(OrchestratorHost& h) {
+    const QuickAnswer a = h.quickAnswer();
+    if (a.state == QuickAnswer::State::None) {  // application relancée entre-temps : la question est reposée
+        startAuto(h);
+        return;
+    }
+    if (a.state == QuickAnswer::State::Pending && h.now() - leadAskedAt_ < kLeadWaitSeconds) return;
+    const std::vector<AgentInfo> ag = h.agents();
+    if (ag.empty()) {
+        pauseFrom(OrchState::Working, "ce projet n'a plus aucun agent", &h);
+        return;
+    }
+    spentUsd += a.costUsd;
+    const bool answered = a.state == QuickAnswer::State::Done;
+    LeadPlan plan = parseLead(answered ? a.text : std::string(), ag, settings.maxParallel);
+    if (plan.why.empty()) plan.why = answered ? "réponse illisible" : "pas de réponse";
+    lead_ = Lead::None;
+    changed = true;
+    if (plan.mode != LeadMode::Split) {
+        openObjective_ = plan.mode == LeadMode::Open;
+        addLog(&h, std::string("Choix automatique : un seul agent") + (openObjective_ ? ", qui se relira" : "") + " — " + plan.why + ".",
+               true);
+        if (openObjective_ && !quiet(h.now()) && h.askQuick(openQuestionsPrompt(settings.runObjective()))) {
+            lead_ = Lead::Questions;
+            leadAgent_ = plan.agent;
+            leadAskedAt_ = h.now();
+            return;
+        }
+        startSolo(h, plan.agent);
+        return;
+    }
+    addLog(&h, "Choix automatique : " + std::to_string(plan.parts.size()) + " lots en parallèle — " + plan.why + ".", true);
+    std::vector<Delegation> dels;
+    for (auto& p : plan.parts) {
+        std::string others;
+        for (auto& o : plan.parts)
+            if (o.agent != p.agent) others += "- " + o.agent + " : " + o.task + "\n";
+        Delegation d;
+        d.agent = p.agent;
+        d.title = p.title;
+        d.part = true;
+        d.model = unledModel();
+        d.task = "# Objectif d'ensemble\n" + util::trim(settings.runObjective()) + "\n\n# Ton lot, et lui seul\n" + p.task +
+                 "\n\nEn même temps, dans le même projet :\n" + others +
+                 "Ne touche ni à leurs fichiers ni aux fichiers communs (README, index, liste de compilation) : donne dans "
+                 "ton compte rendu ce qu'il faut y ajouter. Ne vérifie que ton lot : un agent assemblera et contrôlera "
+                 "l'ensemble après.";
+        dels.push_back(std::move(d));
+    }
+    lead_ = Lead::Parts;
+    soloBrainIdle_ = true;
+    delegate(h, dels);
+}
+
+std::string Orchestrator::ledObjective() const {
+    return util::trim(settings.runObjective()) + (openNotes_.empty() ? "" : "\n\n" + openNotes_);
+}
+
+void Orchestrator::pollQuestions(OrchestratorHost& h) {
+    const QuickAnswer a = h.quickAnswer();
+    if (a.state == QuickAnswer::State::Pending && h.now() - leadAskedAt_ < kLeadWaitSeconds) return;
+    spentUsd += a.costUsd;
+    changed = true;
+    const std::vector<std::string> asked =
+        a.state == QuickAnswer::State::Done && !quiet(h.now()) ? parseOpenQuestions(a.text) : std::vector<std::string>();
+    if (asked.empty()) {
+        startAnswered(h, "");
+        return;
+    }
+    std::string raw;  // numérotées dans un seul bloc : même découpage à la relecture du fichier
+    for (size_t i = 0; i < asked.size(); ++i) raw += (i ? "\n" : "") + std::to_string(i + 1) + ". " + asked[i];
+    const Directives d = parseDirectives("@@HUMAIN\n" + raw + "\n@@FIN");
+    if (d.questions.empty()) {
+        startAnswered(h, "");
+        return;
+    }
+    askHuman(h, d.question, d.questions, "");
+    lead_ = Lead::Answers;
+    leadAskedAt_ = h.now();
+}
+
+bool Orchestrator::startAnswered(OrchestratorHost& h, const std::string& answer) {
+    lead_ = Lead::None;
+    if (!answer.empty())
+        openNotes_ = "# Précisions données au départ\n\nQuestions :\n" + humanQuestion + "\n\nRéponses :\n" + util::trim(answer);
+    questions.clear();
+    humanQuestion.clear();
+    state = OrchState::Working;
+    changed = true;
+    std::string agent = leadAgent_;
+    leadAgent_.clear();
+    const std::vector<AgentInfo> ag = h.agents();
+    if (ag.empty()) {
+        pauseFrom(OrchState::Working, "ce projet n'a plus aucun agent", &h);
+        return false;
+    }
+    // Retiré ou renommé pendant l'attente : le premier.
+    if (std::none_of(ag.begin(), ag.end(), [&](const AgentInfo& x) { return x.name == agent; })) agent = ag.front().name;
+    return startSolo(h, agent);
+}
+
+static bool saysBlocked(const std::string& report) {
+    for (auto& line : util::split(report, '\n')) {
+        std::string l = util::trim(line);
+        while (!l.empty() && (l[0] == '*' || l[0] == '#' || l[0] == ' ')) l.erase(0, 1);
+        if (util::startsWith(l, "BLOQUÉ")) return true;
+    }
+    return false;
+}
+
+// Un lot en échec ou bloqué : faux, l'orchestrateur reçoit les comptes rendus.
+bool Orchestrator::assembleParts(OrchestratorHost& h) {
+    if (lead_ != Lead::Parts) return false;
+    lead_ = Lead::None;
+    changed = true;
+    if (jobsRunning() > 0 || !teamNotes_.empty() || access.hasPending()) return false;
+    OrchTask* light = nullptr;  // le contexte le plus court : chaque appel suivant le relit
+    for (auto& t : tasks) {
+        if (t.reported || t.forParent) continue;
+        if (!t.part || !t.done || t.failed || !t.guardNote.empty() || !t.stopNote.empty() || saysBlocked(t.report)) return false;
+        if (!light || t.contextEnd < light->contextEnd) light = &t;
+    }
+    if (!light) return false;
+    std::string others;
+    int64_t written = 0;
+    for (auto& t : tasks) {
+        if (t.reported || t.forParent) continue;
+        if (t.reportFile.empty()) saveFullReport(h, t);
+        written += t.output;
+        if (&t != light) others += "\n## " + t.agent + " — " + taskName(t) + "\n" + util::trim(t.report) + "\n";
+    }
+    Delegation d;
+    d.agent = light->agent;
+    d.title = "Assembler et vérifier";
+    d.priorOutput = written;
+    d.model = unledModel();
+    d.solo = true;
+    d.task = "Tous les lots de l'objectif d'ensemble sont finis. Assemble-les : complète les fichiers communs, lance une fois la "
+             "vérification d'ensemble, corrige ce qui manque ou se contredit, sans relire ni refaire ce qui est prouvé. Ton "
+             "compte rendu porte sur l'objectif entier.\n\n# Comptes rendus des autres lots\n" + others;
+    markReported();
+    addLog(&h, "Lots terminés : " + d.agent + " assemble et vérifie l'ensemble.", true);
+    delegate(h, {d});
+    return true;
+}
+
+bool Orchestrator::concludeSolo(OrchestratorHost& h) {
+    if (jobsRunning() > 0 || !teamNotes_.empty() || access.hasPending()) return false;
+    OrchTask* only = nullptr;
+    for (auto& t : tasks) {
+        if (t.reported) continue;
+        if (only || !t.solo) return false;  // autre travail confié depuis : l'orchestrateur suit
+        only = &t;
+    }
+    if (!only || !only->done || (!soloBrainIdle_ && !only->handback)) return false;
+    // Relecture arrêtée par l'utilisateur : l'objectif était déjà atteint.
+    const bool cut = only->review && only->stopBy == "humain";
+    if (!cut && (only->failed || !only->guardNote.empty() || !only->stopNote.empty() || saysBlocked(only->report))) return false;
+    if (only->reportFile.empty()) saveFullReport(h, *only);
+    const std::string report = only->report + (only->integNote.empty() ? std::string() : "\n\n" + only->integNote);
+    if (!only->review && startReview(h, *only)) return true;
+    finalSummary = !only->review ? report
+                                 : soloReport_ + "\n\n## Relecture\n\n" +
+                                       (cut ? "Arrêtée à votre demande : vérifiez ses dernières modifications." : report);
+    soloReport_.clear();
+    const std::string by = only->agent;
+    const bool reviewed = only->review, handback = only->handback;
+    markReported();
+    // La dernière réponse du cerveau (celle qui a rendu la main) est déjà appliquée : tickFinished ne doit pas la relire.
+    const ParticipantStatus brain = h.status(brainConvId);
+    brainTurnsAtSend_ = brainSeenTurns_ = brain.turns;
+    brainCostAtSend_ = brain.costUsd;
+    state = OrchState::Finished;
+    changed = true;
+    addLog(&h, reviewed ? cut ? "Relecture arrêtée ; l'objectif était atteint." : "Objectif atteint et relu par " + by + ", sans tour d'orchestrateur."
+             : handback ? "Objectif atteint par " + by + " ; l'orchestrateur n'est intervenu que pour débloquer."
+                        : "Objectif atteint par " + by + ", sans tour d'orchestrateur.", true);
+    recapTeam(h, "objectif atteint");
+    return true;
+}
+
+std::string reviewMission() {
+    return "Relis maintenant ton propre travail avec un regard neuf : cherche par des essais les défauts de comportement, de "
+           "robustesse, de mémoire et de vitesse que tes tests ne voient pas, puis corrige-les, avec un test pour chacun. "
+           "Mets-toi à la place de la personne qui s'en servira : fautes de frappe, saisies ambiguës ou mal formées, erreurs de "
+           "manipulation à rattraper, valeurs limites, fichier abîmé. Rien ne doit être accepté de travers en silence, ni "
+           "détruit sans retour possible. Ne réécris rien sans défaut constaté, n'ajoute aucune fonction. Terminé quand tous "
+           "les tests passent et que ton compte rendu liste les défauts corrigés, ou dit qu'il n'y en a pas.";
+}
+
+// Mesuré (docs/journal.md, 2026-12-28) : l'auteur, qui connaît déjà le code, trouve plus de défauts qu'un second agent pour
+// le même prix ; avec cette relecture, un agent seul vaut une équipe, même sur un objectif ouvert.
+bool Orchestrator::startReview(OrchestratorHost& h, OrchTask& done) {
+    const ProjectKind kind = projectKindFromId(settings.projectKind);
+    if (!autoLeadApplies() || settings.soloReviewTokens <= 0 ||
+        (!openObjective_ && done.output + done.priorOutput < settings.soloReviewTokens) ||
+        (kind != ProjectKind::Software && kind != ProjectKind::Hybrid))
+        return false;
+    if (exhausted() || (settings.maxCycles > 0 && cycle >= settings.maxCycles)) {
+        addLog(&h, "Relecture non faite : limite de l'orchestration atteinte.", true);
+        return false;
+    }
+    soloReport_ = done.report + (done.integNote.empty() ? std::string() : "\n\n" + done.integNote);
+    Delegation d;
+    d.agent = done.agent;
+    d.title = "Relire et corriger";
+    d.task = reviewMission();
+    d.solo = d.review = true;
+    d.model = unledModel();
+    markReported();
+    addLog(&h, (openObjective_ ? "Objectif ouvert : " : "Gros objectif : ") + d.agent + " relit son travail et le corrige.", true);
+    delegate(h, {d});
+    return true;
 }
 
 // `told` : consignes déjà reçues par ce destinataire ; `due` : à redire (départ, reprise, conversation neuve) ;
@@ -5124,6 +5430,21 @@ bool Orchestrator::sendBrain(OrchestratorHost& h, const std::string& body) {
     accessDecided_ = false;
     publishAwaited_ = false;
     msg += (msg.empty() || body.empty() ? "" : "\n") + body;
+    if (soloBrainIdle_) {  // un seul agent travaillait : le cerveau découvre l'objectif avec ce message
+        soloBrainIdle_ = false;
+        msg = firstMessage(h.agents(), h.planName()) + "\n\n# Ce qui est déjà fait\n" +
+              (settings.soloAgent.empty() ? "L'équipe a d'abord mené cet objectif sans toi."
+                                          : settings.soloAgent + " a d'abord mené cet objectif seul, sans toi.") +
+              " Voici ce qu'il en est : reprends à partir de là, sans refaire ce qui est fait.\n\n" +
+              (soloReport_.empty() ? std::string()
+                                   : "L'objectif était atteint ; sa relecture a été interrompue. Compte "
+                                     "rendu d'avant la relecture :\n" + soloReport_ + "\n\n") + msg +
+              "\n\n# Ton rôle ici\nTu n'es appelé que pour lever cette difficulté. Dès que le reste peut être mené d'une traite "
+              "par un seul agent, rends-le-lui : `@@DELEGUER <agent> | jusquaubout=oui`, avec ta décision et ce qui reste à "
+              "faire, dans une seule délégation. Son compte rendu terminera l'objectif, et tu ne seras rappelé que s'il échoue "
+              "ou se dit bloqué. Garde la main seulement s'il faut vraiment plusieurs agents.";
+        soloReport_.clear();
+    }
     if (pauseIfNoQualityModel(h)) {  // le message est gardé : resume() le renverra
         lastBrainMessage_ = msg;
         brainTurnsAtSend_ = h.status(brainConvId).turns;
@@ -5349,6 +5670,12 @@ bool Orchestrator::sendTo(OrchestratorHost& h, const std::string& convId, const 
 
 bool Orchestrator::answerHuman(OrchestratorHost& h, const std::string& answer) {
     if (state != OrchState::WaitingHuman || util::trim(answer).empty()) return false;
+    if (lead_ == Lead::Answers) {  // questions du départ : l'agent les reçoit avec l'objectif, sans tour d'orchestrateur
+        qaHistory.push_back({h.now(), humanQuestion, answer});
+        while (qaHistory.size() > 50) qaHistory.pop_front();
+        addLog(&h, "Vous : " + util::firstLine(answer, 150), true);
+        return startAnswered(h, answer);
+    }
     h.ensureOpen(brainConvId);
     ParticipantStatus st = h.status(brainConvId);
     if (!st.exists || st.busy) return false;
@@ -5900,6 +6227,14 @@ void Orchestrator::tick(OrchestratorHost& h) {
         case OrchState::Finished: tickFinished(h); break;
         case OrchState::Paused: tickPaused(h); break;
         case OrchState::WaitingHuman: {
+            if (lead_ == Lead::Answers) {
+                if (leadAskedAt_ == 0) leadAskedAt_ = h.now();  // application relancée : le délai repart
+                if (quiet(h.now()) || h.now() - leadAskedAt_ >= kOpenWaitSeconds) {
+                    addLog(&h, "Pas de réponse aux questions : l'agent commence et choisit lui-même.", true);
+                    startAnswered(h, "");
+                }
+                break;
+            }
             // Réponse donnée directement dans la conversation de l'orchestrateur.
             ParticipantStatus st = h.status(brainConvId);
             if (st.exists && !st.busy && st.turns > brainTurnsAtSend_) {
@@ -6723,6 +7058,7 @@ bool Orchestrator::delegate(OrchestratorHost& h, const std::vector<Delegation>& 
         } else {
             t.agent = names[idx];
             t.mission = isSuperAgent(t.agent);  // super agent : une mission, menée avec sa sous-équipe
+            if (t.mission) t.solo = t.handback = false;
             if (t.mission) {  // il ne travaille pas lui-même : ni branche ni fichiers réservés
                 t.branch.clear();
                 t.reserve.clear();
@@ -6961,7 +7297,8 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         }
         if (!takePlace()) continue;
         // Conversation trop chargée, froide, ou qui changerait de modèle : on repart du récap.
-        if (std::string why = rotationReasonFor(st, id, h.now(), model, effort); !why.empty()) {
+        // Relecture : l'auteur garde son contexte, encore en cache ; c'est lui qui la rend efficace.
+        if (std::string why = t.review ? std::string() : rotationReasonFor(st, id, h.now(), model, effort); !why.empty()) {
             std::string nid = h.rotate(t.agent, id);
             if (nid.empty()) {  // récap en cours : la tâche partira au prochain passage
                 t.waitReason = "résumé de sa conversation (contexte allégé)";
@@ -6983,6 +7320,7 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
         t.convId = id;
         t.turnsAtSend = st.turns;
         t.costAtSend = st.costUsd;
+        t.billed = 0;  // compté à partir de cette référence
         if (ultraVerifies(t)) {  // tentative Claude de l'escalade : référence des tests figés et de l'usage
             t.frozenAtSend = json::object();
             for (auto& [k, v] : hashFrozen(h.projectDir(), LocalTask::fromJson(t.localSpec).frozen.empty()
@@ -7006,7 +7344,6 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             msg = t.sentAt > 0 && !t.superMsg.empty() ? t.superMsg : missionMessage(h, t);
             t.superMsg = msg;
             t.awaiting = false;
-            t.billed = 0;  // coût compté à partir de cette référence (costAtSend)
         } else {
             msg = taskMessage(t, settings.visualChecks, browser, projectKindFromId(settings.projectKind),
                               settings.agentGit,
@@ -7033,6 +7370,11 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
                   " et poursuis sans refaire.)_\n\n" + msg;
         SendOptions opt{settings.workerMode, model, effort, settings.leanAgents, browser, t.lane};
         opt.noAttribution = settings.noAttribution;
+        if (opt.lean) {
+            const ProjectKind kind = projectKindFromId(settings.projectKind);
+            opt.tools = leanWorkerTools(browser, settings.agentApprovals == "ask",
+                                        kind == ProjectKind::Data || kind == ProjectKind::Hybrid);
+        }
         // Routage automatique d'une tâche à commandes : pas vers un compte qui s'est montré incapable d'en lancer.
         if ((t.lane.empty() || t.lane == "auto") && !noShellAccounts_.empty() && taskNeedsShell(t.task))
             opt.avoidAccounts = noShellAccounts_;
@@ -7041,14 +7383,15 @@ void Orchestrator::dispatch(OrchestratorHost& h) {
             t.effort = effort;
             opt = superSendOptions(t, h.projectDir());
         }
-        const std::string notes = t.mission ? liveNotes(h.now(), t.rulesTold, true, t.quietTold) : std::string();
+        const bool notesDue = t.mission || t.unled();  // sans cerveau au-dessus : heure et consignes permanentes directes
+        const std::string notes = notesDue ? liveNotes(h.now(), t.rulesTold, true, t.quietTold) : std::string();
         if (!sendTo(h, id, msg + notes, opt)) {
             t.done = t.failed = true;
             t.report = "Envoi impossible (Claude Code introuvable ?).";
             addLog(&h, t.agent + " : envoi impossible.", true);
             continue;
         }
-        if (t.mission) {
+        if (notesDue) {
             t.rulesTold = util::trim(settings.standingRules);
             t.quietTold = quiet(h.now()) ? settings.quietUntil : 0;
         }
@@ -7383,7 +7726,9 @@ void Orchestrator::tickIsolation(OrchestratorHost& h) {
                 t.priorReport = t.report;
                 t.retouching = false;
                 t.turnsAtSend = st.turns;
-                t.costAtSend = st.costUsd;  // déjà compté dans la dépense : seule la correction s'ajoutera
+                // Déjà compté dans la dépense : seule la correction s'y ajoutera. `costAtSend` ne bouge pas : le coût
+                // annoncé reste celui de la tâche entière, comme ses appels et ses jetons.
+                t.billed = std::max(t.billed, st.costUsd - t.costAtSend);
                 t.followedUp = false;
                 integ.reopen(t.agent);
                 addLog(&h, "↻ " + t.agent + (conflict ? " : conflit de fusion, " : " : tests rouges après fusion, ") +
@@ -7434,10 +7779,12 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             // Garde-fous : une tâche qui s'emballe (boucle d'essais, contexte qui enfle) est interrompue. Une mission
             // dure plusieurs tours (ses appels se cumulent) : seul le contexte compte pour elle.
             if (t.guardNote.empty()) {
-                if (settings.maxCallsPerTask > 0 && t.calls >= settings.maxCallsPerTask && !t.mission)
+                // Un seul agent : il mène l'objectif entier (Claude Code résume lui-même un contexte plein).
+                const int callLimit = settings.maxCallsPerTask * (t.unled() ? 3 : 1);
+                if (callLimit > 0 && t.calls >= callLimit && !t.mission)
                     t.guardNote = std::to_string(t.calls) + " appels API pour cette seule tâche (limite " +
-                                  std::to_string(settings.maxCallsPerTask) + ")";
-                else if (settings.taskContextLimit > 0 && st.contextTokens >= settings.taskContextLimit)
+                                  std::to_string(callLimit) + ")";
+                else if (settings.taskContextLimit > 0 && st.contextTokens >= settings.taskContextLimit && !t.unled())
                     t.guardNote = "contexte de " + kTokens(st.contextTokens) + " (limite " + kTokens(settings.taskContextLimit) + ")";
                 if (!t.guardNote.empty()) {
                     h.interrupt(t.convId);
@@ -7537,7 +7884,7 @@ void Orchestrator::collectTasks(OrchestratorHost& h) {
             }
             t.report = afterResend(t, t.report);
             // Compte gratuit ou local : le coût affiché est l'équivalent Claude, il ne consomme pas le budget.
-            if (!st.freeAccount) spentUsd += std::max(0.0, st.costUsd - t.costAtSend);
+            if (!st.freeAccount) spentUsd += std::max(0.0, st.costUsd - t.costAtSend - t.billed);
             addLog(&h, "✓ " + t.agent + " a terminé" + (t.account.empty() ? std::string() : " (via " + t.account + ")") + ".");
         } else {
             t.failed = true;
@@ -7775,7 +8122,7 @@ const OrchTask* Orchestrator::dependency(const OrchTask& t) const {
 
 void Orchestrator::warnContext(OrchestratorHost& h, OrchTask& t, const ParticipantStatus& st) {
     const int level = contextLevel(st.contextTokens);
-    if (level <= t.warned || t.mission || !t.stopNote.empty() || !st.toolRunning) return;
+    if (level <= t.warned || t.mission || t.unled() || !t.stopNote.empty() || !st.toolRunning) return;
     const std::string msg =
         "[Message automatique — taille de la tâche]\n\nLe contexte total de ta conversation (travail antérieur compris) dépasse " +
         kTokens(level == 2 ? kContextStop : kContextWarn) + " jetons. " +
@@ -7841,6 +8188,8 @@ void Orchestrator::scanTraces(OrchestratorHost& h, OrchTask& t) {
     if (!settings.cleanProduct || t.convId.empty() || t.sentAt <= 0) return;
     std::vector<std::string> names;
     for (auto& a : h.agents()) names.push_back(a.name);
+    // Le dépôt de ClaudeDesk : agents, cycles et cerveau sont son sujet. Mesuré : un renvoi à tort par demande.
+    if (util::toLower(util::pathToUtf8(util::pathFromUtf8(h.projectDir()).filename())) == "claudedesk") return;
     const std::string base = t.isolated && settings.isolation.enabled ? integ.agentWorkDir(t.agent) : h.projectDir();
     // ClaudeDesk lui-même (ou un projet qui s'en sert comme sujet) : son nom n'est pas une trace.
     const bool selfProject = util::toLower(base).find("claudedesk") != std::string::npos;
@@ -7954,11 +8303,8 @@ bool Orchestrator::jobNews() const {
     return false;
 }
 
-// Interpréteur des tâches de fond : bash (Git Bash sous Windows, celui de Claude Code), sinon cmd.exe.
-static void jobShell(const std::string& command, const std::string& outAbs, std::string& exe,
-                     std::vector<std::string>& args) {
-    std::string out = outAbs;
-    std::replace(out.begin(), out.end(), '\\', '/');
+// Git Bash, celui de Claude Code ("" = introuvable, ou sans objet hors de Windows).
+static std::string gitBashPath() {
 #ifdef _WIN32
     std::vector<std::string> candidates;
     if (const wchar_t* e = _wgetenv(L"CLAUDE_CODE_GIT_BASH_PATH")) candidates.push_back(util::narrow(e));
@@ -7966,11 +8312,130 @@ static void jobShell(const std::string& command, const std::string& outAbs, std:
     candidates.push_back("C:/Program Files (x86)/Git/bin/bash.exe");
     for (auto& c : candidates) {
         std::error_code ec;
-        if (!c.empty() && std::filesystem::exists(util::pathFromUtf8(c), ec)) {
-            exe = c;
-            args = {"-c", "{\n" + command + "\n} > \"" + out + "\" 2>&1"};
-            return;
-        }
+        if (!c.empty() && std::filesystem::exists(util::pathFromUtf8(c), ec)) return c;
+    }
+#endif
+    return {};
+}
+
+std::string leadPrompt(const std::string& objective, const std::vector<AgentInfo>& agents, int maxParallel) {
+    std::string p =
+        "Tu choisis comment mener un objectif de travail. Tu ne le réalises pas : tu réponds par un seul objet JSON, sans "
+        "autre texte.\n\nTrois conduites :\n"
+        "- \"seul\" : un agent mène tout, du plan au contrôle. C'est le choix normal, le moins cher et souvent le plus "
+        "rapide, y compris pour un travail qui touche plusieurs domaines (serveur puis interface, renommage partout), une "
+        "série de petites corrections même indépendantes, un socle à poser avant le reste, des étapes qui se suivent. "
+        "L'agent sait trancher seul les choix ordinaires de conception. En cas de doute : \"seul\".\n"
+        "- \"parallele\" : l'objectif se partage en lots menés en même temps, plus vite mais un peu plus cher. Seulement si "
+        "TOUT est vrai : chaque lot peut commencer tout de suite sans rien attendre d'un autre ; aucun fichier commun ; ce "
+        "que chacun doit produire est déjà précisé ; chaque lot est gros (au moins " + std::to_string(kLeadPartLines) +
+        " lignes à écrire) ; les lots sont de taille proche.\n"
+        "- \"ouvert\" : un agent mène tout, puis se relit longuement, environ deux fois plus cher. Seulement si "
+        "l'objectif dit lui-même qu'un choix de fond reste à faire (« je ne sais pas », « à décider »), ou s'il demande un "
+        "produit sans en décrire le comportement (une simple liste de rubriques ne le décrit pas). La taille ne suffit "
+        "pas : un produit entier dont le comportement est décrit, même en plusieurs parties et sur des "
+        "milliers de lignes, va à \"seul\" ou \"parallele\".\n\nRéponse :\n"
+        "{\"mode\":\"seul\",\"agent\":\"<nom exact>\",\"raison\":\"<12 mots au plus>\"}\n"
+        "{\"mode\":\"parallele\",\"lots\":[{\"agent\":\"<nom exact>\",\"titre\":\"<court>\",\"tache\":\"<ce que ce lot "
+        "couvre, et lui seul, en reprenant les noms de l'objectif>\",\"lignes\":<nombre estimé de lignes à écrire, tests "
+        "compris>}],\"raison\":\"…\"}\n"
+        "{\"mode\":\"ouvert\",\"agent\":\"<nom exact>\",\"raison\":\"…\"}\n"
+        "\"agent\" : celui dont le rôle colle le mieux au cœur du travail. \"lots\" : de 2 à " +
+        std::to_string(std::max(2, maxParallel)) +
+        ", un agent différent par lot, et leur réunion couvre tout l'objectif sauf la vérification d'ensemble et les "
+        "fichiers communs (README, index), faits après.\n\n# Agents\n";
+    for (auto& a : agents) p += "- " + a.name + (a.brief.empty() ? "" : " — " + a.brief) + "\n";
+    return p + "\n# Objectif\n" + util::trim(objective) + "\n";
+}
+
+std::string openQuestionsPrompt(const std::string& objective) {
+    return "Un agent va réaliser l'objectif ci-dessous, encore ouvert. Pose à la personne les 3 questions au plus dont la "
+           "réponse changerait le plus le résultat, et qu'il ne peut pas trancher seul : usage réel, contraintes, ce qu'elle ne "
+           "veut pas. Courtes, sans jargon, une idée par question. Réponds par les questions seules, numérotées, une par "
+           "ligne. Si l'objectif dit que la personne ne pourra pas répondre, ou ne veut pas de question, réponds seulement : "
+           "AUCUNE.\n\n# Objectif\n" + util::trim(objective) + "\n";
+}
+
+std::vector<std::string> parseOpenQuestions(const std::string& answer) {
+    std::vector<std::string> out;
+    for (auto& line : util::splitLines(answer)) {
+        std::string l = util::trim(line);
+        l.erase(std::remove(l.begin(), l.end(), '*'), l.end());
+        size_t i = 0;
+        while (i < l.size() && l[i] >= '0' && l[i] <= '9') ++i;
+        if (i == 0 || i >= l.size() || (l[i] != '.' && l[i] != ')')) continue;
+        l = util::trim(l.substr(i + 1));
+        if (l.empty() || util::startsWith(l, "@@")) continue;
+        out.push_back(l);
+        if (out.size() == 3) break;
+    }
+    return out;
+}
+
+LeadPlan parseLead(const std::string& answer, const std::vector<AgentInfo>& agents, int maxParallel) {
+    LeadPlan plan;
+    std::vector<std::string> names;
+    for (auto& a : agents) names.push_back(a.name);
+    if (!names.empty()) plan.agent = names.front();
+    const size_t b = answer.find('{'), e = answer.rfind('}');
+    const json j = b == std::string::npos || e == std::string::npos || e < b
+                       ? json()
+                       : json::parse(answer.substr(b, e - b + 1), nullptr, false);
+    const auto str = [](const json& o, const char* k) {
+        return o.is_object() && o.contains(k) && o[k].is_string() ? util::trim(o[k].get<std::string>()) : std::string();
+    };
+    const std::string mode = str(j, "mode");
+    plan.why = util::firstLine(str(j, "raison"), 160);
+    while (!plan.why.empty() && (plan.why.back() == '.' || plan.why.back() == ' ')) plan.why.pop_back();
+    if (const int i = matchAgent(str(j, "agent"), names); i >= 0) plan.agent = names[i];
+    if (mode == "ouvert") plan.mode = LeadMode::Open;
+    if (mode != "parallele" || !j.contains("lots") || !j["lots"].is_array()) return plan;
+    std::string refused;
+    for (const json& l : j["lots"]) {
+        LeadPart p;
+        const int i = matchAgent(str(l, "agent"), names);
+        if (i >= 0) p.agent = names[i];
+        p.title = util::firstLine(str(l, "titre"), 80);
+        p.task = str(l, "tache");
+        if (l.is_object() && l.contains("lignes") && l["lignes"].is_number()) p.lines = (int)std::clamp(l["lignes"].get<double>(), 0.0, 1e6);
+        const bool twice = std::any_of(plan.parts.begin(), plan.parts.end(), [&](const LeadPart& o) { return o.agent == p.agent; });
+        if (p.agent.empty() || twice || p.task.empty()) refused = "lots mal répartis";
+        else if (p.lines < kLeadPartLines) refused = "lots trop petits pour plusieurs agents";
+        plan.parts.push_back(std::move(p));
+    }
+    if ((int)plan.parts.size() < 2 || (int)plan.parts.size() > maxParallel) refused = "lots mal répartis";
+    if (refused.empty()) {
+        plan.mode = LeadMode::Split;
+        return plan;
+    }
+    if (!plan.parts.empty() && !plan.parts.front().agent.empty()) plan.agent = plan.parts.front().agent;
+    plan.parts.clear();
+    plan.why = refused;
+    return plan;
+}
+
+std::vector<std::string> leanWorkerTools(bool browser, bool questions, bool notebooks) {
+    std::vector<std::string> v = {"Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "WebSearch", "TaskStop"};
+#ifdef _WIN32
+    static const bool bash = !gitBashPath().empty();
+    if (!bash) v.push_back("PowerShell");  // sans Git Bash, l'agent n'aurait plus aucune commande
+#endif
+    if (browser) v.push_back("ToolSearch");
+    if (questions) v.push_back("AskUserQuestion");
+    if (notebooks) v.push_back("NotebookEdit");
+    return v;
+}
+
+// Interpréteur des tâches de fond : bash (Git Bash sous Windows, celui de Claude Code), sinon cmd.exe.
+static void jobShell(const std::string& command, const std::string& outAbs, std::string& exe,
+                     std::vector<std::string>& args) {
+    std::string out = outAbs;
+    std::replace(out.begin(), out.end(), '\\', '/');
+#ifdef _WIN32
+    if (const std::string bash = gitBashPath(); !bash.empty()) {
+        exe = bash;
+        args = {"-c", "{\n" + command + "\n} > \"" + out + "\" 2>&1"};
+        return;
     }
     std::string one;
     for (auto& l : util::splitLines(command))
@@ -8115,7 +8580,7 @@ std::string Orchestrator::jobsSection(int64_t now, bool running) const {
 // libre serait aussitôt prise), une place libre et au moins un agent libre — sinon le cerveau ne pourrait rien
 // lancer. S'appuie sur `held`, posé par le `dispatch` du même passage.
 bool Orchestrator::partialReportUseful(OrchestratorHost& h) const {
-    if (!settings.rollingReports || finalRequested_ || exhausted()) return false;
+    if (!settings.rollingReports || finalRequested_ || exhausted() || lead_ == Lead::Parts) return false;
     // Ultra low hors de la courbe : le cerveau (le modèle le plus cher) reçoit les comptes rendus regroupés.
     if (settings.localModes.mode == EconomyMode::UltraLow && pacer.active() && lastPacer.state != PacerState::Below)
         return false;
@@ -8168,6 +8633,14 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
     if (state != OrchState::Working) return;
     if (h.status(brainConvId).busy) return;  // l'utilisateur discute avec l'orchestrateur
     if (brainChatReply(h)) return;
+    if (lead_ == Lead::Asking) {
+        pollLead(h);
+        return;
+    }
+    if (lead_ == Lead::Questions) {
+        pollQuestions(h);
+        return;
+    }
     // Demandes d'accès tranchées par l'utilisateur : la réponse part sans attendre les agents. Une réponse d'office
     // (chemin introuvable, déjà lisible…) part avec le prochain compte rendu tant qu'il en reste un à venir.
     if (!access.replies.empty() && !access.hasPending() && !exhausted() &&
@@ -8188,6 +8661,7 @@ void Orchestrator::tickWorking(OrchestratorHost& h) {
         return;
     }
     if (pubJob_) return;                // son résultat part avec ce compte rendu
+    if (assembleParts(h) || concludeSolo(h)) return;
     if (access.hasPending() && jobsRunning() == 0 && !jobNews() && teamNotes_.empty() &&
         std::none_of(tasks.begin(), tasks.end(), [](const OrchTask& t) { return t.done && !t.reported && !t.forParent; }))
         return;  // rien à raconter : la suite attend la réponse de l'humain
@@ -8360,8 +8834,14 @@ json Orchestrator::toJson() const {
         if (t.mission)
             jt.back().update({{"mission", true}, {"awaiting", t.awaiting}, {"rounds", t.rounds},
                               {"superNudges", t.superNudges}, {"closing", t.closing}, {"subTasks", t.subTasks},
-                              {"billed", t.billed}, {"superMsg", t.superMsg}, {"superNote", t.superNote},
+                              {"superMsg", t.superMsg}, {"superNote", t.superNote},
                               {"outbox", t.outbox}});
+        if (t.billed > 0) jt.back()["billed"] = t.billed;
+        if (t.solo) jt.back()["solo"] = true;
+        if (t.review) jt.back()["review"] = true;
+        if (t.handback) jt.back()["handback"] = true;
+        if (t.priorOutput > 0) jt.back()["priorOutput"] = t.priorOutput;
+        if (t.part) jt.back()["part"] = true;
         if (!t.parent.empty()) jt.back().update({{"parent", t.parent}, {"forParent", t.forParent}});
         if (t.traced) jt.back()["traced"] = true;
         json jf = json::array();
@@ -8393,6 +8873,9 @@ json Orchestrator::toJson() const {
              {{"objective", s.objective},
               {"maxCycles", s.maxCycles},
               {"maxParallel", s.maxParallel},
+              {"soloAgent", s.soloAgent},
+              {"autoLead", s.autoLead},
+              {"soloReviewTokens", s.soloReviewTokens},
               {"rollingReports", s.rollingReports},
               {"allowNewAgents", s.allowNewAgents},
               {"superAgents", jsa},
@@ -8489,6 +8972,12 @@ json Orchestrator::toJson() const {
             {"subscription", subscription},
             {"brainConvId", brainConvId},
             {"brainRefresh", brainRefresh_},
+            {"soloBrainIdle", soloBrainIdle_},
+            {"soloReport", soloReport_},
+            {"openObjective", openObjective_},
+            {"openNotes", openNotes_},
+            {"leadAgent", leadAgent_},
+            {"lead", (int)lead_},
             {"rulesTold", rulesTold_},
             {"quietTold", quietTold_},
             {"rulesDue", rulesDue_},
@@ -8566,6 +9055,9 @@ void Orchestrator::fromJson(const json& j) {
     if (s.contains("nextFocus")) st.nextFocus = s.value("nextFocus", std::string());
     st.maxCycles = s.value("maxCycles", st.maxCycles);
     st.maxParallel = s.value("maxParallel", st.maxParallel);
+    st.soloAgent = s.value("soloAgent", st.soloAgent);
+    st.autoLead = s.value("autoLead", st.autoLead);
+    st.soloReviewTokens = std::max(0, s.value("soloReviewTokens", st.soloReviewTokens));
     st.rollingReports = s.value("rollingReports", st.rollingReports);
     st.allowNewAgents = s.value("allowNewAgents", st.allowNewAgents);
     st.superAgents.clear();
@@ -8661,6 +9153,7 @@ void Orchestrator::fromJson(const json& j) {
     st.retryEmptyReports = s.value("retryEmptyReports", st.retryEmptyReports);
     if (s.contains("localModes")) st.localModes.fromJson(s["localModes"]);
     st.setQuality(st.quality);  // Excellence et mode d'économie ne coexistent pas
+    upgradeLowBudget(st);
     if (s.contains("isolation")) st.isolation = isolationFromJson(s["isolation"]);
     // Publication. Projets d'avant le réglage : case « pousser » décochée → jamais ; cochée → sans demander, comme
     // jusque-là, sauf avec isolation où rien n'était poussé → demander.
@@ -8700,6 +9193,13 @@ void Orchestrator::fromJson(const json& j) {
     subscription = j.value("subscription", false);
     brainConvId = j.value("brainConvId", std::string());
     brainRefresh_ = j.value("brainRefresh", false);
+    soloBrainIdle_ = j.value("soloBrainIdle", false);
+    soloReport_ = j.value("soloReport", std::string());
+    openObjective_ = j.value("openObjective", false);
+    openNotes_ = j.value("openNotes", std::string());
+    leadAgent_ = j.value("leadAgent", std::string());
+    leadAskedAt_ = 0;
+    lead_ = (Lead)std::clamp(j.value("lead", 0), 0, 4);
     rulesTold_ = j.value("rulesTold", std::string());
     quietTold_ = j.value("quietTold", (int64_t)0);
     rulesDue_ = j.value("rulesDue", false);
@@ -8805,6 +9305,11 @@ void Orchestrator::fromJson(const json& j) {
         t.closing = jt.value("closing", false);
         t.subTasks = jt.value("subTasks", 0);
         t.billed = jt.value("billed", 0.0);
+        t.solo = jt.value("solo", false);
+        t.review = jt.value("review", false);
+        t.handback = jt.value("handback", false);
+        t.priorOutput = jt.value("priorOutput", (int64_t)0);
+        t.part = jt.value("part", false);
         t.superMsg = jt.value("superMsg", "");
         t.superNote = jt.value("superNote", "");
         t.outbox = jt.value("outbox", "");

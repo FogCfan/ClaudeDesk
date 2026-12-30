@@ -197,6 +197,8 @@ void App::buildPaletteItems() {
     with(add(Kind::Action, "delegate", "Déléguer un travail", [this] { paletteDelegate({}); }), "",
          "confier délégation objectif agents lancer orchestration", 89);
     with(add(Kind::Action, "newProject", "Nouveau projet…", [this] { openNewProject_ = true; }), "", "créer dossier");
+    with(add(Kind::Action, "schedule", "Tâches planifiées", [this] { showSchedule_ = true; }), "",
+         "programmer horaire récurrent automatique chaque jour");
     with(add(Kind::Action, "import", "Importer…", [this] { openImport(); }), "", "reprendre claude.ai terminal archive zip");
     with(add(Kind::Action, "saveAll", "Tout enregistrer", [this] {
              saveAll();
@@ -211,7 +213,7 @@ void App::buildPaletteItems() {
          }), "", "panneaux fenêtres");
     with(add(Kind::Action, "simple", "Mode simplifié", [this] { setSimpleMode(true); }), "",
          "accessible grands caractères clavier une chose à la fois");
-    with(add(Kind::Action, "quit", "Quitter", [this] { requestQuit(); }), "Alt+F4", "fermer l'application");
+    with(add(Kind::Action, "quit", "Quitter", [this] { requestQuit(); }), settings_.closeToTray ? "" : "Alt+F4", "fermer l'application");
 
     auto convAction = [&](const char* id, const char* label, const char* shortcut, const char* keywords,
                           const std::string& blocked, std::function<void(OpenConversation&)> f) {
@@ -238,6 +240,10 @@ void App::buildPaletteItems() {
                 break;
             }
     });
+    convAction("review", "Relire les modifications", "", "diff différences commentaires commit push envoyer pull request git", none,
+               [this](OpenConversation& c) { page_ = 0, openReview(c); });
+    convAction("duplicate", "Dupliquer la conversation", "", "copie bifurquer fork autre piste",
+               !s ? none : conversationActionBlocked(*oc), [this](OpenConversation& c) { duplicateConversation(c.session->localId); });
     convAction("export", "Exporter la conversation (Markdown)", "", "enregistrer fichier", none,
                [this](OpenConversation& c) { exportMarkdown(c); });
     convAction("close", "Fermer l'onglet", "Ctrl+W", "conversation", none,

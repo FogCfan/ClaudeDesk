@@ -32,6 +32,7 @@ struct OrchRun {
     std::string autoReason;      // motif posé par la pause automatique : un autre motif = décision de l'humain
     std::string resumeNote;      // à annoncer quand la reprise a lieu
     bool engaged = false;        // lancée, reprise ou restaurée dans cette session : reste chargée
+    std::shared_ptr<QuickAnswer> quick;  // question posée hors conversation (choix de la conduite)
     double lastSave = 0;
     int seenQuestion = -1, prevState = -1;  // dernière question signalée ; dernier état vu (signaux)
     bool removing = false;                  // retrait demandé : ignorée des recherches, détruite par sweep()

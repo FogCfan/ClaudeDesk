@@ -1,7 +1,11 @@
 // Rejoue des lignes réelles du protocole stream-json de Claude Code.
 #include <doctest/doctest.h>
 
+#include <filesystem>
+
 #include "claude/ClaudeSession.h"
+#include "claude/History.h"
+#include "util/Paths.h"
 #include "util/Strings.h"
 
 using namespace claude;
@@ -119,4 +123,70 @@ TEST_CASE("outils du fil principal : comptés une fois par bloc, sans ceux des s
     ClaudeSession t;
     t.stats.fromJson(s.stats.toJson());
     CHECK(t.stats.toolCalls == 3);
+}
+
+TEST_CASE("identifiant des messages enregistré") {
+    ClaudeSession s;
+    Entry u;
+    u.kind = EntryKind::User;
+    u.text = "Bonjour";
+    u.uuid = "u-1";
+    s.entries.push_back(u);
+    ClaudeSession r;
+    r.fromJson(s.toJson());
+    REQUIRE(r.entries.size() == 1);
+    CHECK(r.entries[0].uuid == "u-1");
+}
+
+TEST_CASE("copie d'une session : fichier à part, original intact") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("cd_copie_" + util::newUuid().substr(0, 8));
+    const std::string id = util::newUuid(), line = "{\"type\":\"user\",\"sessionId\":\"" + id + "\",\"p\":\"/x/" + id + "/f.txt\"}\n";
+    fs::create_directories(root / "file-history" / id);
+    REQUIRE(util::writeFileAtomic(root / "projects" / "C--x" / (id + ".jsonl"), line));
+    REQUIRE(util::writeFileAtomic(root / "file-history" / id / "abc.v1", "avant"));
+    const std::string copy = duplicateSession(id, root);
+    REQUIRE(copy.size() == id.size());
+    CHECK(copy != id);
+    std::string text;
+    REQUIRE(util::readFile(root / "projects" / "C--x" / (copy + ".jsonl"), text));
+    // L'identifiant change, pas les chemins vers les fichiers gardés par l'originale.
+    CHECK(text == "{\"type\":\"user\",\"sessionId\":\"" + copy + "\",\"p\":\"/x/" + id + "/f.txt\"}\n");
+    CHECK(fs::exists(root / "file-history" / copy / "abc.v1"));
+    REQUIRE(util::readFile(root / "projects" / "C--x" / (id + ".jsonl"), text));
+    CHECK(text == line);
+    CHECK(duplicateSession("inconnue", root).empty());
+    CHECK(duplicateSession("", root).empty());
+    CHECK(duplicateSession("../x", root).empty());
+    fs::remove_all(root);
+}
+
+TEST_CASE("retour en arrière sans session : le fil est raccourci, le texte rendu") {
+    ClaudeSession s;
+    for (const char* t : {"un", "deux"}) {
+        Entry u, a;
+        u.kind = EntryKind::User, u.text = t, u.uuid = t;
+        a.kind = EntryKind::Assistant, a.text = "ok";
+        s.entries.push_back(u);
+        s.entries.push_back(a);
+    }
+    std::string back, error = "?";
+    s.onRewound = [&](ClaudeSession&, const std::string& t, const std::string& e) { back = t, error = e; };
+    CHECK_FALSE(s.previewRewind(1));  // pas un message de l'utilisateur
+    CHECK_FALSE(s.previewRewind(9));
+    CHECK_FALSE(s.applyRewind(false));  // rien de demandé
+    REQUIRE(s.previewRewind(2));
+    CHECK(s.rewind().phase == Rewind::Phase::Ready);
+    CHECK_FALSE(s.rewind().canFiles);
+    s.cancelRewind();
+    CHECK(s.entries.size() == 4);
+    REQUIRE(s.previewRewind(2));
+    REQUIRE(s.applyRewind(true));
+    CHECK(back == "deux");
+    CHECK(error.empty());
+    CHECK(s.entries.size() == 2);
+    CHECK(s.entries[0].uuid.empty());  // session abandonnée
+    CHECK(s.rewind().phase == Rewind::Phase::None);
+    s.state = SessionState::Busy;
+    CHECK_FALSE(s.previewRewind(0));
 }

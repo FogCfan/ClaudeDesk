@@ -73,7 +73,11 @@ const std::vector<Entry>& entries() {
          "Limite de la réflexion avant d'agir (terme technique : effort).",
          ""},
         {"workerModel", Group::Models, Sub::None, "Modèle et réflexion des agents",
-         "Si l'orchestrateur ne précise rien.",
+         "Si l'orchestrateur ne précise rien. En conduite automatique, c'est Sonnet.\n\n"
+         "Mesuré sur 8 vraies demandes de code, rejouées plusieurs fois :\n"
+         "- Haiku, réflexion élevée : 72 % de réussite, 4 fois moins cher que Sonnet ;\n"
+         "- Sonnet : 79 %, environ 1 % de la limite de 5 h (Pro) par demande ;\n"
+         "- Opus : 87 %, 2 fois plus cher. Utile quand une demande délicate a déjà échoué.",
          ""},
         {"brain", Group::Models, Sub::None, "Modèle et réflexion de l'orchestrateur",
          "L'orchestrateur relit toute sa discussion à chaque tour. Opus se justifie pour un projet\n"
@@ -86,6 +90,23 @@ const std::vector<Entry>& entries() {
          "(consigne @@CERVEAU), dans les modèles autorisés. Chaque changement est noté au journal.\n\n"
          "Audit d'AIDGE : sur Opus du début à la fin, l'orchestrateur pesait ~25 % du coût total.",
          ""},
+        {"soloAgent", Group::Exec, Sub::Team, "Qui mène l'objectif",
+         "Automatique : ClaudeDesk choisit au départ, et l'écrit au journal.\n"
+         "- Un seul agent, le plus souvent : 2 à 4 fois moins de forfait, pour le même résultat.\n"
+         "- Des lots en parallèle, sans orchestrateur, s'ils sont gros et indépendants : plus rapide.\n"
+         "- Un objectif encore ouvert (tout est à définir) : trois questions au plus, puis un\n"
+         "seul agent, qui relit ensuite son travail.\n"
+         "L'orchestrateur ne se réveille que si un agent échoue ou se dit bloqué, puis lui rend la main.\n\n"
+         "Équipe complète : l'orchestrateur découpe et répartit toujours. Un agent seul : toujours lui.\n"
+         "Super agents, voie locale et qualité Excellence passent toujours par l'orchestrateur.",
+         ""},
+        {"soloReview", Group::Exec, Sub::Team, "L'agent relit son travail (gros objectif, ou ouvert)",
+         "Conduite automatique : quand un agent seul a fini un gros objectif de code, ou un objectif resté\n"
+         "ouvert (« je te laisse tout imaginer »), il relit son travail à la place de la personne qui s'en\n"
+         "servira, cherche les défauts par des essais et les corrige, avec un test pour chacun.\n\n"
+         "Dans nos essais : 5 à 8 défauts sur 10 corrigés, pour 50 à 130 % de dépense en plus, soit\n"
+         "toujours moins de la moitié du prix d'une équipe. Jamais sur un petit objectif bien défini.",
+         "soloAgent"},
         {"maxParallel", Group::Exec, Sub::Team, "Agents en parallèle",
          "Nombre d'agents au travail en même temps.",
          ""},
@@ -380,10 +401,11 @@ const std::vector<Entry>& entries() {
          "Le cache est propre à chaque modèle : passer une conversation de 160 k de Sonnet à Haiku\n"
          "relit les 160 k sans cache — la « petite tâche Haiku » coûte alors plus cher que sur Sonnet.",
          "rotation"},
-        {"lean", Group::Economy, Sub::Context, "Conversations allégées (sans skills, sous-agents ni serveurs MCP)",
+        {"lean", Group::Economy, Sub::Context, "Conversations allégées (outils utiles seulement, sans skills ni serveurs MCP)",
          "Chaque conversation Claude Code reçoit la liste de tous vos skills, des sous-agents du dépôt et\n"
          "les instructions des serveurs MCP — relue à chaque appel. Les agents de l'orchestrateur n'en\n"
-         "ont pas besoin : mesuré sur E7 Twin, le contexte fixe passe de 29,7 k à 17,6 k jetons.\n"
+         "ont pas besoin, ni de la plupart des outils : ils gardent fichiers, commandes et web. Mesuré le\n"
+         "26/12/2026 : une conversation neuve part de 11 k jetons au lieu de 35 k.\n"
          "S'applique aux conversations neuves (après une rotation), pour ne pas casser le cache des autres.",
          ""},
     };
@@ -568,6 +590,9 @@ Parts changes(const claude::OrchestratorSettings& s, const claude::LocalLlmSetti
             }
             break;
         case Sub::Team:
+            add(!s.soloAgent.empty(), "un seul agent : " + s.soloAgent);
+            add(s.soloAgent.empty() && s.autoLead, "conduite automatique");
+            add(s.soloAgent.empty() && s.autoLead && s.soloReviewTokens <= 0, "sans relecture");
             add(s.maxParallel != d.maxParallel, std::to_string(s.maxParallel) + " en parallèle");
             toggle(s.allowNewAgents, d.allowNewAgents, "nouveaux agents", "pas de nouvel agent");
             add(s.maxAgents != d.maxAgents,

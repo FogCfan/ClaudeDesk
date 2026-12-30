@@ -30,6 +30,7 @@
 #include "claude/LocalRuntime.h"
 #include "claude/OneShot.h"
 #include "app/DashModel.h"
+#include "app/Schedule.h"
 #include "app/DashSaved.h"
 #include "claude/OrchRuns.h"
 #include "ui/PublishCard.h"
@@ -45,6 +46,8 @@
 struct SDL_Window;
 struct SDL_Renderer;
 struct SDL_Texture;
+struct SDL_Tray;
+struct SDL_TrayEntry;
 struct ImFont;
 struct ImGuiContext;
 
@@ -52,6 +55,7 @@ namespace app {
 
 struct TransferUi;  // TransferPanel.cpp
 struct ResumeUi;    // ResumePanel.cpp
+struct ReviewUi;    // ReviewPanel.cpp
 
 // Vues de la fenêtre « Importer » : choix de la source, discussions de cet ordinateur, export claude.ai, projet ClaudeDesk.
 enum class ImportView { Home, Claude, Chat, Archive };
@@ -173,6 +177,9 @@ struct OpenConversation {
     // Tableau de bord
     size_t seenEntries = (size_t)-1;   // pour le journal d'activité (-1 : pas encore initialisé)
     size_t seenPermissions = 0;
+
+    std::set<std::string> touched;     // fichiers modifiés par la conversation (App::touchedCount)
+    size_t touchedAt = 0;              // entrées déjà lues
 
     std::vector<claude::Artifact> allArtifacts;  // toute la conversation (galerie), les plus récents d'abord
     double allArtifactsAt = -1e9;
@@ -830,6 +837,50 @@ private:
     void enterBackground();
     void leaveBackground(const std::string& why);
     void tickBackground();
+    // Présence d'une instance sans fenêtre : verrou rafraîchi ; vrai si une nouvelle instance demande la fenêtre.
+    bool beatPresence();
+    void clearPresence();
+    // --- Dupliquer, revenir avant un message (ConversationActions.cpp) ---
+    std::string conversationActionBlocked(const OpenConversation& oc) const;  // "" : possible maintenant
+    OpenConversation* duplicateConversation(const std::string& id);
+    void askRewind(OpenConversation& oc, int entry);
+    void conversationRewound(const std::string& id, const std::string& text, const std::string& error);
+    void drawRewindDialog();
+    std::string duplicateLater_;  // demandée pendant le dessin : faite à l'image suivante
+    std::string rewindConv_;  // conversation dont la fenêtre « Revenir » est ouverte
+    bool rewindFiles_ = true;
+    // --- Relecture des modifications, commit et envoi (ReviewPanel.cpp) ---
+    void openReview(OpenConversation& oc);
+    void reloadReview();
+    void setupReviewDemo();
+    void tickReview();
+    void drawReviewWindow();
+    void drawReviewDiff();
+    void drawReviewComments(OpenConversation& oc);
+    void openReviewSend();
+    void drawReviewSend(OpenConversation& oc);
+    int touchedCount(OpenConversation& oc);
+    std::shared_ptr<ReviewUi> review_;
+    float reviewBottom_ = 0;
+    // --- Tâches planifiées (SchedulePanel.cpp) ---
+    void initSchedule();
+    std::string scheduleBlocked(const ScheduledTask& t);
+    bool runScheduled(const std::string& id);
+    void tickSchedule();
+    void drawSchedule();
+    void drawScheduleForm();
+    Schedule schedule_;
+    std::string schedulePath_, scheduleClock_;
+    ScheduledTask scheduleDraft_;
+    bool showSchedule_ = false, scheduleEditing_ = false;
+    double scheduleAt_ = -1e9;
+    // --- Zone de notification (Tray.cpp) : la croix cache la fenêtre, ClaudeDesk continue ---
+    void createTray();
+    void destroyTray();
+    void closeWindow();                       // croix de la fenêtre
+    void showFromTray(bool quietly = false);  // quietly : réduite et clignotante, sans prendre le clavier
+    int trayRequestCount();
+    void tickTray();
     void tickLaunchResume();
     void tickCloseOption();
     // Une instance cachée (agents qui finissent) tourne sur ce dossier de données : elle est réveillée.
@@ -1087,6 +1138,13 @@ private:
     char agentStopReason_[400] = {};
     bool backgroundQuit_ = false;   // fenêtre cachée : fermeture quand les agents ont fini
     double lastBackgroundBeat_ = 0;
+    SDL_Tray* tray_ = nullptr;
+    SDL_TrayEntry* trayState_ = nullptr;  // ligne d'état du menu
+    std::string trayText_;
+    bool trayHidden_ = false;             // fenêtre cachée, ClaudeDesk continue jusqu'à « Quitter »
+    bool trayOpen_ = false, trayQuit_ = false, trayFailed_ = false;
+    int trayRequests_ = 0;                // demandes déjà connues quand la fenêtre est cachée
+    double trayAt_ = -1e9;
     bool launchResumeDone_ = false;
     bool quietExit_ = false;        // instance cachée réveillée : on ne démarre pas
     std::string optClose_;          // test : --close interrompre|fond|sauver

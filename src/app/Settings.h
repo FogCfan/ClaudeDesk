@@ -67,6 +67,7 @@ struct Settings {
     bool artifactPreviews = true;       // aperçus des résultats (images, documents…) dans le fil
     bool webPreviews = true;            // pages HTML : rendues par un navigateur sans fenêtre, sans réseau
     bool notifyOnFinish = true;         // fait clignoter la barre des tâches
+    bool closeToTray = false;           // la croix cache la fenêtre : ClaudeDesk continue dans la zone de notification
     bool autoRefreshUsage = true;       // mesure l'usage au lancement et quand la mesure est périmée
     bool confirmBypass = true;
     bool tutorialSeen = false;          // ancien indicateur (migration)

@@ -44,6 +44,10 @@ std::vector<HistorySession> listHistorySessions(const std::string& projectDirNam
 // Sessions correspondant à un dossier de travail (comparaison insensible à la casse).
 std::vector<HistorySession> listHistorySessionsForCwd(const std::string& cwd);
 
+// Copie une session sous un nouvel identifiant (renvoyé), avec l'état gardé des fichiers modifiés : les deux vivent
+// ensuite chacune leur vie. Vide si la session est introuvable. `configDir` : ~/.claude par défaut (tests).
+std::string duplicateSession(const std::string& id, const std::filesystem::path& configDir = {});
+
 // Convertit une session en transcript ClaudeDesk.
 std::vector<Entry> loadHistoryTranscript(const std::string& file);
 

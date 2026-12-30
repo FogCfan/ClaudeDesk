@@ -188,6 +188,15 @@ struct FakeHost : OrchestratorHost {
     std::string brainPrompt;
 
     std::vector<AgentInfo> agents() override { return agentList; }
+    std::vector<std::string> quickAsked;  // conduite automatique
+    QuickAnswer quick;
+    bool askQuick(const std::string& prompt) override {
+        quickAsked.push_back(prompt);
+        quick = {QuickAnswer::State::Pending, {}, 0};
+        return true;
+    }
+    QuickAnswer quickAnswer() override { return quick; }
+    void quickReply(const std::string& text) { quick = {QuickAnswer::State::Done, text, 0.001}; }
     std::vector<std::string> brainTools;
     std::vector<std::string> interrupted;
     std::vector<std::string> brainRules;
@@ -1681,6 +1690,25 @@ TEST_CASE("orchestrateur : haiku pour le code vérifiable, tests sur sonnet") {
     OrchestratorSettings lw;
     applyBudgetPreset(lw, BudgetPreset::Low);
     CHECK(lw.defaultWorkerModel == "haiku");
+    CHECK(clampEffort(lw.defaultWorkerEffort, lw.maxEffort) == "high");  // le plafond ne l'annule pas
+}
+
+TEST_CASE("audit : un « Bas budget » d'avant reprend les valeurs actuelles, un budget personnel reste tel quel") {
+    auto reload = [](const char* maxEffort, const char* effort, double share) {
+        Orchestrator a, b;
+        applyBudgetPreset(a.settings, BudgetPreset::Low);
+        a.settings.maxEffort = maxEffort;
+        a.settings.defaultWorkerEffort = effort;
+        a.settings.sessionShare = share;
+        b.fromJson(a.toJson());
+        return b.settings;
+    };
+    const OrchestratorSettings old = reload("medium", "low", 0.25);
+    CHECK(budgetPresetMatches(old, BudgetPreset::Low));
+    CHECK(old.defaultWorkerEffort == "high");
+    const OrchestratorSettings mine = reload("medium", "low", 0.30);
+    CHECK(mine.defaultWorkerEffort == "low");
+    CHECK(mine.maxEffort == "medium");
 }
 
 TEST_CASE("orchestrateur : contexte allégé par récap + nouvelle conversation") {
@@ -2707,6 +2735,522 @@ TEST_CASE("économie : conversations allégées demandées pour les agents et le
     CHECK_FALSE(r.settings.leanAgents);
 }
 
+TEST_CASE("économie : un agent allégé ne charge que les outils utiles") {
+    auto toolsOf = [](auto&& tune) {
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "x";
+        tune(o.settings);
+        REQUIRE(o.start(h));
+        h.answer("brain", "@@DELEGUER 01\na\n@@FIN");
+        o.tick(h);
+        return h.convs["conv:01 Modèle"].last.tools;
+    };
+    auto has = [](const std::vector<std::string>& v, const char* t) { return std::find(v.begin(), v.end(), t) != v.end(); };
+    const auto usual = toolsOf([](OrchestratorSettings&) {});
+    for (const char* t : {"Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "TaskStop"}) {
+        CAPTURE(t);
+        CHECK(has(usual, t));
+    }
+    for (const char* t : {"Agent", "Task", "ToolSearch", "AskUserQuestion", "NotebookEdit"}) {
+        CAPTURE(t);
+        CHECK_FALSE(has(usual, t));
+    }
+    CHECK(has(toolsOf([](OrchestratorSettings& s) { s.browserAgents = {"01 Modèle"}; }), "ToolSearch"));
+    CHECK(has(toolsOf([](OrchestratorSettings& s) { s.agentApprovals = "ask"; }), "AskUserQuestion"));
+    CHECK(has(toolsOf([](OrchestratorSettings& s) { s.projectKind = "data"; }), "NotebookEdit"));
+    CHECK(toolsOf([](OrchestratorSettings& s) { s.leanAgents = false; }).empty());
+}
+
+TEST_CASE("un seul agent : l'objectif lui est confié et se termine sans aucun tour d'orchestrateur") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "Traduire l'interface";
+    o.settings.soloAgent = "02 Build";
+    o.settings.standingRules = "Ne touche pas au dossier vendor.";
+    o.settings.maxCallsPerTask = 10;
+    REQUIRE(o.start(h));
+    CHECK(o.state == OrchState::Working);
+    CHECK(h.convs["brain"].received.empty());
+    REQUIRE(h.convs["conv:02 Build"].received.size() == 1);
+    const std::string msg = h.convs["conv:02 Build"].received[0];
+    CHECK(msg.find("Traduire l'interface") != std::string::npos);
+    CHECK(msg.find("SEUL cet objectif") != std::string::npos);
+    CHECK(msg.find("redécoupera") == std::string::npos);
+    CHECK(msg.find("Ne touche pas au dossier vendor.") != std::string::npos);
+    // Il mène tout l'objectif : ni coupé par la taille du contexte, ni par la limite d'appels d'une simple tâche.
+    h.convs["conv:02 Build"].st.contextTokens = 300000;
+    h.convs["conv:02 Build"].st.apiCalls = 25;
+    h.convs["conv:02 Build"].st.toolRunning = true;
+    o.tick(h);
+    CHECK(h.interrupted.empty());
+    CHECK(h.steered.empty());
+    // Fermée puis rouverte en cours de route : le mode est gardé.
+    Orchestrator r;
+    r.fromJson(o.toJson());
+    CHECK(r.settings.soloAgent == "02 Build");
+    REQUIRE(r.tasks.size() == 1);
+    CHECK(r.tasks[0].solo);
+    h.answer("conv:02 Build", "**Fait** : tout est traduit.\n**Vérifié** : 12 tests, 0 échec.");
+    o.tick(h);
+    o.tick(h);
+    CHECK(o.state == OrchState::Finished);
+    CHECK(o.finalSummary.find("tout est traduit") != std::string::npos);
+    CHECK(h.convs["brain"].received.empty());
+    CHECK(o.brainSpentUsd == 0);
+}
+
+TEST_CASE("un seul agent : bloqué ou coupé, l'orchestrateur prend la suite avec l'objectif") {
+    for (const bool blocked : {true, false}) {
+        CAPTURE(blocked);
+        FakeHost h;
+        Orchestrator o;
+        o.settings.objective = "Traduire l'interface";
+        o.settings.soloAgent = "02 Build";
+        o.settings.maxCallsPerTask = 10;
+        REQUIRE(o.start(h));
+        if (!blocked) {
+            h.convs["conv:02 Build"].st.apiCalls = 30;
+            o.tick(h);
+            REQUIRE(h.interrupted.size() == 1);
+        }
+        h.answer("conv:02 Build", blocked ? "**BLOQUÉ** : le fichier de langue manque." : "Moitié faite.");
+        o.tick(h);
+        o.tick(h);
+        CHECK(o.state == OrchState::Thinking);
+        REQUIRE(h.convs["brain"].received.size() == 1);
+        const std::string& msg = h.convs["brain"].received[0];
+        CHECK(msg.find("Traduire l'interface") != std::string::npos);
+        CHECK(msg.find("a d'abord mené cet objectif seul") != std::string::npos);
+        CHECK(msg.find(blocked ? "le fichier de langue manque" : "Moitié faite") != std::string::npos);
+        // Ensuite, orchestration ordinaire : l'objectif n'est pas redit.
+        h.answer("brain", "@@DELEGUER 01 Modèle\nsuite\n@@FIN");
+        o.tick(h);
+        h.answer("conv:01 Modèle", "**Fait** : suite");
+        o.tick(h);
+        o.tick(h);
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        CHECK(h.convs["brain"].received[1].find("a d'abord mené") == std::string::npos);
+    }
+}
+
+TEST_CASE("un seul agent : bloqué, l'orchestrateur tranche, rend la main et se rendort") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "Traduire l'interface";
+    o.settings.soloAgent = "02 Build";
+    o.settings.maxCallsPerTask = 10;
+    REQUIRE(o.start(h));
+    h.answer("conv:02 Build", "BLOQUÉ : tutoyer ou vouvoyer ?");
+    o.tick(h);
+    o.tick(h);
+    REQUIRE(h.convs["brain"].received.size() == 1);
+    CHECK(h.convs["brain"].received[0].find("jusquaubout=oui") != std::string::npos);
+    h.answer("brain", "@@DELEGUER 02 Build | jusquaubout=oui titre=\"Finir\"\nVouvoie, puis finis.\n@@FIN");
+    o.tick(h);
+    REQUIRE(h.convs["conv:02 Build"].received.size() == 2);
+    CHECK(h.convs["conv:02 Build"].received[1].find("SEUL cet objectif") != std::string::npos);
+    Orchestrator r;
+    r.fromJson(o.toJson());
+    REQUIRE(r.tasks.size() == 1);
+    CHECK(r.tasks[0].handback);
+    SUBCASE("il finit : terminé sans autre tour") {
+        h.answer("conv:02 Build", "**Fait** : tout est traduit.");
+        o.tick(h);
+        o.tick(h);
+        CHECK(o.state == OrchState::Finished);
+        CHECK(o.finalSummary.find("tout est traduit") != std::string::npos);
+        CHECK(h.convs["brain"].received.size() == 1);
+        o.tick(h);
+        CHECK(h.convs["conv:02 Build"].received.size() == 2);  // l'ancienne consigne n'est pas relue
+    }
+    SUBCASE("bloqué de nouveau : il se réveille, sans que l'objectif lui soit redit") {
+        h.answer("conv:02 Build", "BLOQUÉ : le fichier manque.");
+        o.tick(h);
+        o.tick(h);
+        CHECK(o.state == OrchState::Thinking);
+        REQUIRE(h.convs["brain"].received.size() == 2);
+        CHECK(h.convs["brain"].received[1].find("# Agents disponibles") == std::string::npos);
+        CHECK(h.convs["brain"].received[1].find("le fichier manque") != std::string::npos);
+    }
+}
+
+TEST_CASE("un seul agent : agent disparu ou recherche d'améliorations, l'équipe complète démarre") {
+    FakeHost h;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.soloAgent = "99 Parti";
+    REQUIRE(o.start(h));
+    CHECK(o.state == OrchState::Thinking);
+    CHECK(h.convs["brain"].received.size() == 1);
+}
+
+namespace {
+const char* kTwoParts =
+    "{\"mode\":\"parallele\",\"lots\":[{\"agent\":\"01 Modèle\",\"titre\":\"Lecture\",\"tache\":\"csv et ini\",\"lignes\":1200},"
+    "{\"agent\":\"02 Build\",\"titre\":\"Texte\",\"tache\":\"glob et diff\",\"lignes\":900}],\"raison\":\"modules indépendants\"}";
+Orchestrator autoOrch() {
+    Orchestrator o;
+    o.settings.objective = "Écrire les modules";
+    o.settings.autoLead = true;
+    return o;
+}
+}  // namespace
+
+TEST_CASE("conduite automatique : lecture de la réponse") {
+    const std::vector<AgentInfo> ag = {{"01 Modèle", ""}, {"02 Build", ""}, {"03 Check", ""}};
+    const auto mode = [&](const std::string& s, int parallel = 3) { return parseLead(s, ag, parallel).mode; };
+    LeadPlan p = parseLead("```json\n{\"mode\":\"seul\",\"agent\":\"02 Build\",\"raison\":\"petit.\"}\n```", ag, 3);
+    CHECK(p.mode == LeadMode::Solo);
+    CHECK(p.agent == "02 Build");
+    CHECK(p.why == "petit");
+    CHECK(mode("{\"mode\":\"ouvert\",\"raison\":\"flou\"}") == LeadMode::Open);
+    p = parseLead(kTwoParts, ag, 3);
+    CHECK(p.mode == LeadMode::Split);
+    REQUIRE(p.parts.size() == 2);
+    CHECK(p.parts[1].task == "glob et diff");
+    // Doute, lots trop petits ou mal répartis : la conduite la moins chère.
+    CHECK(mode(kTwoParts, 1) == LeadMode::Solo);
+    for (const char* bad : {"", "je ne sais pas", "{\"mode\":3}", "[]", "{\"mode\":\"parallele\"}", "{\"mode\":\"parallele\",\"lots\":[1,2]}"}) {
+        CAPTURE(bad);
+        CHECK(mode(bad) == LeadMode::Solo);
+        CHECK(parseLead(bad, ag, 3).agent == "01 Modèle");
+    }
+    const auto changed = [&](const std::string& from, const std::string& to) {
+        std::string s = kTwoParts;
+        s.replace(s.find(from), from.size(), to);
+        return parseLead(s, ag, 3);
+    };
+    CHECK(changed("900", "500").mode == LeadMode::Solo);
+    CHECK(changed("900", "500").why == "lots trop petits pour plusieurs agents");
+    CHECK(changed("02 Build", "01 Modèle").mode == LeadMode::Solo);  // deux lots pour un même agent
+    CHECK(changed("02 Build", "09 Inconnu").mode == LeadMode::Solo);
+    CHECK(changed("glob et diff", "").mode == LeadMode::Solo);
+    const std::string prompt = leadPrompt("Écrire X", ag, 2);
+    CHECK(prompt.find("# Objectif\nÉcrire X") != std::string::npos);
+    CHECK(prompt.find("- 03 Check") != std::string::npos);
+}
+
+TEST_CASE("conduite automatique : un seul agent, sur Sonnet, sans orchestrateur") {
+    FakeHost h;
+    Orchestrator o = autoOrch();
+    REQUIRE(o.start(h));
+    REQUIRE(h.quickAsked.size() == 1);
+    o.tick(h);
+    CHECK(o.tasks.empty());  // la réponse n'est pas arrivée
+    CHECK(o.state == OrchState::Working);
+    h.quickReply("{\"mode\":\"seul\",\"agent\":\"02 Build\",\"raison\":\"étapes qui se suivent\"}");
+    o.tick(h);
+    REQUIRE(h.convs["conv:02 Build"].received.size() == 1);
+    CHECK(h.convs["conv:02 Build"].last.model == "sonnet");
+    CHECK(o.log.back().text.find("Automatique") == std::string::npos);
+    h.answer("conv:02 Build", "**Fait** : tout.\n**Vérifié** : 3 tests, 0 échec.");
+    o.tick(h);
+    o.tick(h);
+    CHECK(o.state == OrchState::Finished);
+    CHECK(h.convs["brain"].received.empty());
+    CHECK(o.spentUsd > 0.001);  // le choix est compté
+}
+
+TEST_CASE("conduite automatique : demandes successives, chaque agent garde sa conversation") {
+    FakeHost h;
+    Orchestrator o = autoOrch();
+    const auto run = [&](const char* objective, const std::string& agent) {
+        o.settings.objective = objective;
+        REQUIRE(o.start(h));
+        h.quickReply("{\"mode\":\"seul\",\"agent\":\"" + agent + "\",\"raison\":\"son domaine\"}");
+        o.tick(h);
+        h.answer("conv:" + agent, std::string("**Fait** : ") + objective);
+        o.tick(h);
+        o.tick(h);
+        CHECK(o.state == OrchState::Finished);
+    };
+    run("demande A", "02 Build");
+    run("demande B", "01 Modèle");
+    run("demande C", "02 Build");
+    CHECK(h.convs["conv:02 Build"].received.size() == 2);
+    CHECK(h.convs["conv:01 Modèle"].received.size() == 1);
+    CHECK(h.rotations == 0);
+    CHECK(h.convs["brain"].received.empty());
+}
+
+TEST_CASE("conduite automatique : lots en parallèle, puis un agent assemble, sans orchestrateur") {
+    FakeHost h;
+    Orchestrator o = autoOrch();
+    o.settings.standingRules = "Rien dans vendor.";
+    REQUIRE(o.start(h));
+    h.quickReply(kTwoParts);
+    o.tick(h);
+    auto &a = h.convs["conv:01 Modèle"], &b = h.convs["conv:02 Build"];
+    REQUIRE(a.received.size() == 1);
+    REQUIRE(b.received.size() == 1);
+    CHECK(a.received[0].find("Écrire les modules") != std::string::npos);
+    CHECK(a.received[0].find("# Ton lot, et lui seul\ncsv et ini") != std::string::npos);
+    CHECK(a.received[0].find("- 02 Build : glob et diff") != std::string::npos);
+    CHECK(a.received[0].find("Rien dans vendor.") != std::string::npos);
+    // Un lot fini : ni compte rendu intermédiaire, ni assemblage avant l'autre. L'application peut être relancée.
+    a.st.contextTokens = 50000;
+    h.answer("conv:01 Modèle", "**Fait** : csv, ini");
+    o.tick(h);
+    o.tick(h);
+    CHECK(h.convs["brain"].received.empty());
+    CHECK(a.received.size() == 1);
+    Orchestrator r;
+    r.fromJson(o.toJson());
+    CHECK(r.settings.autoLead);
+    b.st.contextTokens = 20000;
+    h.answer("conv:02 Build", "**Fait** : glob, diff ; README à compléter");
+    o.tick(h);
+    o.tick(h);
+    REQUIRE(b.received.size() == 2);  // le contexte le plus court assemble
+    CHECK(a.received.size() == 1);
+    CHECK(b.received[1].find("csv, ini") != std::string::npos);
+    CHECK(o.state == OrchState::Working);
+    h.answer("conv:02 Build", "**Fait** : ensemble assemblé, 40 tests, 0 échec");
+    o.tick(h);
+    o.tick(h);
+    CHECK(o.state == OrchState::Finished);
+    CHECK(o.finalSummary.find("ensemble assemblé") != std::string::npos);
+    CHECK(h.convs["brain"].received.empty());
+    CHECK(o.brainSpentUsd == 0);
+}
+
+TEST_CASE("conduite automatique : un lot bloqué, l'orchestrateur prend la suite avec les deux comptes rendus") {
+    FakeHost h;
+    Orchestrator o = autoOrch();
+    REQUIRE(o.start(h));
+    h.quickReply(kTwoParts);
+    o.tick(h);
+    h.answer("conv:01 Modèle", "**Fait** : csv, ini");
+    h.answer("conv:02 Build", "BLOQUÉ : le format de diff n'est pas dit");
+    o.tick(h);
+    o.tick(h);
+    CHECK(o.state == OrchState::Thinking);
+    REQUIRE(h.convs["brain"].received.size() == 1);
+    const std::string& msg = h.convs["brain"].received[0];
+    CHECK(msg.find("Écrire les modules") != std::string::npos);
+    CHECK(msg.find("L'équipe a d'abord mené cet objectif sans toi") != std::string::npos);
+    CHECK(msg.find("le format de diff n'est pas dit") != std::string::npos);
+    CHECK(msg.find("csv, ini") != std::string::npos);
+    CHECK(h.convs["conv:01 Modèle"].received.size() == 1);
+}
+
+TEST_CASE("relecture : un gros objectif fini par un agent seul est relu par lui, dans la même conversation") {
+    FakeHost h;
+    Orchestrator o = autoOrch();
+    REQUIRE(o.start(h));
+    h.quickReply("{\"mode\":\"seul\",\"agent\":\"02 Build\",\"raison\":\"étapes qui se suivent\"}");
+    o.tick(h);
+    const auto finish = [&](const std::string& id, const std::string& text, int64_t written) {
+        h.convs[id].st.outputTokens += written;
+        h.answer(id, text);
+        o.tick(h);
+        o.tick(h);
+    };
+    SUBCASE("petit objectif, relecture désactivée ou projet sans code : terminé tout de suite") {
+        for (int i = 0; i < 3; ++i) {
+            CAPTURE(i);
+            FakeHost g;
+            Orchestrator p = autoOrch();
+            if (i == 1) p.settings.soloReviewTokens = 0;
+            if (i == 2) p.settings.projectKind = "document";
+            REQUIRE(p.start(g));
+            g.quickReply("{\"mode\":\"seul\",\"agent\":\"02 Build\",\"raison\":\"petit\"}");
+            p.tick(g);
+            g.convs["conv:02 Build"].st.outputTokens = i == 0 ? kSoloReviewTokens - 1 : kSoloReviewTokens * 3;
+            g.answer("conv:02 Build", "**Fait** : tout.");
+            p.tick(g);
+            p.tick(g);
+            CHECK(p.state == OrchState::Finished);
+            CHECK(g.convs["conv:02 Build"].received.size() == 1);
+        }
+    }
+    SUBCASE("relu et corrigé, sans orchestrateur, même si l'application est relancée") {
+        h.convs["conv:02 Build"].st.contextTokens = 160000;
+        finish("conv:02 Build", "**Fait** : tout est écrit.", kSoloReviewTokens);
+        CHECK(o.state == OrchState::Working);
+        REQUIRE(h.convs["conv:02 Build"].received.size() == 2);
+        CHECK(h.rotations == 0);  // contexte chargé, mais c'est lui qui sert à la relecture
+        CHECK(h.convs["conv:02 Build"].last.model == "sonnet");
+        const std::string msg = h.convs["conv:02 Build"].received[1];
+        CHECK(msg.find("ton propre travail") != std::string::npos);
+        CHECK(msg.find("à la place de la personne") != std::string::npos);
+        Orchestrator r;
+        r.fromJson(o.toJson());
+        REQUIRE(r.tasks.size() == 1);
+        CHECK(r.tasks[0].review);
+        // Une relecture, même longue, n'en appelle pas une autre.
+        finish("conv:02 Build", "**Fait** : 2 défauts corrigés.", kSoloReviewTokens * 2);
+        CHECK(o.state == OrchState::Finished);
+        CHECK(o.finalSummary.find("tout est écrit") != std::string::npos);
+        CHECK(o.finalSummary.find("## Relecture\n\n**Fait** : 2 défauts corrigés.") != std::string::npos);
+        CHECK(h.convs["brain"].received.empty());
+    }
+    SUBCASE("relecture bloquée : l'orchestrateur reçoit les deux comptes rendus") {
+        finish("conv:02 Build", "**Fait** : tout est écrit.", kSoloReviewTokens);
+        finish("conv:02 Build", "BLOQUÉ : le compilateur manque.", 100);
+        CHECK(o.state == OrchState::Thinking);
+        REQUIRE(h.convs["brain"].received.size() == 1);
+        CHECK(h.convs["brain"].received[0].find("tout est écrit") != std::string::npos);
+        CHECK(h.convs["brain"].received[0].find("le compilateur manque") != std::string::npos);
+    }
+    SUBCASE("relecture arrêtée par l'utilisateur : l'objectif reste atteint") {
+        finish("conv:02 Build", "**Fait** : tout est écrit.", kSoloReviewTokens);
+        REQUIRE(o.tasks.size() == 1);
+        CHECK(o.interruptAgent(h, o.tasks[0].agent, "inutile", false).empty());
+        finish("conv:02 Build", "", 0);
+        CHECK(o.state == OrchState::Finished);
+        CHECK(o.finalSummary.find("Arrêtée à votre demande") != std::string::npos);
+        CHECK(h.convs["brain"].received.empty());
+    }
+}
+
+TEST_CASE("objectif ouvert : trois questions au plus avant de commencer") {
+    CHECK(openQuestionsPrompt("Un jeu").find("# Objectif\nUn jeu") != std::string::npos);
+    CHECK(parseOpenQuestions("AUCUNE").empty());
+    CHECK(parseOpenQuestions("1. A ?\n\n**2.** B ?\n3) C ?\n4. D ?") == std::vector<std::string>{"A ?", "B ?", "C ?"});
+    FakeHost h;
+    Orchestrator o = autoOrch();
+    REQUIRE(o.start(h));
+    h.quickReply("{\"mode\":\"ouvert\",\"agent\":\"02 Build\",\"raison\":\"produit entier\"}");
+    auto& build = h.convs["conv:02 Build"];
+    SUBCASE("« ne pas déranger » : aucune question") {
+        o.settings.quietUntil = h.t + 3600;
+        o.tick(h);
+        CHECK(h.quickAsked.size() == 1);
+        CHECK(build.received.size() == 1);
+        return;
+    }
+    o.tick(h);
+    REQUIRE(h.quickAsked.size() == 2);
+    CHECK(h.quickAsked[1].find("3 questions au plus") != std::string::npos);
+    CHECK(build.received.empty());
+    SUBCASE("rien à demander, ou pas de réponse de Haiku") {
+        SUBCASE("aucune") { h.quickReply("AUCUNE"); }
+        SUBCASE("échec") { h.quick = {QuickAnswer::State::Failed, "", 0}; }
+        SUBCASE("trop long") { h.t += kLeadWaitSeconds; }
+        o.tick(h);
+        CHECK(o.state == OrchState::Working);
+        CHECK(build.received.size() == 1);
+        CHECK(build.received[0].find("Précisions données") == std::string::npos);
+        return;
+    }
+    h.quickReply("1. Quel usage ?\n2. Quelle monnaie : euro, franc ?\n3. Que faut-il éviter ?");
+    o.tick(h);
+    REQUIRE(o.state == OrchState::WaitingHuman);
+    REQUIRE(o.questions.size() == 3);
+    CHECK(o.questions[1].text.find("Quelle monnaie") != std::string::npos);
+    CHECK(o.openQuestionsUntil() == h.t + kOpenWaitSeconds);
+    CHECK(build.received.empty());
+    Orchestrator r;  // relancée pendant la question
+    r.fromJson(o.toJson());
+    CHECK(r.state == OrchState::WaitingHuman);
+    CHECK(r.questions.size() == 3);
+    r.tick(h);
+    CHECK(r.openQuestionsUntil() == h.t + kOpenWaitSeconds);
+    SUBCASE("réponse : jointe à l'objectif, sans tour d'orchestrateur, et connue de lui s'il est réveillé") {
+        REQUIRE(r.answerHuman(h, "**2. Quelle monnaie**\nEuros et francs suisses"));
+        CHECK(r.openQuestionsUntil() == 0);
+        REQUIRE(build.received.size() == 1);
+        CHECK(build.received[0].find("Quel usage ?") != std::string::npos);
+        CHECK(build.received[0].find("francs suisses") != std::string::npos);
+        CHECK(h.convs["brain"].received.empty());
+        Orchestrator again;
+        again.fromJson(r.toJson());
+        again.resume(h);
+        h.answer("conv:02 Build", "BLOQUÉ : le compilateur manque.");
+        again.tick(h);
+        again.tick(h);
+        REQUIRE(h.convs["brain"].received.size() == 1);
+        CHECK(h.convs["brain"].received[0].find("francs suisses") != std::string::npos);
+        REQUIRE(again.start(h));  // nouvel objectif : les précisions du précédent n'y sont plus
+        CHECK(again.toJson()["openNotes"] == "");
+    }
+    SUBCASE("sans réponse : l'agent commence seul, sauf pendant la saisie") {
+        h.t += kOpenWaitSeconds - 1;
+        r.holdOpenQuestions(h.t);
+        h.t += 2;
+        r.tick(h);
+        CHECK(r.state == OrchState::WaitingHuman);
+        h.t += kOpenWaitSeconds;
+        r.tick(h);
+        CHECK(r.state == OrchState::Working);
+        CHECK(r.questions.empty());
+        REQUIRE(build.received.size() == 1);
+        CHECK(build.received[0].find("Précisions données") == std::string::npos);
+    }
+}
+
+TEST_CASE("conduite automatique : orchestrateur, absence de réponse, relance, exceptions") {
+    SUBCASE("objectif ouvert : un seul agent, qui se relit même si le résultat est petit") {
+        for (const bool review : {true, false}) {
+            CAPTURE(review);
+            FakeHost h;
+            Orchestrator o = autoOrch();
+            if (!review) o.settings.soloReviewTokens = 0;
+            REQUIRE(o.start(h));
+            h.quickReply("{\"mode\":\"ouvert\",\"agent\":\"02 Build\",\"raison\":\"produit entier\"}");
+            o.tick(h);
+            h.quickReply("AUCUNE");
+            o.tick(h);
+            Orchestrator r;  // relancée pendant le travail
+            r.fromJson(o.toJson());
+            r.resume(h);
+            h.convs["conv:02 Build"].st.outputTokens = 500;
+            h.answer("conv:02 Build", "**Fait** : tout.");
+            r.tick(h);
+            r.tick(h);
+            CHECK(h.convs["conv:02 Build"].received.size() == (review ? 2u : 1u));
+            if (review) {
+                h.answer("conv:02 Build", "**Fait** : 3 défauts corrigés.");
+                r.tick(h);
+                r.tick(h);
+            }
+            CHECK(r.state == OrchState::Finished);
+            CHECK(h.convs["brain"].received.empty());
+        }
+    }
+    SUBCASE("échec ou silence : un seul agent") {
+        for (const bool silent : {true, false}) {
+            CAPTURE(silent);
+            FakeHost h;
+            Orchestrator o = autoOrch();
+            REQUIRE(o.start(h));
+            if (silent) h.t += kLeadWaitSeconds;
+            else h.quick.state = QuickAnswer::State::Failed;
+            o.tick(h);
+            CHECK(h.convs["conv:01 Modèle"].received.size() == 1);
+        }
+    }
+    SUBCASE("application relancée pendant le choix : la question est reposée") {
+        FakeHost h;
+        Orchestrator o = autoOrch();
+        REQUIRE(o.start(h));
+        Orchestrator r;
+        r.fromJson(o.toJson());
+        h.quick = {};
+        if (r.state == OrchState::Paused) r.resume(h);
+        r.tick(h);
+        CHECK(h.quickAsked.size() == 2);
+        h.quickReply("{\"mode\":\"seul\",\"agent\":\"02 Build\",\"raison\":\"petit\"}");
+        r.tick(h);
+        CHECK(h.convs["conv:02 Build"].received.size() == 1);
+        CHECK(h.convs["brain"].received.empty());
+    }
+    SUBCASE("agent désigné, propositions ou Excellence : aucune question") {
+        for (int i = 0; i < 3; ++i) {
+            CAPTURE(i);
+            FakeHost h;
+            Orchestrator o = autoOrch();
+            if (i == 0) o.settings.soloAgent = "02 Build";
+            if (i == 1) o.settings.suggest = true;
+            if (i == 2) o.settings.quality = kQualityExcellence;
+            REQUIRE(o.start(h));
+            CHECK(h.quickAsked.empty());
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Équipe évolutive : nouveaux agents proposés par le cerveau, toujours soumis à l'humain
 // ---------------------------------------------------------------------------
@@ -3490,6 +4034,49 @@ TEST_CASE("isolation : conflit renvoyé à l'agent, puis intégré après sa cor
     const auto noted = summarizeFrictions(readFrictions(o.frictionFile));
     CHECK(noted.byType.at("conflit") == 1);
     CHECK(noted.byActor.at("02 Build") == 1);
+}
+
+TEST_CASE("isolation : après un conflit, le coût annoncé est celui de la tâche entière, compté une seule fois") {
+    IsoRepo repo;
+    FakeHost h;
+    h.projDir = util::pathToUtf8(repo.dir);
+    h.git = &repo.runner;
+    Orchestrator o;
+    o.settings.objective = "x";
+    o.settings.maxParallel = 2;
+    o.settings.isolation.enabled = true;
+    o.settings.isolation.verifyCommand = "exit 0";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 01 Modèle\nA\n@@FIN\n@@DELEGUER 02 Build\nB\n@@FIN");
+    REQUIRE(spin(o, h, [&] {
+        return h.convs["conv:01 Modèle"].received.size() == 1 && h.convs["conv:02 Build"].received.size() == 1;
+    }));
+    const auto wa = repo.base / "depot.agents" / "01-modele", wb = repo.base / "depot.agents" / "02-build";
+    util::writeFileAtomic(wa / "a.txt", "1\nA\n3\n");
+    util::writeFileAtomic(wb / "a.txt", "1\nB\n3\n");
+    h.answer("conv:01 Modèle", "**Fait** : A");
+    REQUIRE(spin(o, h, [&] { return o.integ.lane("01 Modèle").stage == AgentStage::Integrated || o.tasks[0].done; }));
+    const double before = o.spentUsd;
+    h.convs["conv:02 Build"].st.apiCalls = 30;
+    h.answer("conv:02 Build", "**Fait** : B", 1.50);
+    REQUIRE(spin(o, h, [&] { return h.convs["conv:02 Build"].received.size() == 2; }));
+    CHECK(o.spentUsd - before == doctest::Approx(1.50));
+    Orchestrator r;  // fermée pendant la correction : la part déjà comptée est gardée
+    r.fromJson(o.toJson());
+    REQUIRE(r.tasks.size() == 2);
+    CHECK(r.tasks[1].billed == doctest::Approx(1.50));
+    {
+        CommandResult r;
+        int id = repo.runner.start("git", {"merge", "-q", "orch/integration"}, util::pathToUtf8(wb), 60);
+        while (!repo.runner.poll(id, r)) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    util::writeFileAtomic(wb / "a.txt", "1\nA+B\n3\n");
+    h.convs["conv:02 Build"].st.apiCalls = 34;
+    h.answer("conv:02 Build", "**Fait** : conflit résolu", 0.08);
+    REQUIRE(spin(o, h, [&] { return o.tasks[1].done; }));
+    CHECK(o.tasks[1].cost == doctest::Approx(1.58));  // et non 0,08 (la seule correction)
+    CHECK(o.tasks[1].calls == 34);
+    CHECK(o.spentUsd - before == doctest::Approx(1.58));
 }
 
 TEST_CASE("isolation : titre du commit tiré du compte rendu") {
@@ -4559,7 +5146,9 @@ TEST_CASE("publication : les erreurs d'un envoi ne comptent pas pour le suivant"
 
 // Envoi non confirmé, puis la branche en ligne change avant la relecture.
 static void confirmLater(Orchestrator& o, FakeHost& h) {
-    for (int i = 0; i < 400; ++i) {
+    // Jusqu'à la fin des relectures : sur une machine chargée, 400 tours ne suffisent pas à git.
+    const auto reading = [&] { return o.publishRequest().unconfirmed && o.publishRequest().rechecks > 0; };
+    for (int i = 0; i < 400 || (i < 20000 && reading()); ++i) {
         h.t += 30;
         o.tick(h);
         std::this_thread::sleep_for(std::chrono::milliseconds(3));
@@ -4701,8 +5290,10 @@ TEST_CASE("publication : @@ATTENDRE pendant la relecture d'un envoi non confirm�
     CHECK(got.size() == 2);
     CHECK(o.state == OrchState::Working);
     gh.back = true;
-    for (int i = 0; i < 4000 && got.size() == 2; ++i) {
-        h.t += 30;
+    // L'heure n'avance qu'entre deux commandes git : lentes, elles laissaient expirer l'attente des tests en ligne.
+    h.t += kConfirmSeconds;
+    for (int i = 0; i < 20000 && got.size() == 2; ++i) {
+        if (!o.publishRequest().unconfirmed) h.t += 30;
         o.tick(h);
         std::this_thread::sleep_for(std::chrono::milliseconds(3));
     }
@@ -5998,6 +6589,26 @@ TEST_CASE("audit : traces de pilotage renvoyées une fois à l'agent avant le co
     fs::remove_all(dir);
 }
 
+TEST_CASE("audit : le dépôt de ClaudeDesk parle d'agents et de cycles, rien n'est renvoyé") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("cd_test_sujet_" + util::newUuid().substr(0, 8)) / "ClaudeDesk";
+    fs::create_directories(dir / "docs");
+    util::writeFileAtomic(dir / "docs" / "H.md", "mesurée au cycle 172\n");
+    FakeHost h;
+    h.projDir = util::pathToUtf8(dir);
+    Orchestrator o;
+    o.settings.objective = "x";
+    REQUIRE(o.start(h));
+    h.answer("brain", "@@DELEGUER 02 Build\nÉcris l'historique.\n@@FIN");
+    o.tick(h);
+    h.added["conv:02 Build"] = {{"docs/H.md", "mesurée au cycle 172"}};
+    h.answer("conv:02 Build", "**Fait** : historique\n**Vérifié** : relu");
+    o.tick(h);
+    CHECK(h.convs["conv:02 Build"].received.size() == 1);
+    CHECK(h.convs["brain"].received.size() == 2);
+    fs::remove_all(dir.parent_path());
+}
+
 TEST_CASE("audit : le renvoi pour traces garde le premier compte rendu") {
     namespace fs = std::filesystem;
     fs::path dir = fs::temp_directory_path() / ("cd_test_retouche_" + util::newUuid().substr(0, 8));
@@ -6197,7 +6808,8 @@ TEST_CASE("excellence : tous les envois en opus, compte Claude, effort du cervea
     FakeHost h;
     Orchestrator o;
     o.settings.objective = "x";
-    applyBudgetPreset(o.settings, BudgetPreset::Low);  // haiku et sonnet seuls permis, effort <= medium
+    applyBudgetPreset(o.settings, BudgetPreset::Low);  // haiku et sonnet seuls permis
+    o.settings.maxEffort = "medium";
     o.settings.setQuality(kQualityExcellence);
     REQUIRE(o.start(h));
     CHECK(h.convs["brain"].last.model == "opus");

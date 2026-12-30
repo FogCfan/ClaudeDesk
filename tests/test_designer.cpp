@@ -95,6 +95,7 @@ TEST_CASE("designer : fichiers de départ, notes et orchestrateur") {
     CHECK(s.objective.find("Jalons, dans l'ordre") != std::string::npos);
     REQUIRE(s.browserAgents.size() == 1);
     CHECK(s.browserAgents[0] == "04 Recette");
+    CHECK(s.autoLead);  // jamais l'équipe complète sans l'avoir choisie
 }
 
 TEST_CASE("designer : brouillon sauvegardé") {

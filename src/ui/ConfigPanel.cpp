@@ -1046,6 +1046,14 @@ void App::drawConfigGeneral() {
     ui::checkboxWrapped("Entrée envoie le message (Maj+Entrée : nouvelle ligne)", &settings_.enterSends,
                         util::shortcutText("Décoché : Entrée = nouvelle ligne, Ctrl+Entrée = envoyer.").c_str());
     ui::checkboxWrapped("Faire clignoter la barre des tâches quand Claude a fini", &settings_.notifyOnFinish);
+    ui::checkboxWrapped("Fermer la fenêtre garde ClaudeDesk actif", &settings_.closeToTray,
+#ifdef __APPLE__
+                        "L'icône de la barre des menus rouvre la fenêtre ou quitte.\n"
+#else
+                        "L'icône près de l'horloge rouvre la fenêtre ou quitte.\n"
+#endif
+                        "Réponses, agents et tâches planifiées continuent. Une demande qui vous attend fait revenir\n"
+                        "la fenêtre, réduite.");
     ui::checkboxWrapped("Mesurer l'usage automatiquement", &settings_.autoRefreshUsage,
                         "Au lancement, puis quand la mesure a plus de 5 min. La commande /usage est gratuite :\n"
                         "elle ne consomme rien du forfait.");

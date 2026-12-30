@@ -572,6 +572,8 @@ TEST_CASE("passerelle : flux traduit, bascule sur le secours, erreur marquée") 
     CHECK(g.currentAccount(route) == id2);
     // Le compte refusé est en pause, l'usage est compté
     CHECK(L.health(id1).cooldownUntil > util::nowUnix() + 20);
+    for (int i = 0; i < 100 && L.day(id2, util::nowUnix()).requests == 0; ++i)  // inscrit après l'envoi de la réponse
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(L.day(id2, util::nowUnix()).requests == 1);
     CHECK(L.day(id2, util::nowUnix()).inputTokens == 11);
     L.addEquivalent(id2, util::nowUnix(), 0.25);
@@ -642,8 +644,8 @@ TEST_CASE("passerelle : relais Anthropic et réponse sans flux") {
     CHECK(out["model"] == "claude-sonnet-4-5");
     CHECK(out["content"].size() == 1);
     CHECK(out["content"][0]["text"] == "Salut");
+    g.stop();  // attend la fin de la connexion : l'usage est inscrit après l'envoi de la réponse
     CHECK(L.day(id, util::nowUnix()).outputTokens == 2);
-    g.stop();
 }
 
 TEST_CASE("hub : environnement d'une conversation servie par la passerelle") {

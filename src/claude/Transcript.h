@@ -35,6 +35,7 @@ struct Entry {
     int attachments = 0;         // images jointes (messages utilisateur)
     std::vector<std::string> media;      // images enregistrées sur le disque : jointes au message, ou rendues par l'outil
     std::vector<std::string> artifacts;  // résultats du tour, figés sur sa dernière entrée (claude/Artifacts.h)
+    std::string uuid;            // message de l'utilisateur : son identifiant dans la session Claude Code (retour en arrière)
 };
 
 // Résumé d'une ligne pour un appel d'outil (« Read src/main.cpp », « Bash: git status »…).
